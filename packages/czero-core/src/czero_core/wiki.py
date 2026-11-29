@@ -74,9 +74,14 @@ class WikiService(SpaceBound):
         if row is None: raise KnowledgeNotFound()
         return content_row(row)
 
-    def _revision(self, connection, page_id, number):
-        row = connection.execute(text('SELECT * FROM c0_wiki_revisions WHERE space_id=:space AND page_id=:id AND number=:number'),
-            {'space': self._space(connection), 'id': _uuid(page_id), 'number': number}).mappings().one_or_none()
+    def _revision(self, connection, page_id, number, *, compare_metadata=None):
+        columns = '*'
+        parameters = {'space': self._space(connection), 'id': _uuid(page_id), 'number': number}
+        if compare_metadata is not None:
+            columns += ', metadata = CAST(:metadata AS jsonb) AS metadata_matches'
+            parameters['metadata'] = compare_metadata
+        row = connection.execute(text(f'SELECT {columns} FROM c0_wiki_revisions WHERE space_id=:space AND page_id=:id AND number=:number'),
+                                 parameters).mappings().one_or_none()
         if row is None:
             from .current_content import ContentSuperseded
             if number < self._page(connection, page_id)['revision']:raise ContentSuperseded()
@@ -109,8 +114,9 @@ class WikiService(SpaceBound):
 
     def _update_page(self, connection, actor, row, title, body, encoded, expected_revision):
         if row['deleted'] or row['revision'] != expected_revision: raise KnowledgeConflict()
-        previous=self._revision(connection,row['id'],row['revision'])
-        if previous['body']==body and row['title']==title and previous['metadata']==json.loads(encoded):
+        previous = self._revision(connection, row['id'], row['revision'], compare_metadata=encoded)
+        metadata_matches = previous.pop('metadata_matches')
+        if previous['body'] == body and row['title'] == title and metadata_matches:
             return {**row,'content':previous}
         row = content_row(connection.execute(text('''UPDATE c0_wiki_pages SET title=:title,revision=revision+1,
             updated_at=now() WHERE space_id=:space AND id=:id RETURNING *'''), {'space': self._space(connection), 'id': row['id'], 'title': title}).mappings().one())
@@ -158,7 +164,7 @@ class WikiService(SpaceBound):
             row = connection.execute(text('SELECT * FROM c0_wiki_pages WHERE space_id=:space AND slug=:slug FOR UPDATE'),
                                      {'space': self._space(connection), 'slug': slug}).mappings().one_or_none()
             if row is None: raise KnowledgeNotFound()
-            return self._update_page(connection, current, row, title, body, encoded, expected_revision)
+            return self._update_page(connection, current, content_row(row), title, body, encoded, expected_revision)
         return self._mutate(actor, 'page.upsert', {'slug': slug, 'title': title, 'body': body,
             'expected_revision': expected_revision, 'metadata': json.loads(encoded)}, idempotency_key, execute)
 
