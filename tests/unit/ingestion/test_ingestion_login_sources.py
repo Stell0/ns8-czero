@@ -4,6 +4,8 @@ import hashlib
 from pathlib import Path
 import runpy
 import socket
+import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -15,6 +17,9 @@ from c0_ingest import auth
 from c0_ingest.sources import submit_text, verify_document
 from c0_ingest.errors import C0Error
 from c0_ingest.state import atomic, read
+
+
+CHECKER = Path(__file__).resolve().parents[3] / 'scripts/check-ingestion-public.py'
 
 
 def test_login_uses_pkce_state_issuer_and_duplicate_callback_guards(tmp_path):
@@ -86,7 +91,7 @@ def test_indexing_has_bounded_wait_and_no_false_readback():
 
 
 def test_privacy_checker_flags_artifacts_hosts_credentials_and_private_values():
-    check = runpy.run_path(str(Path(__file__).resolve().parents[3] / 'scripts/check-ingestion-public.py'))['issues']
+    check = runpy.run_path(str(CHECKER))['issues']
     assert check('.local/ingestion/job/.env', 'harmless') == ['private artifact']
     private_url = 'https://' + 'private.internal' + '/mcp'
     assert 'non-example instance URL' in check('adapter.py', private_url)
@@ -94,3 +99,97 @@ def test_privacy_checker_flags_artifacts_hosts_credentials_and_private_values():
     assert 'credential-shaped material' in check('adapter.py', secret)
     assert 'private value from operator denylist' in check('notes.md', 'example private marker', ['private marker'])
     assert not check('example.py', 'https://c0.example.org/mcp')
+
+
+@pytest.fixture
+def public_contribution(tmp_path):
+    repo = tmp_path / 'contribution'
+    script = repo / 'scripts' / CHECKER.name
+    script.parent.mkdir(parents=True)
+    script.write_bytes(CHECKER.read_bytes())
+
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=repo, text=True).strip()
+
+    git('init', '-q')
+    git('config', 'user.name', 'Fixture Writer')
+    git('config', 'user.email', 'writer@example.org')
+    git('config', 'commit.gpgsign', 'false')
+    git('add', 'scripts')
+    git('commit', '-qm', 'Base fixture')
+    base = git('rev-parse', 'HEAD')
+
+    def check(*args):
+        return subprocess.run([sys.executable, str(script), '--base', base, *args],
+                              cwd=repo, capture_output=True, text=True)
+
+    return repo, git, check
+
+
+@pytest.mark.parametrize('deleted', [False, True], ids=['edited', 'deleted'])
+def test_privacy_checker_reports_the_selected_file_versions(public_contribution, tmp_path, deleted):
+    repo, git, check = public_contribution
+    notes = repo / 'notes.md'
+    notes.write_text('sunrise entry\n')
+    git('add', 'notes.md')
+    git('commit', '-qm', 'Commit example notes')
+    head = git('rev-parse', 'HEAD')
+    notes.write_text('noon entry\n')
+    git('add', 'notes.md')
+    if deleted:
+        notes.unlink()
+    else:
+        notes.write_text('sunset entry\n')
+
+    denylist = tmp_path / 'denied-words'
+    denylist.touch(mode=0o600)
+    for marker, scope in [('sunrise entry', f'committed {head}'), ('noon entry', 'staged'),
+                          ('sunset entry', None if deleted else 'working tree')]:
+        denylist.write_text(marker + '\n')
+        result = check('--forbidden-file', str(denylist))
+        assert marker not in result.stdout + result.stderr
+        if scope:
+            assert result.returncode == 1
+            assert result.stdout.splitlines() == [f'[{scope}] notes.md: private value from operator denylist']
+        else:
+            assert result.returncode == 0, result.stderr
+            assert f'committed {head}: 1, staged: 1, working tree: 0' in result.stdout
+
+
+def test_privacy_checker_reads_file_modes_from_each_git_snapshot(public_contribution):
+    repo, git, check = public_contribution
+    published = repo / 'published.md'
+    published.symlink_to('sample-target.md')
+    git('add', 'published.md')
+    git('commit', '-qm', 'Commit link fixture')
+    head = git('rev-parse', 'HEAD')
+
+    staged = repo / 'staged.md'
+    staged.symlink_to('sample-target.md')
+    git('add', 'staged.md')
+    for path in (published, staged):
+        path.unlink()
+        path.write_text('sample notes\n')
+
+    result = check()
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == [f'[committed {head}] published.md: unexpected file type/size',
+                                          '[staged] staged.md: unexpected file type/size']
+
+
+def test_privacy_checker_continues_after_malformed_url(public_contribution):
+    repo, git, check = public_contribution
+    scheme = 'https://'
+    malformed = scheme + '[example.org/mcp'
+    unlisted = scheme + 'localhost/mcp'
+    (repo / 'notes.md').write_text(f'{malformed}\n{unlisted}\n')
+    git('add', 'notes.md')
+    git('commit', '-qm', 'Commit URL examples')
+    head = git('rev-parse', 'HEAD')
+
+    result = check()
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == [
+        f'[committed {head}] notes.md: malformed URL requires explicit review; non-example instance URL',
+    ]
+    assert result.stderr == 'Public contribution needs privacy review; no private values printed\n'
