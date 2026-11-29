@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import logging
 import re
 from uuid import UUID, uuid4
 
@@ -20,6 +21,7 @@ from .spaces import require_scope
 _NAME = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
 _KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
 MAX_JSON_BYTES = 16384
+logger = logging.getLogger(__name__)
 
 
 class JobConflict(ValueError):
@@ -132,10 +134,16 @@ class JobService:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("invalid_limit")
 
-    def _enqueue(self, connection, name, payload, key, *, space_id=None):
+    def _prepare(self, name, payload):
         handler = self.registry.get(name)
         bounded_json(payload)
-        encoded = bounded_json(handler.validate(payload))
+        return handler, bounded_json(handler.validate(payload))
+
+    def _enqueue(self, connection, name, payload, key, *, space_id=None):
+        handler, encoded = self._prepare(name, payload)
+        return self._enqueue_prepared(connection, name, handler, encoded, key, space_id=space_id)
+
+    def _enqueue_prepared(self, connection, name, handler, encoded, key, *, space_id=None):
         # Source ownership comes from trusted parent state (or its creation
         # transaction), never a caller-supplied payload selector. Admin queued
         # retries and schedules still derive the real parent's space here.
@@ -220,9 +228,7 @@ class JobService:
             self._authorize(connection, actor)
             if not isinstance(name,str) or not _NAME.fullmatch(name) or type(interval_seconds) is not int or not 60 <= interval_seconds <= 2678400:
                 raise ValueError("invalid_schedule")
-            spec = self.registry.get(handler)
-            bounded_json(payload)
-            encoded = bounded_json(spec.validate(payload))
+            _, encoded = self._prepare(handler, payload)
             try:
                 row = connection.execute(text("""INSERT INTO c0_scheduled_tasks
                     (id,name,handler,payload,interval_seconds,next_run_at)
@@ -250,10 +256,20 @@ class JobService:
         rows = connection.execute(text("""SELECT * FROM c0_scheduled_tasks
             WHERE enabled AND next_run_at <= :now ORDER BY next_run_at,id
             LIMIT 100 FOR UPDATE SKIP LOCKED"""), {"now":now}).mappings().all()
+        enqueued = 0
         for row in rows:
             due = row["next_run_at"].astimezone(timezone.utc)
-            job = self._enqueue(connection,row["handler"],row["payload"],
-                                "schedule:" + str(row["id"]) + ":" + due.isoformat())
+            # Configuration drift can be isolated before enqueue touches the database.
+            try:
+                handler, encoded = self._prepare(row["handler"], row["payload"])
+            except PermissionDenied:
+                raise
+            except ValueError:
+                connection.execute(text("UPDATE c0_scheduled_tasks SET enabled=false WHERE id=:id"), {"id": row["id"]})
+                logger.warning("C0 schedule %s failed current handler or payload validation", row["id"])
+                continue
+            job = self._enqueue_prepared(connection, row["handler"], handler, encoded,
+                                         "schedule:" + str(row["id"]) + ":" + due.isoformat())
             connection.execute(text("""INSERT INTO c0_task_runs(id,schedule_id,due_at,job_id)
                 VALUES (:id,:schedule,:due,:job) ON CONFLICT(schedule_id,due_at) DO NOTHING"""),
                 {"id":uuid4(),"schedule":row["id"],"due":due,"job":job["id"]})
@@ -261,4 +277,5 @@ class JobService:
             count = int(elapsed // row["interval_seconds"]) + 1
             connection.execute(text("UPDATE c0_scheduled_tasks SET next_run_at = :next WHERE id = :id"),
                 {"id":row["id"],"next":due + timedelta(seconds=count*row["interval_seconds"])})
-        return len(rows)
+            enqueued += 1
+        return enqueued
