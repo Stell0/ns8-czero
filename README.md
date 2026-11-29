@@ -114,9 +114,17 @@ New verified users normally receive Read access to Shared. Administrators choose
 
 ### Run your own instance
 
-C0 is packaged as a **NethServer 8 application**. Prepare an NS8 node, compatible sign-in provider/user domain, DNS hostname and trusted HTTPS. Install a reviewed immutable candidate, then configure the hostname and owner in NS8 Settings.
+C0 is packaged as a **NethServer 8 application**. Prepare an NS8 node, a compatible sign-in provider and user domain, a DNS hostname and trusted HTTPS.
 
-Follow [installation and administration](docs/administration.md) and the [candidate selection record](docs/installation-candidate.md). There is no stable NS8 module release tag. The source tree, released Core dependency and installed runtime can have different versions; a merge does not upgrade an instance. [PLAN](PLAN.md) retains exact acceptance and installed-image records.
+For a new installation, run this command on the NS8 cluster leader. Replace `1` with the numeric ID of the node where you want C0 to run.
+
+```sh
+add-module ghcr.io/stell0/czero:ci-803914b372df6d777ccfba453e27efa2a4a41fa1-43926696627-1 1
+```
+
+The example uses an immutable development candidate. Check the [candidate selection record](docs/installation-candidate.md) when choosing an image tag. After installation, configure the hostname, sign-in provider, user domain and owner in Czero Settings. See [installation and administration](docs/administration.md) for details.
+
+There is no stable NS8 module release tag. The source tree, released Core dependency and installed runtime can have different versions. A merge does not upgrade an instance. [PLAN](PLAN.md) retains exact acceptance and installed-image records.
 
 NS8 operators can also register trusted single-container applications using the
 [custom application hosting contract](docs/custom-applications.md). These share
