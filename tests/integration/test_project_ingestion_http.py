@@ -2,15 +2,17 @@
 """New collectors publish through the actual SDK/OAuth/Core/PostgreSQL boundary."""
 import json
 import os
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
+from zipfile import ZipFile
 
 import pytest
 from c0_ingest.client import C0
 from c0_ingest.errors import C0Error
 from c0_projects.cli import bootstrap
 from c0_projects.model import Item, source_config, sha
-from c0_projects.publish import save_snapshot,parts, sync_part, approved
+from c0_projects.publish import save_snapshot,parts, sync_part, approved, verify_snapshot
 from test_ingestion_samples_http import sample_connection
 from test_knowledge_http import knowledge_http
 from test_mcp_http import transport
@@ -134,24 +136,52 @@ def test_partial_collection_keeps_success_cursor_and_recovers_with_fenced_revisi
     finally:client.close()
 
 
-def test_binary_uses_actual_existing_rest_upload_and_immutable_citations(sample_connection,knowledge_http,tmp_path):
+@pytest.mark.parametrize(('extension', 'media_type'), [
+    ('pdf', 'application/pdf'),
+    ('docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+])
+def test_binary_uses_actual_existing_rest_upload_and_immutable_citations(
+    sample_connection, knowledge_http, tmp_path, extension, media_type,
+):
     import asyncio
     import httpx
     from c0_ingest.auth import credentials
     from czero_core.worker import Worker
     from test_auth_http import ORIGIN
     config,_=sample_connection;client,definition=setup(config)
-    # Small genuine PDF fixture supplied by the existing extraction tests.
-    original=(Path(__file__).parents[1]/'fixtures/evidence/sample.pdf').read_bytes()
-    part=next(parts(Item('documents','original.pdf','Synthetic PDF',original,'application/pdf')))
+    filename = f'original.{extension}'
+    original = (Path(__file__).parents[1] / 'fixtures' / 'evidence' / f'sample.{extension}').read_bytes()
+    if extension == 'pdf':
+        replacement = original.replace(b'/Producer (pypdf)', b'/Producer (proof)', 1)
+    else:
+        archive = BytesIO(original)
+        with ZipFile(archive, 'a') as document:
+            document.comment = b'Synthetic archive revision'
+        replacement = archive.getvalue()
+    assert replacement != original
+    item = Item('documents', filename, 'Synthetic original', original, media_type)
+    part = next(parts(item))
+
     def binary(client,part,source):
+        metadata = {
+            'external_key': sha([part.item.connector_id, part.external_id]),
+            'connector_id': part.item.connector_id,
+            'external_id': part.external_id,
+            'parent_external_id': part.item.external_id,
+            'original_url': part.item.original_url,
+            'canonical_url': part.item.canonical_url,
+            'provenance': part.item.provenance,
+        }
+        form = {'title': part.item.title, 'media_type': part.item.media_type,
+                'retain_original': 'true', 'metadata': json.dumps(metadata)}
+        if source:
+            form.update(source_id=source['id'], expected_revision=str(source['revision']))
+
         async def send():
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=knowledge_http[0]),base_url=ORIGIN) as rest:
                 response=await rest.post('/api/v1/sources/upload',params={'space_id':client.space_id},
                     headers={'Authorization':'Bearer '+credentials(client.config)},
-                    data={'title':part.item.title,'media_type':part.item.media_type,'retain_original':'true',
-                        'metadata':json.dumps({'external_key':sha([part.item.connector_id,part.external_id])})},
-                    files={'file':('original.pdf',part.content,part.item.media_type)})
+                    data=form, files={'file':(filename,part.content,part.item.media_type)})
                 assert response.status_code==202,response.text
                 return response.json()
         version=asyncio.run(send())
@@ -163,6 +193,23 @@ def test_binary_uses_actual_existing_rest_upload_and_immutable_citations(sample_
         assert first==second
         assert len(client.call('source_versions_list',source_id=first['source_id'])['versions'])==1
         assert client.call('documents_get',version_id=first['version_id'])['body'].strip()
+        saved = save_snapshot(client, item, [first])
+        original_document = verify_snapshot(client, item)
+        assert original_document['content_hash'] == item.content_hash
+
+        changed = Item('documents', filename, item.title, replacement, media_type)
+        updated = sync_part(client, next(parts(changed)), tmp_path/'binary.json',
+                            definition_hash=sha(definition), binary_publisher=binary, attempts=3, seconds=0)
+        assert updated['source_id'] == first['source_id']
+        assert updated['version_id'] != first['version_id']
+        assert save_snapshot(client, changed, [updated])['id'] == saved['id']
+        current_document = verify_snapshot(client, changed)
+        assert current_document['revision_id'] != original_document['revision_id']
+        assert current_document['body'] == original_document['body']
+        assert current_document['text_hash'] == original_document['text_hash']
+        assert current_document['content_hash'] == changed.content_hash != item.content_hash
+        with pytest.raises(C0Error, match='current_document_readback_mismatch'):
+            verify_snapshot(client, item)
     finally:client.close()
 
 
