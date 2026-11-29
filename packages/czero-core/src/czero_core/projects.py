@@ -91,7 +91,7 @@ class ProjectService(ProjectExports, ProjectReleases, ProjectMaintenance, Projec
                 'expected_revision': previous['revision'], 'data': values}
         return self._objects()._write(connection, actor, operation)
 
-    def _mutate(self, actor, operation, data, key, execute, *, admin=False, lease=None):
+    def _mutate(self, actor, operation, data, key, execute, *, admin=False, lease=None, authorize_replay=None):
         bounded_json(data, maximum=262144)
         def source_binding(connection):
             if operation not in ('source_status','connector_status','source_snapshot'):return
@@ -107,7 +107,7 @@ class ProjectService(ProjectExports, ProjectReleases, ProjectMaintenance, Projec
             source_binding(connection)
             return current
         return mutate(self.database,authorize,actor,'project.'+operation,data,key,
-            execute,conflict=ProjectConflict,lock_objects=True)
+            execute,conflict=ProjectConflict,lock_objects=True,authorize_replay=authorize_replay)
 
     def _manifest(self, connection):
         return self._find(connection, 'manifest_v1', 'manifest')
@@ -251,13 +251,28 @@ class ProjectService(ProjectExports, ProjectReleases, ProjectMaintenance, Projec
                 'topic_id':topic['topic_id'],'version':saved['revision'],'topic':saved['data'],
                 'actor_id':str(current.user_id),'recorded_at':self.clock().isoformat(),'observation':'changed'})
             return saved
+
+        def authorize_replay(connection, current, result):
+            if topic['classification'] == 'user':
+                self._admin(connection, current)
+            elif expected_revision:
+                previous = self._find(connection, 'topic_history_v1', f"{topic['topic_id']}:{expected_revision}",
+                    required=False)
+                if previous is not None:
+                    requires_admin = previous['data']['topic']['classification'] == 'user'
+                else:
+                    # Old receipts have no predecessor snapshot. A user-anchor edit always recorded its approver.
+                    requires_admin = result.get('data', {}).get('authorized_by') != ''
+                if requires_admin:
+                    self._admin(connection, current)
+
         # Initial schema bootstrap is Admin-only. Thereafter Editors can assess adjacent topics.
         with self.database.engine.connect() as connection:
             self._authorize(connection, actor, Role.EDITOR)
             bootstrapped = connection.execute(text('SELECT 1 FROM c0_object_types WHERE name=:name'),
                 {'name': PREFIX + 'topic_v1'}).scalar_one_or_none()
         return self._mutate(actor, 'topic', {'topic': topic, 'expected_revision': expected_revision}, idempotency_key,
-            execute, admin=not bootstrapped)
+            execute, admin=not bootstrapped, authorize_replay=authorize_replay)
 
     def set_connector(self, actor, definition, *, expected_revision=0, authorization_ref, idempotency_key):
         definition = validate_record(SCHEMAS['connector_v1']['properties']['definition'], definition)
