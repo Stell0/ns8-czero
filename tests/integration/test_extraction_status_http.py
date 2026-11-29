@@ -6,6 +6,7 @@ import os
 import pytest
 from httpx import ASGITransport,AsyncClient
 from czero_core.extraction_queue import ExtractionQueue
+from czero_core.worker import Worker
 from test_auth_http import application,ORIGIN
 from test_sources_http import source_http
 from test_pdf_unit_pipeline import FIXTURES
@@ -140,4 +141,71 @@ def test_delegated_scopes_never_inherit_native_admin_authority(transport,source_
             assert (await http.get('/api/v1/extraction-runs/'+run['id']+'/units')).status_code==200
             http.headers['Authorization']='Bearer '+write.access_token
             assert (await http.post(path,json=payload)).status_code==202
+    asyncio.run(check())
+
+
+def test_reader_duplicate_flags_follow_published_bytes(source_http):
+    async def check():
+        fixture, created = source_http
+        app, owner, member, _, database, _ = fixture
+        worker = Worker(database, app.state.jobs.registry)
+        duplicate = b'Matching published text.'
+        reader = {'Authorization': 'Bearer ' + member}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                               headers={'Authorization': 'Bearer ' + owner}) as client:
+            assert (await client.get('/api/v1/me', headers=reader)).status_code == 403
+            accounts = (await client.get('/api/v1/access/accounts')).json()['accounts']
+            account = next(account for account in accounts if account['username'] == 'member')
+            role = await client.put('/api/v1/access/accounts/' + account['id'], json={'role': 'reader'})
+            assert role.status_code == 204
+            assert (await client.get('/api/v1/me', headers=reader)).json()['role'] == 'reader'
+            spaces = (await client.get('/api/v1/spaces', headers=reader)).json()['spaces']
+            space = {'space_id': next(row['id'] for row in spaces if row['shared'])}
+
+            async def upload(title, data, source=None):
+                fields = {'title': title, 'media_type': 'text/plain'}
+                if source:
+                    fields.update(source_id=source, expected_revision='1')
+                result = await client.post('/api/v1/sources/upload', params=space, data=fields,
+                                           files={'file': ('fixture.txt', data)})
+                assert result.status_code == 202
+                version = result.json()
+                if source is None:
+                    created.append(version['source_id'])
+                return version
+
+            first = await upload('A - Matching', duplicate)
+            second = await upload('B - Matching', duplicate)
+            third = await upload('C - Unique', b'Unique published text.')
+            assert worker.tick() >= 3
+
+            async def diagnostics(**page):
+                response = await client.get('/api/v1/ingestion-diagnostics', params={**space, **page}, headers=reader)
+                assert response.status_code == 200
+                return {row['source_id']: row for row in response.json()['items']}
+
+            initial = await diagnostics()
+            assert [initial[v['source_id']]['possible_duplicate'] for v in (first, second, third)] == [True, True, False]
+            assert not (await diagnostics(limit=1))[first['source_id']]['possible_duplicate']
+
+            await upload('B - Matching', b'\xff', second['source_id'])
+            assert worker.tick() >= 1
+            new_first = await upload('A - Matching', b'New published text.', first['source_id'])
+            new_third = await upload('C - Unique', duplicate, third['source_id'])
+            staged = await upload('D - No publication', duplicate)
+
+            pending = await diagnostics()
+            for version, state, matches in ((first, 'queued', True), (second, 'failed', True), (third, 'queued', False)):
+                row = pending[version['source_id']]
+                assert row['state'] == state and row['possible_duplicate'] is matches
+                assert row['current_available'] and row['current_version_id'] == version['id']
+                assert row['version_id'] is None and row['processing_generation'] is None
+            row = pending[staged['source_id']]
+            assert row['state'] == 'queued' and not row['current_available'] and not row['possible_duplicate']
+
+            assert worker.tick() >= 3
+            published = await diagnostics()
+            assert [published[v['source_id']]['possible_duplicate'] for v in (first, second, third, staged)] == [False, True, True, True]
+            for version in (new_first, second, new_third, staged):
+                assert published[version['source_id']]['current_version_id'] == version['id']
     asyncio.run(check())

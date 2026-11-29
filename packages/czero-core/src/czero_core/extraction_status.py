@@ -52,9 +52,10 @@ def reconciliation(queue, actor, *, limit=50, offset=0):
             FROM c0_sources WHERE space_id=:space AND NOT deleted
             ORDER BY title,id LIMIT :limit OFFSET :offset
         )
-        SELECT s.*, current_doc.id IS NOT NULL AS current_available, v.id AS version_id, v.generation,
+        SELECT s.*, current_doc.id IS NOT NULL AS current_available,
+            published_version.content_hash AS published_content_hash, v.id AS version_id, v.generation,
             v.state AS version_state, v.error_code AS version_error, v.original_present,
-            v.retain_original, v.size_bytes, v.media_type, v.content_hash,
+            v.retain_original, v.size_bytes, v.media_type,
             v.publication_metadata->>'parent_external_id' IS NOT NULL AS managed_stage,
             COALESCE(v.publication_metadata->>'_automatic_attachment_queue' = 'true', false) AS automatic_queue,
             j.state AS job_state, r.id AS run_id, r.revision AS run_revision, r.state AS run_state,
@@ -65,6 +66,8 @@ def reconciliation(queue, actor, *, limit=50, offset=0):
         FROM selected s
         LEFT JOIN c0_documents current_doc ON current_doc.version_id=s.current_version_id
             AND current_doc.space_id=:space
+        LEFT JOIN c0_source_versions published_version ON published_version.id=current_doc.version_id
+            AND published_version.space_id=current_doc.space_id AND published_version.source_id=s.id
         LEFT JOIN LATERAL (
             SELECT version.* FROM c0_source_versions version
             WHERE version.source_id=s.id AND version.space_id=:space ORDER BY version.number DESC LIMIT 1
@@ -74,7 +77,7 @@ def reconciliation(queue, actor, *, limit=50, offset=0):
             AND r.space_id=:space
         ORDER BY s.title,s.id"""),
             {'space': current.space_id, 'limit': limit, 'offset': offset}).mappings().all()
-        duplicates = Counter(row['content_hash'] for row in rows if row['current_available'] and row['version_id'] == row['current_version_id'])
+        duplicates = Counter(row['published_content_hash'] for row in rows if row['published_content_hash'] is not None)
         return [reconciliation_item(queue, row, can_recover, duplicates) for row in rows]
 
 
@@ -125,7 +128,7 @@ def reconciliation_item(queue, row, can_recover, duplicates):
         'current_version_id': row['current_version_id'], 'current_available': row['current_available'],
         'version_id': row['version_id'] if can_recover or row['version_id'] == row['current_version_id'] else None,
         'processing_generation': row['generation'] if can_recover else None, 'media_type': row['media_type'],
-        'error_code': error, 'original': original, 'possible_duplicate': duplicates[row['content_hash']] > 1,
+        'error_code': error, 'original': original, 'possible_duplicate': duplicates[row['published_content_hash']] > 1,
         'extraction_run_id': row['run_id'] if can_recover else None,
         'extraction_run_revision': row['run_revision'] if can_recover else None}
 
