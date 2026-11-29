@@ -269,9 +269,11 @@ def test_failed_update_remains_visible_without_automatic_image_rollback(platform
 
 def test_stopped_application_stays_stopped_across_update(platform):
 	p = platform
-	p.host.deploy(manifest(), start=True)
+	p.host.deploy(manifest(hostname='before.example.test'), start=True)
 	p.host.stop(p.host.record('first'))
-	p.host.deploy(manifest(), update=True)
+	p.host.deploy(manifest(hostname='after.example.test'), update=True)
+	assert p.routes['czero9-c0app-first']['host'] == 'after.example.test'
+	assert p.host.inspect('first')['status'] == 'stopped'
 	assert not p.host.inspect('first')['enabled']
 	assert not p.host.inspect('first')['running']
 
@@ -357,6 +359,81 @@ def test_restore_verifies_archive_and_never_activates_external_writers(platform)
 	p.calls.clear()
 	p.host.restore()
 	assert not any(c[:3] == ['podman', 'volume', 'import'] for c in p.calls)
+
+
+@pytest.mark.parametrize('scenario', [
+	'fresh_restore', 'failed_update', 'failed_restore', 'legacy_restore_stop',
+	'legacy_failed_restore', 'legacy_failed_restore_stop',
+])
+def test_restored_app_updates_defer_routing_until_explicit_start(platform, monkeypatch, tmp_path, scenario):
+	p = platform
+	p.host.deploy(manifest(hostname='source.example.test'))
+	p.host.quiesce('backup')
+	p.host.export()
+	p.host.recovery.unlink()
+	p.volumes.clear()
+	p.routes.clear()
+	route_task = p.agent.tasks.run
+	published = []
+
+	def record_route(*, action, data, **options):
+		if action == 'set-route':
+			published.append(data['host'])
+		return route_task(action=action, data=data, **options)
+
+	monkeypatch.setattr(p.agent.tasks, 'run', record_route)
+	monkeypatch.setattr(hosting, 'Host', lambda: p.host)
+	monkeypatch.setattr(sys, 'argv', ['czero-custom-app', 'restore'])
+	if 'failed_restore' in scenario:
+		pull_image = ('podman', 'pull', manifest()['image'])
+		p.fail.add(pull_image)
+		with pytest.raises(hosting.HostingError, match='command_failed_podman'):
+			hosting.main()
+		p.fail.remove(pull_image)
+		assert p.host.inspect('first')['status'] == 'image_unavailable'
+	else:
+		hosting.main()
+	if scenario.startswith('legacy_'):
+		# Use the persisted registration layout from before route deferral was recorded separately.
+		record = p.host.record('first')
+		record.pop('route_deferred', None)
+		p.host.write(record)
+	if scenario.endswith('_stop'):
+		monkeypatch.setattr(sys, 'argv', ['czero-custom-app', 'stop', 'first'])
+		hosting.main()
+		assert p.host.inspect('first')['status'] == 'stopped'
+	assert not published and not p.routes and not p.running and not p.enabled
+	manifest_path = tmp_path / 'update.json'
+	monkeypatch.setattr(sys, 'argv', ['czero-custom-app', 'update', str(manifest_path)])
+	if scenario == 'failed_update':
+		manifest_path.write_text(json.dumps(manifest(hostname='first-copy.example.test')))
+		reload_unit = ('systemctl', '--user', 'daemon-reload')
+		p.fail.add(reload_unit)
+		with pytest.raises(hosting.HostingError, match='command_failed_systemctl'):
+			hosting.main()
+		p.fail.remove(reload_unit)
+		assert p.host.inspect('first')['status'] == 'deployment_failed'
+		assert not published and not p.routes
+	for hostname in ('first-copy.example.test', 'final-copy.example.test'):
+		manifest_path.write_text(json.dumps(manifest(hostname=hostname)))
+		hosting.main()
+		assert not published and not p.routes
+		assert p.host.inspect('first')['status'] == 'restored_stopped'
+		assert not p.running and not p.enabled
+
+	monkeypatch.setattr(sys, 'argv', ['czero-custom-app', 'start', 'first'])
+	hosting.main()
+	assert published == ['final-copy.example.test']
+	assert p.routes['czero9-c0app-first']['host'] == 'final-copy.example.test'
+	assert p.host.inspect('first')['ready']
+
+	monkeypatch.setattr(sys, 'argv', ['czero-custom-app', 'stop', 'first'])
+	hosting.main()
+	manifest_path.write_text(json.dumps(manifest(hostname='renamed.example.test')))
+	monkeypatch.setattr(sys, 'argv', ['czero-custom-app', 'update', str(manifest_path)])
+	hosting.main()
+	assert published == ['final-copy.example.test', 'renamed.example.test']
+	assert p.host.inspect('first')['status'] == 'stopped'
 
 
 def test_corrupt_archive_rejected_before_any_volume_change(platform):

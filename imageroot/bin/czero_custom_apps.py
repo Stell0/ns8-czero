@@ -21,6 +21,7 @@ CONTRACT = {'version': 1, 'containers_per_app': 1, 'volumes_per_app': 1, 'max_ap
 IDENTIFIER = re.compile(r'[a-z][a-z0-9-]{0,31}\Z')
 IMAGE = re.compile(r'[a-z0-9][a-z0-9.:-]*/[a-z0-9][a-z0-9_./-]*@sha256:[a-f0-9]{64}\Z')
 KEY = re.compile(r'[A-Z_][A-Z0-9_]{0,127}\Z')
+DEFERRED_RESTORE_STATUSES = {'restored_stopped', 'image_unavailable'}
 
 
 class HostingError(Exception):
@@ -305,6 +306,10 @@ class Host:
 		if unattended:
 			# Persist suspension before the new image can migrate its data volume.
 			record['update_failed_image'] = manifest['image']
+		route_deferred = update and (previous['status'] in DEFERRED_RESTORE_STATUSES or previous.get('route_deferred'))
+		if route_deferred:
+			# Keep the restore intent while the status records deployment progress or failure.
+			record['route_deferred'] = True
 		if 'grafana_dashboard' in manifest or (previous and previous.get('dashboard_managed')):
 			record['dashboard_managed'] = True
 			record['dashboard_pending'] = True
@@ -318,11 +323,12 @@ class Host:
 		try:
 			self.generate(record)
 			run('systemctl', '--user', 'daemon-reload')
-			self.route(record, manifest)
+			if not route_deferred:
+				self.route(record, manifest)
 			if record['enabled']:
 				self.start(record)
 			else:
-				record['status'] = 'stopped'
+				record['status'] = 'restored_stopped' if route_deferred else 'stopped'
 				self.write(record)
 				self.sync_dashboards([record])
 		except BaseException:
@@ -356,12 +362,15 @@ class Host:
 		run('systemctl', '--user', 'enable', self.unit(record['id']))
 		record.update(enabled=True, status='running')
 		record.pop('update_failed_image', None)
+		record.pop('route_deferred', None)
 		self.write(record)
 		if record.get('dashboard_pending'):
 			self.sync_dashboards([record])
 
 	def stop(self, record):
 		require(record['status'] != 'removed', 'application_removed')
+		if record['status'] in DEFERRED_RESTORE_STATUSES:
+			record['route_deferred'] = True
 		# Persist the stop before systemd: interrupted stops cannot re-enable on upgrade.
 		record.update(enabled=False, status='stopping')
 		self.write(record)
@@ -552,6 +561,8 @@ class Host:
 				save(receipt, item)
 			removed = record['status'] == 'removed'
 			record.update(port=ports[index], enabled=False, status='removed' if removed else 'restored_stopped')
+			if not removed:
+				record['route_deferred'] = True
 			if record.get('dashboard_managed'):
 				record['dashboard_pending'] = True
 			self.write(record)
