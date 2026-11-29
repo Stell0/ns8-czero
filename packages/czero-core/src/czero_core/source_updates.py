@@ -196,6 +196,11 @@ class SourceUpdater:
                 items, checked, parser_failed = self._prepare_drive_items(row, fetched, pending)
                 if parser_failed or row['cursor'].get('parser_incomplete'):
                     cursor = {**cursor, 'parser_incomplete': True}
+                with service.database.engine.begin() as c:
+                    service.fenced(c, row)
+                    current = service._drive_worker_binding(c, row)
+                    if current['generation'] != drive['generation'] or current['folder_id'] != drive['folder_id']:
+                        raise PermissionDenied()
                 self.drive_recheck(drive['credential'],drive['folder_id'],checked)
             else:
                 options = {'attachment_validator': pdf_validator(sources, pending)} if collect_attachments else {}
