@@ -5,6 +5,7 @@ import csv
 import io
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 from urllib.parse import quote
 import uuid
 from .config import window
@@ -16,6 +17,8 @@ from .state import atomic, read, digest, encoded, log, now, safe_path
 
 
 EXCLUDED = {"node_modules", "vendor", "vendors", "dist", "build", "generated", ".git", ".venv", "venv", "third_party", "third-party"}
+CHECKPOINT_VERSION = 3
+BLOB_SKIP_POLICY_VERSION = 1
 
 
 def selected_path(path, extensions):
@@ -26,15 +29,37 @@ def selected_path(path, extensions):
     return name.startswith(("readme", "agents", "plan", "contribut", "architect", "setup", "install")) or "docs" in [s.lower() for s in p.parts[:-1]]
 
 
-def documentation(api, repo, work, config, sha):
-    name = repo["full_name"]
-    actual_readme = None
+def blob_skip_reason(content, max_file_bytes):
+    if len(content) > max_file_bytes:
+        return "size_limit"
     try:
-        readme, _ = api.get(f"/repos/{name}/readme", {"ref": sha})
-        actual_readme = readme["path"]
-    except GitHubError as exc:
-        if exc.status != 404:
-            raise
+        content.decode("utf-8")
+    except UnicodeDecodeError:
+        return "not_utf8"
+    if b"\0" in content or re.search(rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{30,}", content):
+        return "binary_or_potential_secret"
+    return None
+
+
+def documentation(api, repo, work, config, sha, *, confirmed_evidence=None):
+    name = repo["full_name"]
+    staged = Path(work).parent.parent
+    marker = Path("readmes") / f"{digest(sha)}.json"
+    saved = read(confirmed_evidence / marker) if confirmed_evidence is not None else None
+    if saved is None:
+        try:
+            readme, _ = api.get(f"/repos/{name}/readme", {"ref": sha})
+            actual_readme = readme["path"]
+            if not isinstance(actual_readme, str) or not actual_readme:
+                raise GitHubError("invalid README path")
+        except GitHubError as exc:
+            if exc.status != 404:
+                raise
+            actual_readme = None
+        if confirmed_evidence is not None:
+            atomic(staged / marker, {"path": actual_readme})
+    else:
+        actual_readme = saved["path"]
     tree, _ = api.get(f"/repos/{name}/git/trees/{sha}", {"recursive": 1})
     candidates = [t for t in tree["tree"] if t["type"] == "blob" and selected_path(t["path"], config["extensions"]) and t.get("size", config["max_file_bytes"] + 1) <= config["max_file_bytes"]]
     def priority(t):
@@ -45,24 +70,31 @@ def documentation(api, repo, work, config, sha):
     for item in candidates[:config["max_documents"]]:
         path = item["path"]
         safe_path(work, path)
-        blob_file = Path(work).parent.parent / "blobs" / item["sha"]
+        skip_marker = None
+        if confirmed_evidence is not None:
+            key = digest([item["sha"], config["max_file_bytes"], BLOB_SKIP_POLICY_VERSION])
+            marker = Path("skipped-blobs") / f"{key}.json"
+            skip_marker = staged / marker
+            rejection = read(skip_marker) or read(confirmed_evidence / marker)
+            if rejection is not None:
+                skipped.append({"path": path, "reason": rejection["reason"]})
+                continue
+        blob_file = staged / "blobs" / item["sha"]
+        confirmed_blob = confirmed_evidence / "blobs" / item["sha"] if confirmed_evidence is not None else None
         if blob_file.exists():
             content = blob_file.read_bytes()
+        elif confirmed_blob is not None and confirmed_blob.exists():
+            content = confirmed_blob.read_bytes()
         else:
             blob, _ = api.get(f"/repos/{name}/git/blobs/{item['sha']}")
             if blob.get("encoding") != "base64":
                 raise GitHubError("unsupported documentation encoding")
             content = base64.b64decode(blob["content"])
-        if len(content) > config["max_file_bytes"]:
-            skipped.append({"path": path, "reason": "size_limit"})
-            continue
-        try:
-            content.decode("utf-8")
-        except UnicodeDecodeError:
-            skipped.append({"path": path, "reason": "not_utf8"})
-            continue
-        if b"\0" in content or re.search(rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{30,}", content):
-            skipped.append({"path": path, "reason": "binary_or_potential_secret"})
+        reason = blob_skip_reason(content, config["max_file_bytes"])
+        if reason is not None:
+            if skip_marker is not None:
+                atomic(skip_marker, {"reason": reason})
+            skipped.append({"path": path, "reason": reason})
             continue
         atomic(blob_file, content)
         content_hash = digest(content)
@@ -90,7 +122,53 @@ def fork_changes(api, repo, head_sha, commits):
     return [c for c in commits if c["sha"] in unique], {"parent_head": base["sha"], "fork_head": head_sha, "ahead_by": comparison["ahead_by"], "behind_by": comparison["behind_by"], "url": comparison["html_url"], "status": "verified"}
 
 
-def process_repo(api, repo, work, config, w, people, discover_people):
+def require_public_repository(api, repo):
+    name = repo["full_name"]
+    detail, _ = api.get(f"/repos/{name}", fresh=True)
+    if (not isinstance(detail, dict)
+            or detail.get("private") is not False
+            or detail.get("visibility", "public") != "public"
+            or type(detail.get("id")) is not int
+            or detail["id"] != repo["repo_id"]
+            or not isinstance(detail.get("full_name"), str)
+            or detail["full_name"].casefold() != name.casefold()):
+        raise GitHubError("current public repository identity could not be verified", retryable=False)
+
+
+def request_limited(exc):
+    return isinstance(exc, BudgetExceeded) or (exc.status in (403, 429) and bool(exc.retryable))
+
+
+def measure_public_repository(api, repo, work, public_cache, config, w, expand):
+    confirmed = public_cache / "evidence" / str(repo["repo_id"])
+    with TemporaryDirectory(prefix="measurement-", dir=public_cache) as directory:
+        pending = Path(directory)
+        staged_work = pending / "crawl" / "work"
+        remaining = config["max_requests"] - api.requests - 1
+        # Preserve one core request for the final identity check.
+        if api.core_remaining is not None:
+            remaining = min(remaining, api.core_remaining - 1)
+        staged_api = GitHub(pending / "pages", {**config, "max_requests": max(0, remaining)}, resume=True,
+                            anonymous=True, opener=api.opener, sleeper=api.sleep, confirmed_pages=confirmed / "pages")
+        local_people = {}
+        result = process_repo(staged_api, repo, staged_work, config, w, local_people, confirmed_evidence=confirmed)
+        api.requests += staged_api.requests
+        api.cached += staged_api.cached
+        require_public_repository(api, repo)
+        for cache in ("pages", "blobs", "readmes", "skipped-blobs"):
+            directory = pending / cache
+            if directory.exists():
+                for path in directory.iterdir():
+                    atomic(confirmed / cache / path.name, path.read_bytes())
+        for doc in result["documents"]:
+            path = doc["content_path"]
+            atomic(safe_path(work, path), safe_path(staged_work, path).read_bytes())
+        # Outside repositories cannot add new people to the discovery frontier.
+        result["people"] = list(local_people.values()) if expand else []
+        return result
+
+
+def process_repo(api, repo, work, config, w, people, *, confirmed_evidence=None):
     result = dict(repo)
     docs, contributions, unlinked, errors = [], [], [], []
     name = repo["full_name"]
@@ -101,10 +179,11 @@ def process_repo(api, repo, work, config, w, people, discover_people):
                 result["parent"] = {"id": detail["parent"]["id"], "url": detail["parent"]["html_url"]}
         head, _ = api.get(f"/repos/{name}/commits/{quote(repo['default_branch'], safe='')}")
         result["head_sha"] = head["sha"]
-        docs, result["documentation"] = documentation(api, repo, work, config, head["sha"])
+        docs, result["documentation"] = documentation(api, repo, work, config, head["sha"], confirmed_evidence=confirmed_evidence)
         result["languages"], _ = api.get(f"/repos/{name}/languages")
     except GitHubError as exc:
-        errors.append({"repo": name, "stage": "documentation", "error": str(exc), "retryable": True})
+        errors.append({"repo": name, "stage": "documentation", "error": str(exc), "retryable": True,
+                       "request_limited": request_limited(exc)})
     try:
         if not result.get("head_sha"):
             raise GitHubError("default branch HEAD unavailable")
@@ -116,13 +195,12 @@ def process_repo(api, repo, work, config, w, people, discover_people):
         reviews = []
         for pr in prs[:config["max_review_prs"]]:
             reviews.extend(api.pages(f"/repos/{name}/pulls/{pr['number']}/reviews"))
-        contributions, bots, unlinked = measure(repo, commits, prs, issues, reviews, w, people, discover_people)
+        contributions, bots, unlinked = measure(repo, commits, prs, issues, reviews, w, people)
         for contribution in contributions:
             contribution["observed_at"] = now()
             contribution["measurement"]["commits"]["query"] = {"endpoint": f"/repos/{name}/commits", "sha": result["head_sha"], **w}
             contribution["measurement"]["prs"]["query"] = f"repo:{name} is:pr is:public created:{w['since']}..{w['until']}"
             contribution["measurement"]["issues"]["query"] = f"repo:{name} is:issue is:public created:{w['since']}..{w['until']}"
-        # Outside repositories cannot add new people to the discovery frontier.
         known_commits = {c["sha"]: c for c in commits if human(c.get("author")) and w["since"] <= c["commit"].get("committer", c["commit"]["author"])["date"] <= w["until"]}
         known_prs = {p["id"]: p for p in prs if human(p.get("user"))}
         result["metrics"] = {"human_commits": len(known_commits), "human_prs": len(known_prs), "unique_human_contributors": len({c["author"]["id"] for c in known_commits.values()} | {p["user"]["id"] for p in known_prs.values()}), "last_human_commit_at": max((c["commit"].get("committer", c["commit"]["author"])["date"] for c in known_commits.values()), default=None), "bot_activity": bots, "unlinked_commits": len(unlinked), "window": w, "commits_status": "partial" if unlinked else "verified", "prs_status": "verified", "method": "linked humans on pinned default branch; committer timestamp; distinct commit SHA and authored PR ID counted separately", "reviews_status": "partial", "review_sample_prs": min(len(prs), config["max_review_prs"])}
@@ -136,7 +214,8 @@ def process_repo(api, repo, work, config, w, people, discover_people):
                 docs = []
                 result["documentation"] = {"status": "excluded_pure_fork", "reason": "no verified distinct human fork activity in window", "selected_files": 0}
     except GitHubError as exc:
-        errors.append({"repo": name, "stage": "metrics", "error": str(exc), "retryable": True})
+        errors.append({"repo": name, "stage": "metrics", "error": str(exc), "retryable": True,
+                       "request_limited": request_limited(exc)})
         result["crawl_status"] = "partial"
         result["coverage"] = "partial" if docs else "unavailable"
     return {"repo": result, "documents": docs, "contributions": contributions, "unlinked": unlinked, "errors": errors}
@@ -169,9 +248,10 @@ def scrape(config, args):
     if not args.resume and work.exists():
         # Keep previous checkpoints rather than delete generated evidence.
         work = state / "crawl" / (scope_id + "-" + uuid.uuid4().hex[:8])
-    api = GitHub(work / "pages", settings, resume=args.resume)
-    auth, _ = api.get("/user") if api.token else ({"login": None}, None)
-    log("github_auth", authenticated=bool(api.token), identity=auth.get("login"))
+    # Legacy pages and checkpoints may have been collected with authenticated access.
+    public_cache = work / "public"
+    public_cache.mkdir(parents=True, exist_ok=True)
+    api = GitHub(public_cache / "pages", settings, resume=args.resume, anonymous=True)
     errors, repos, people, contributions, documents, unlinked = [], {}, {}, [], [], []
     seed_identities = {}
     root_enumeration = False
@@ -183,7 +263,8 @@ def scrape(config, args):
                 raw, _ = api.get(f"/repos/{name}")
                 repos[raw["id"]] = repository(raw, raw["html_url"], settings["organizations"])
             except GitHubError as exc:
-                errors.append({"repo": name, "stage": "pilot_lookup", "error": str(exc), "retryable": True})
+                errors.append({"repo": name, "stage": "pilot_lookup", "error": str(exc), "retryable": True,
+                               "request_limited": request_limited(exc)})
     else:
         root_enumeration = True
         for org in settings["organizations"]:
@@ -192,7 +273,8 @@ def scrape(config, args):
                     repos[raw["id"]] = repository(raw, f"https://github.com/{org}", settings["organizations"])
             except GitHubError as exc:
                 root_enumeration = False
-                errors.append({"org": org, "stage": "org_enumeration", "error": str(exc), "retryable": True})
+                errors.append({"org": org, "stage": "org_enumeration", "error": str(exc), "retryable": True,
+                               "request_limited": request_limited(exc)})
         for row in seed["people"]["rows"]:
             try:
                 user, _ = api.get(f"/users/{row['github_handle']}")
@@ -200,7 +282,8 @@ def scrape(config, args):
                     people[user["id"]] = person(user, user["html_url"])
                     seed_identities[row["github_handle"].lower()] = {"github_id": user["id"], "login": user["login"], "url": user["html_url"]}
             except GitHubError as exc:
-                errors.append({"person": row["github_handle"], "stage": "seed_identity", "error": str(exc), "retryable": True})
+                errors.append({"person": row["github_handle"], "stage": "seed_identity", "error": str(exc), "retryable": True,
+                               "request_limited": request_limited(exc)})
     seed_status = []
     names = {r["full_name"].lower(): r for r in repos.values()}
     for row in seed["repositories"]["rows"]:
@@ -216,41 +299,60 @@ def scrape(config, args):
                 status = "unavailable_not_proof_of_deletion"
                 if str(exc) == "private repository excluded":
                     status = "excluded_private"
-                errors.append({"repo": row["full_name"], "stage": "seed_reconciliation", "error": str(exc), "retryable": exc.retryable, "http_status": exc.status})
+                errors.append({"repo": row["full_name"], "stage": "seed_reconciliation", "error": str(exc),
+                               "retryable": exc.retryable, "http_status": exc.status, "request_limited": request_limited(exc)})
         seed_status.append({"full_name": row["full_name"], "url": row["github_url"], "repo_id": item["repo_id"] if item else None, "canonical_name": item["full_name"] if item else None, "status": status})
     done = 0
     root_ids = {rid for rid, repo in repos.items() if repo["root_org"]}
 
     def process(ids, expand, ceiling=None):
-        nonlocal done
-        for rid in ids:
-            if args.limit_repos and done >= args.limit_repos:
+        nonlocal done, root_enumeration
+        selected = list(ids)
+        for limit in (args.limit_repos, ceiling):
+            if limit:
+                selected = selected[:max(0, limit - done)]
+        checkpoints = {rid: public_cache / "repos" / f"{rid}.json" for rid in selected}
+        saved = {}
+        if args.resume:
+            for rid, path in checkpoints.items():
+                entry = read(path)
+                measurement_version = 3 if repos[rid]["is_fork"] else 2
+                if (entry and entry.get("checkpoint_version") == CHECKPOINT_VERSION and not entry["errors"]
+                        and entry.get("measurement_version") == measurement_version and entry.get("documentation_version") == 2):
+                    saved[rid] = entry
+        for rid in sorted(selected, key=saved.__contains__):
+            if api.requests >= settings["max_requests"]:
+                errors.append({"stage": "request_budget", "error": "GitHub request budget reached before selected repositories were confirmed",
+                               "request_limited": True})
                 break
-            if ceiling and done >= ceiling:
-                break
-            checkpoint = work / "repos" / f"{rid}.json"
-            saved = read(checkpoint) if args.resume else None
-            measurement_version = 3 if repos[rid]["is_fork"] else 2
-            if saved and not saved["errors"] and saved.get("measurement_version") == measurement_version and saved.get("documentation_version") == 2:
-                result = saved
-                if expand:
-                    for p in saved["people"]:
-                        people[p["github_id"]] = p
-            else:
-                result = process_repo(api, repos[rid], work, settings, w, people, expand)
-                result["measurement_version"] = measurement_version
-                result["documentation_version"] = 2
-                result["people"] = list(people.values()) if expand else []
-                atomic(checkpoint, result)
+            repo = repos[rid]
+            try:
+                require_public_repository(api, repo)
+                result = saved.get(rid)
+                if result is None:
+                    result = measure_public_repository(api, repo, work, public_cache, settings, w, expand)
+                    result["checkpoint_version"] = CHECKPOINT_VERSION
+                    result["measurement_version"] = 3 if repo["is_fork"] else 2
+                    result["documentation_version"] = 2
+                    atomic(checkpoints[rid], result)
+            except GitHubError as exc:
+                errors.append({"repo": repo["full_name"], "stage": "public_repository_access", "error": str(exc),
+                               "retryable": exc.retryable, "http_status": exc.status})
+                repo["crawl_status"] = "partial"
+                if repo["root_org"]:
+                    root_enumeration = False
+                done += 1
+                continue
+            for p in result["people"]:
+                admitted = people.setdefault(p["github_id"], p)
+                admitted["provenance"] = sorted(set(admitted["provenance"] + p["provenance"]))
             repos[rid] = result["repo"]
-            contributions.extend(result["contributions"])
+            contributions.extend(c for c in result["contributions"] if c["github_id"] in people)
             documents.extend(result["documents"])
             unlinked.extend({"repo_id": rid, **c} for c in result["unlinked"])
             errors.extend(result["errors"])
             done += 1
             log("repository_processed", repo=repos[rid]["full_name"], done=done, people=len(people), documents=len(documents), errors=len(errors))
-            if api.requests >= settings["max_requests"]:
-                break
     priority = {name.lower(): position for position, name in enumerate(settings.get('pilot_repositories', []))}
     ordered = sorted(root_ids, key=lambda rid: (priority.get(repos[rid]['full_name'].lower(), len(priority)), repos[rid]['full_name'].lower()))
     root_ceiling = max(3, args.limit_repos // 2) if not args.pilot and settings["external_discovery"] and args.limit_repos and args.limit_repos >= 6 else None
@@ -285,7 +387,8 @@ def scrape(config, args):
                         repos[rid]["activity_evidence"] = event["html_url"]
                 p["external_discovery"] = {"status": "partial", "method": "owned public repos; commit author search; authored and reviewed PR search; old PR review activity may be omitted"}
             except GitHubError as exc:
-                errors.append({"person": p["login"], "stage": "external_discovery", "error": str(exc), "retryable": True})
+                errors.append({"person": p["login"], "stage": "external_discovery", "error": str(exc), "retryable": True,
+                               "request_limited": request_limited(exc)})
                 p["external_discovery"] = {"status": "partial", "error": str(exc)}
                 if isinstance(exc, BudgetExceeded):
                     break
@@ -311,9 +414,13 @@ def scrape(config, args):
     atomic(root / "summary.csv", summary.getvalue().encode())
     atomic(root / "errors.jsonl", b"".join(encoded(e) + b"\n" for e in errors))
     manifest = {"schema_version": 1, "snapshot_id": snapshot_id, "created_at": now(), "window": w, "scope": scope, "counts": {k: len(v) for k, v in records.items()}, "files": files, "sources": {k: {a: b for a, b in v.items() if a != "rows"} for k, v in seed.items()}, "completeness": "partial", "coverage": {"root_inventory": "verified" if root_enumeration else "partial", "root_repositories": sum(r["root_org"] for r in repos.values()), "external_repositories": sum(not r["root_org"] for r in repos.values()), "measured_repositories": sum(r["metrics"] is not None for r in repos.values()), "people_discovery": "partial", "review_discovery": "partial", "window_open_at_retrieval": w["until"] > now(), "aggregate_totals_publishable": False, "reason": "bounded discovery; review sample; external search omits some historical reviews; no exhaustive aggregate claim"}, "errors": errors, "requests": api.requests, "cached_pages": api.cached, "authenticated": bool(api.token)}
+    diagnostic = any(e["stage"] in ("pilot_lookup", "public_repository_access") or e.get("request_limited") for e in errors)
+    if diagnostic:
+        manifest["publication"] = "diagnostic"
     atomic(root / "manifest.json", manifest)
     validate(root)
     atomic(root / "validation_report.json", {"status": "validated", "files": files, "documents_hashed": len(documents)})
-    atomic(output / "latest.json", {"snapshot_id": snapshot_id})
+    if not diagnostic:
+        atomic(output / "latest.json", {"snapshot_id": snapshot_id})
     atomic(state / "last_scrape.json", {"snapshot": str(root), "scope_id": scope_id, "checkpoint": str(work)})
-    return {"status": "partial", "snapshot": str(root), "counts": manifest["counts"], "coverage": manifest["coverage"], "errors": len(errors), "requests": api.requests, "cached_pages": api.cached}, (1 if any(e.get("retryable", True) for e in errors) else 2)
+    return {"status": "diagnostic" if diagnostic else "partial", "snapshot": str(root), "counts": manifest["counts"], "coverage": manifest["coverage"], "errors": len(errors), "requests": api.requests, "cached_pages": api.cached}, (1 if diagnostic or any(e.get("retryable", True) for e in errors) else 2)

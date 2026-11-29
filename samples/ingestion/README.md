@@ -60,9 +60,13 @@ the maintainer's deployment. Configure organizations, optional seed CSV paths,
 pilot repositories, UTC windows and request/document limits in the TOML file.
 Paths in TOML are relative to the private job and may not escape it.
 
-GitHub authentication uses `GITHUB_TOKEN`, `GH_TOKEN` or the existing authenticated
-`gh` command. GitHub credentials are never saved in snapshots. This adapter
-collects public repositories only, even when the token can read private ones.
+The standalone GitHub collector makes anonymous requests for public inventory and
+evidence. GitHub's unauthenticated rate limits apply, even when the environment or
+`gh` has a credential. Use small pilot bounds and resume after the rate limit resets.
+Each selected repository needs a fresh public visibility and identity check before
+collecting evidence or reusing a checkpoint. The collector checks again before
+admitting newly gathered evidence. If either check fails, the diagnostic snapshot
+omits that repository's documentation and measured activity.
 
 ## Use a dedicated OAuth connection
 
@@ -134,6 +138,19 @@ Use `--resume` to continue an interrupted run with the same saved window. For a
 new rolling-window update, use `--incremental` without `--resume`; otherwise the
 saved anchor intentionally stays unchanged. Explicit `--since`/`--until` values
 must include a timezone, and syncing a snapshot never recrawls it.
+Resume prioritizes unfinished repositories within the selected scope. The first
+resume from a crawl predating anonymous collection rebuilds its API page and
+repository checkpoints. Previously saved snapshots stay available for offline
+validation. The commit-pinned README lookup caches only its path or absence.
+Rejected documentation blobs cache only the skip reason for the current policy.
+
+A budget interruption, unavailable pilot repository, or failed public identity
+check produces a diagnostic snapshot and exits with code `1`. It preserves the
+previous `latest.json` selection.
+Use `sync --validate-only --input <diagnostic-snapshot>` to inspect it offline.
+Publishing a resumed crawl requires enough quota in one invocation to confirm all
+selected repositories. A scope that exceeds GitHub's anonymous quota even after
+reusing confirmed pages needs smaller pilot or repository limits.
 
 The compatibility scripts `scripts/inspect_c0.py`, `scrape_github.py`,
 `update_c0.py` and `run_pipeline.py` accept `--config /private/job/config/source.toml`.
@@ -149,8 +166,8 @@ independent receipts/readback establish what persisted.
 ## Evidence, metrics and updating
 
 - Snapshots are immutable. Validate every manifest, JSONL hash, path, relationship
-  and original text hash before connecting to C0. Only a validated snapshot becomes
-  `latest.json`; never repair one by editing its contents.
+  and original text hash before connecting to C0. Only a validated snapshot eligible
+  for sync becomes `latest.json`. Never repair a snapshot by editing its contents.
 - GitHub numeric IDs survive renames. Commits, authored pull requests, issues and
   sampled submitted reviews are distinct measurements. Unknown totals stay null;
   observed lower bounds and incomplete discovery are reported as partial.
