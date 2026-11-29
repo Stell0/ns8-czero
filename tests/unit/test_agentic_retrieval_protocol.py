@@ -62,6 +62,63 @@ def call(citation):
             'result':{'structuredContent':{'citations':[citation]}}}
 
 
+def mcp_result(value, encoding, *, is_error=False):
+    return CallToolResult(
+        content=[TextContent(type='text', text=json.dumps(value))] if encoding == 'json-text' else [],
+        structured_content=value if encoding == 'structured' else None,
+        is_error=is_error,
+    ).model_dump(mode='json', by_alias=True, exclude_none=True)
+
+
+@pytest.mark.parametrize('encoding', ['structured', 'json-text'])
+@pytest.mark.parametrize('tool', ['sources_search', 'knowledge_search', 'knowledge_search_compact',
+                                  'knowledge_search_structured'])
+def test_search_ranking_metrics_use_both_mcp_encodings(encoding, tool):
+    corpus, question, _ = fixture()
+    citation = corpus[0]['chunks'][0]
+    value = ({'citations': [citation]} if tool == 'sources_search' else {
+        'hits': [{'citation': None, 'supporting_passages': [{'citation': citation}]}],
+    })
+    final = {'outcome': 'completed', 'citations': [{k: v for k, v in citation.items() if k != 'body'}]}
+    result = grade(question, final, [{'name': tool, 'result': mcp_result(value, encoding)}], corpus)
+    assert result['citation_validity'] == 1.0
+    assert result['original_chunks'] == ['c']
+    assert result['rankings']['hit_at_1'] == 1
+    assert result['rankings']['recall_at_5'] == 1.0
+    assert result['rankings']['mrr_at_10'] == 1.0
+
+
+@pytest.mark.parametrize('encoding', ['structured', 'json-text'])
+@pytest.mark.parametrize('case', ['no-hit', 'tool-error', 'untyped-path', 'foreign-citation',
+                                  'wrong-source-hash', 'id-only', 'wrong-body'])
+def test_search_ranking_metrics_exclude_uncredited_results_in_both_mcp_encodings(encoding, case):
+    corpus, question, _ = fixture()
+    citation = corpus[0]['chunks'][0]
+    final = {'outcome': 'completed', 'citations': [{k: v for k, v in citation.items() if k != 'body'}]}
+    wrong_source = {**citation, 'source_hash': 'different-original'}
+    value = {
+        'no-hit': {'citations': []},
+        'tool-error': {'citations': [citation]},
+        'untyped-path': {'citations': [], 'metadata': {'citations': [citation]}},
+        'foreign-citation': {'citations': [wrong_source]},
+        'wrong-source-hash': {'citations': [wrong_source]},
+        'id-only': {'citations': [{'chunk_id': citation['chunk_id']}]},
+        'wrong-body': {'citations': [{**citation, 'body': 'Different text'}]},
+    }[case]
+    calls = [{'name': 'sources_search', 'result': mcp_result(value, encoding, is_error=case == 'tool-error')}]
+    independently_observed = case not in ('no-hit', 'foreign-citation')
+    if independently_observed:
+        calls.append({'name': 'citations_get', 'result': mcp_result(citation, encoding)})
+
+    result = grade(question, final, calls, corpus)
+    assert result['observed_original_chunks'] == (['c'] if independently_observed else [])
+    assert result['citation_validity'] == float(independently_observed)
+    assert result['original_chunks'] == []
+    assert result['rankings']['hit_at_1'] == 0
+    assert result['rankings']['recall_at_5'] == 0.0
+    assert result['rankings']['mrr_at_10'] == 0.0
+
+
 def test_hand_computable_multi_document_metrics_duplicates_and_missing_results():
     corpus,q,_=fixture();c=corpus[0]['chunks'][0]
     other=deepcopy(corpus[0]);other['id']='s2';other['url']+='other'
