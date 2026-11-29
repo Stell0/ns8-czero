@@ -5,23 +5,73 @@ from pathlib import Path
 from .protocol import digest
 
 
+def _ledger_object(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError('audit_invalid_study_ledger')
+    return value
+
+
 def answer_audit(output, reviews):
     output = Path(output)
     corpus = json.loads((output/'corpus.json').read_text())
     questions = json.loads((output/'questions.json').read_text())
     freeze = json.loads((output/'freeze.json').read_text())
-    if freeze['corpus'] != digest(corpus) or freeze['questions'] != digest(questions):
+    protocol = json.loads((output/'protocol.json').read_text())
+    if (freeze['corpus'] != digest(corpus) or freeze['questions'] != digest(questions)
+            or freeze['protocol'] != digest(protocol)):
         raise ValueError('audit_frozen_inputs_changed')
     if (set(reviews) != {'freeze_hash','provenance','independent_of_producer','episodes'}
             or reviews['freeze_hash'] != digest(freeze) or reviews['independent_of_producer'] is not True
             or not isinstance(reviews['provenance'],str) or not reviews['provenance'].strip()
             or not isinstance(reviews['episodes'],list)):
         raise ValueError('independent_answer_audit_required')
-    rows = {}
+    questions_by_id = {question['id']:question for question in questions}
+    if len(questions_by_id) != len(questions):
+        raise ValueError('audit_duplicate_frozen_question')
+    completed = {}
+    ledger_path = output/'ledger.json'
+    if ledger_path.exists():
+        ledger = json.loads(ledger_path.read_text(),object_pairs_hook=_ledger_object)
+        if not isinstance(ledger,dict) or not isinstance(ledger.get('episodes'),dict):
+            raise ValueError('audit_invalid_study_ledger')
+        for name, entry in ledger['episodes'].items():
+            status = entry.get('status') if isinstance(entry,dict) else None
+            if status in ('measured','runner_failure'):
+                completed[name] = status
+            elif status not in ('completed','builder_failure','started'):
+                raise ValueError('audit_invalid_study_ledger')
+    config = protocol['config']
+    # Early version-one studies used the optimization loop with no exploratory mode.
+    mode = config.get('mode','optimize')
+    exploratory = protocol.get('exploratory',False)
+    if mode not in ('benchmark','optimize') or type(exploratory) is not bool:
+        raise ValueError('audit_invalid_study_protocol')
+    splits = ('development',) if exploratory else ('development','validation','sealed')
+    round_count = config['rounds'] if mode == 'optimize' and not exploratory else 1
+    rounds = {str(number) for number in range(round_count)}
+    repetitions = {str(number) for number in range(config['repetitions'])}
+    rows = {}; arms = {'raw':set(),'enriched':set()}
     for path in sorted(output.glob('*/episode.json')):
+        name = path.parent.name
+        coordinates = name.split('-',3)
+        if len(coordinates) != 4:
+            raise ValueError('audit_episode_outside_frozen_study')
+        split, round_number, arm, question_repetition = coordinates
+        question_id, _, repetition = question_repetition.rpartition('-')
+        question = questions_by_id.get(question_id)
+        if (question is None or question['split'] != split or split not in splits
+                or round_number not in rounds or arm not in arms or repetition not in repetitions):
+            raise ValueError('audit_episode_outside_frozen_study')
         row = json.loads(path.read_text())
-        if path.parent.name in rows:raise ValueError('duplicate_audit_episode')
-        rows[path.parent.name] = row
+        if (not isinstance(row,dict) or row.get('question_id') != question_id
+                or row.get('answerability') != question['answerability'] or row.get('language') != question['language']
+                or name not in completed or row.get('status') != completed[name]):
+            raise ValueError('audit_episode_outside_frozen_study')
+        rows[name] = row
+        arms[arm].add(name)
+    if completed.keys() != rows.keys():
+        raise ValueError('audit_completed_episode_missing')
     seen = set(); audited = []
     truth = {c['chunk_id'] for d in corpus for c in d['chunks']}
     for review in reviews['episodes']:
@@ -79,5 +129,5 @@ def answer_audit(output, reviews):
     return {'freeze_hash':digest(freeze),'reviews_hash':digest(reviews),'provenance':reviews['provenance'],
         'judgment':'source-based analyst attestation, not independent human adjudication or automated entailment',
         'summary':aggregate(set(rows)),
-        'arms':{arm:aggregate({name for name in rows if len(name.split('-',3))==4 and name.split('-',3)[2]==arm}) for arm in ('raw','enriched')},
+        'arms':{arm:aggregate(names) for arm,names in arms.items()},
         'monetary_cost':None,'monetary_cost_status':'unknown unless provider separately reports it'}
