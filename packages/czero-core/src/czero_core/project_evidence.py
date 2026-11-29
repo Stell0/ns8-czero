@@ -8,7 +8,7 @@ from .knowledge import KnowledgeService,KnowledgeNotFound,EvidenceNotReady
 from .sources import SourceService,SourceNotFound
 from .object_schema import bounded_json,validate_record
 from .project_schema import PREFIX,RESULT_INPUT,identifier
-from .project_monitoring import scope_hash
+from .project_monitoring import _monitor_result_identity,scope_hash
 from .project_workflows import data_of,digest,receipt
 from .wiki import markdown
 
@@ -129,7 +129,7 @@ class ProjectEvidence:
             return 'attempt:'+attempt_id,queued['topic_id'],queued['question'],context
         cycle=self._monitor_row(connection,run,cycle_id)['data']
         topic=self._find(connection,'topic_v1',cycle['topic_id'])['data']
-        return 'monitor:'+cycle_id+':'+cycle['scope_hash'],cycle['topic_id'],topic['originating_question'] or topic['label'],cycle['scope_hash']
+        return _monitor_result_identity(cycle),cycle['topic_id'],topic['originating_question'] or topic['label'],cycle['scope_hash']
 
     def save_result(self,actor,lease,data,*,attempt_id='',cycle_id='',expected_revision=0,idempotency_key):
         data=validate_record(RESULT_INPUT,bounded_json(data,maximum=262144))
