@@ -6,6 +6,62 @@ repository-wide structural review with focused implementation audits, not proof
 that every statement or every operational path is correct. Findings below are
 restricted to inspected evidence; no P0 security defect is established.
 
+## 29 November distributed review
+
+A later review covered the tracked inventory at
+`58efd7976157fff6e7b53caf10e5f9a2d8b2f76d`. It reconciled 595 observations
+from 149 review reports with independent validation and proposed 526 tasks.
+The consolidation audit covers M22–M28 at the earlier source
+`6892d4361d5b3ad372f3f271e415aa5332e97509`. Its findings and the
+distributed review have separate identifiers and acceptance evidence.
+[Consolidation audit](https://github.com/Stell0/ns8-czero/pull/183) ·
+[Roadmap](PLAN.md#roadmap)
+
+The implementation and acceptance record belongs to the remediation ledger.
+Follow the individual remediation pull requests for exact source and check
+results. Their closure requires the protected gate on the reviewed source.
+[CI artifact minimization](https://github.com/Stell0/ns8-czero/pull/185) ·
+[Compiler approval hold](https://github.com/Stell0/ns8-czero/pull/206) ·
+[Public GitHub collection](https://github.com/Stell0/ns8-czero/pull/192) ·
+[Git version checker](https://github.com/Stell0/ns8-czero/pull/215) ·
+[Compiler provider guidance](https://github.com/Stell0/ns8-czero/pull/189) ·
+[Source revision fencing](https://github.com/Stell0/ns8-czero/pull/190) ·
+[Drive authority](https://github.com/Stell0/ns8-czero/pull/214) ·
+[Worker session ownership](https://github.com/Stell0/ns8-czero/pull/193) ·
+[Project snapshot media](https://github.com/Stell0/ns8-czero/pull/194) ·
+[Due schedule isolation](https://github.com/Stell0/ns8-czero/pull/195) ·
+[Native extraction settings](https://github.com/Stell0/ns8-czero/pull/196) ·
+[Canonical publication order](https://github.com/Stell0/ns8-czero/pull/197) ·
+[Drive configuration authority](https://github.com/Stell0/ns8-czero/pull/224) ·
+[Managed fork baseline identities](https://github.com/Stell0/ns8-czero/pull/199) ·
+[Archived extraction diagnostics](https://github.com/Stell0/ns8-czero/pull/200) ·
+[Published duplicate matches](https://github.com/Stell0/ns8-czero/pull/201) ·
+[Verified static exports](https://github.com/Stell0/ns8-czero/pull/202) ·
+[Pending monitoring results](https://github.com/Stell0/ns8-czero/pull/203) ·
+[Binary snapshot identities](https://github.com/Stell0/ns8-czero/pull/204) ·
+[Stale structured evidence](https://github.com/Stell0/ns8-czero/pull/207) ·
+[Typed Wiki edits and receipt shape](https://github.com/Stell0/ns8-czero/pull/208) ·
+[Project topic replay authority](https://github.com/Stell0/ns8-czero/pull/209) ·
+[Compilation revocation coverage](https://github.com/Stell0/ns8-czero/pull/211) ·
+[Owned database restore retry](https://github.com/Stell0/ns8-czero/pull/212) ·
+[Restored app route deferral](https://github.com/Stell0/ns8-czero/pull/213) ·
+[Restore prevalidation and retry](https://github.com/Stell0/ns8-czero/pull/216) ·
+[Consistent Wiki reads](https://github.com/Stell0/ns8-czero/pull/217) ·
+[Custom app manifest storage](https://github.com/Stell0/ns8-czero/pull/218) ·
+[BEIR index and citation verification](https://github.com/Stell0/ns8-czero/pull/219) ·
+[Frozen retrieval episode verification](https://github.com/Stell0/ns8-czero/pull/220) ·
+[Managed page verification](https://github.com/Stell0/ns8-czero/pull/221) ·
+[Sealed benchmark search policy](https://github.com/Stell0/ns8-czero/pull/222) ·
+[GitHub contribution keys](https://github.com/Stell0/ns8-czero/pull/223) ·
+[Corpus membership verification](https://github.com/Stell0/ns8-czero/pull/225) ·
+[Prepared corpus equivalence](https://github.com/Stell0/ns8-czero/pull/226) ·
+[MCP citation ranking](https://github.com/Stell0/ns8-czero/pull/227) ·
+[Restore certificate deferral](https://github.com/Stell0/ns8-czero/pull/228)
+
+Review reports, validation decisions, and recorded submission checksums
+are retained with the review artifacts. The findings and implementation
+evidence below refer to the 8 November review.
+
 ## Scope and architecture
 
 The tracked inventory contains 983 files. Reviewed entry points and contracts:

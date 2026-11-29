@@ -107,6 +107,13 @@ serialize independent work.
   Record unavailable vendor features as compatibility limits. Stable tagging,
   public listing and workspace rollout require their own authorization.
 
+The 29 November distributed review supplies a separate remediation backlog
+with finding-by-finding acceptance. Use it with the consolidation audit to
+reconcile overlapping work before implementation. Each source fix, release,
+consumer adoption and installed verification retains its own evidence.
+[Codebase review index](CODEBASE_REVIEW.md#29-november-distributed-review) ·
+[Consolidation audit](https://github.com/Stell0/ns8-czero/pull/183)
+
 ### M22 — Runtime stabilization
 
 **P0 / installed, acceptance closeout.** Core 0.55.0, the locked reference
