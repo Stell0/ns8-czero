@@ -5,10 +5,12 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
-SPEC = importlib.util.spec_from_file_location("upstream_sync", Path(__file__).parents[2] / "scripts/sync-upstream.py")
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location("upstream_sync", ROOT / "scripts/sync-upstream.py")
 SYNC = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SYNC)
 TRUSTED = "https://github.com/Stell0/ns8-czero.git"
@@ -75,6 +77,46 @@ def test_apply_preserves_customization_and_is_idempotent(history):
     snapshot = {p.relative_to(fork): p.read_bytes() for p in fork.rglob("*") if p.is_file()}
     assert SYNC.synchronize(fork, upstream, target, apply=True) == {"changed": False, "files": []}
     assert snapshot == {p.relative_to(fork): p.read_bytes() for p in fork.rglob("*") if p.is_file()}
+
+
+def test_generated_fork_previews_updates_with_registration_absent_at_baseline(tmp_path, history):
+    upstream, fixture_fork, base, _ = history
+    fork = tmp_path / "generated"
+    subprocess.run([sys.executable, ROOT / "examples/fork/create.py", fork], check=True)
+    manifest_path = fork / SYNC.MANIFEST
+    manifest = json.loads(manifest_path.read_bytes())
+    new_path = "docs/latest-only-migration.md"
+    new_entry = next(entry for entry in manifest["files"] if entry["path"] == new_path)
+
+    # Keep the shipped new-path identity while using local Git history in shallow checkouts.
+    managed = (fixture_fork / "managed.txt").read_bytes()
+    manifest["revision"] = base
+    manifest["files"] = [
+        {"path": "managed.txt", "mode": "100644", "sha256": hashlib.sha256(managed).hexdigest()},
+        new_entry,
+    ]
+    manifest_path.write_text(json.dumps(manifest))
+    manifest_before = manifest_path.read_bytes()
+    (fork / "managed.txt").write_bytes(managed)
+    (fork / new_path).write_text("fork-specific migration instructions\n")
+    (upstream / new_path).parent.mkdir()
+    (upstream / new_path).write_text("upstream migration instructions\n")
+    target = commit(upstream, "register upstream migration instructions")
+
+    preview = subprocess.run(
+        [sys.executable, fork / "scripts/sync-upstream.py", "--root", fork,
+         "--upstream-dir", upstream, "--revision", target],
+        capture_output=True, text=True,
+    )
+    assert preview.returncode == 0, preview.stderr
+    assert json.loads(preview.stdout) == {"changed": True, "files": [
+        {"path": "managed.txt", "action": "apply"},
+        {"path": new_path, "action": "review"},
+    ]}
+    assert (fork / "managed.txt").read_bytes() == managed
+    assert (fork / new_path).read_text() == "fork-specific migration instructions\n"
+    assert manifest_path.read_bytes() == manifest_before
+    assert not (fork / SYNC.REPORT).exists()
 
 
 def test_already_current_advances_baseline_without_conflict(history):
