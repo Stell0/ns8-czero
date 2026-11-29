@@ -8,7 +8,7 @@ import time
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
 
 from czero_core.access import AccessService
@@ -121,6 +121,65 @@ def test_directory_loss_incomplete_inventory_and_persistent_block(personal):
     service.reconcile_directory(provider_id=provider,entries=[],complete=True)
     with pytest.raises(PermissionDenied): spaces.get(actor,row['space_id'])
     assert spaces.get(owner,row['space_id'])['role']=='admin'
+
+
+@pytest.mark.parametrize('enabled', [True, False], ids=['unchanged', 'changed'])
+def test_configure_requires_identity_before_accessing_configuration(personal, enabled):
+    service, owner, provider, instance, _, _ = personal
+    config = dict(provider_id=provider, services={'webtop': str(instance)}, expected_generation=1)
+
+    def forbid_config_access(connection, cursor, statement, parameters, context, executemany):
+        if 'c0_personal_config' in statement.lower():
+            pytest.fail('Missing identity reached configuration storage')
+
+    # Guard storage even when this regression is run against the original Core.
+    engine = service.database.engine
+    event.listen(engine, 'before_cursor_execute', forbid_config_access)
+    try:
+        with pytest.raises(PermissionDenied):
+            service.configure(None, enabled=enabled, **config)
+    finally:
+        event.remove(engine, 'before_cursor_execute', forbid_config_access)
+
+    stored = service.configure(owner, enabled=True, **config)
+    assert (stored['enabled'], stored['validated'], stored['generation']) == (True, True, 1)
+
+
+def test_unchanged_configuration_requires_current_admin_and_admin_scope(personal):
+    from czero_core.api_keys import ApiKeyService
+    from czero_core.operations import ScopeDenied
+
+    service, owner, provider, instance, login, _ = personal
+    config = dict(provider_id=provider, enabled=True, services={'webtop': str(instance)}, expected_generation=1)
+    member = login(uuid4())
+    service.access.set_role(owner, member.user_id, Role.ADMIN)
+    admin = service.access.authorize(member, Role.ADMIN)
+    assert service.configure(admin, **config)['generation'] == 1
+
+    with service.database.engine.connect() as c:
+        shared = SpaceService.shared_id(c)
+    resource = 'https://c0.example.test/mcp'
+    keys = ApiKeyService(service.access, client_id='native-test', client_secret='synthetic-secret', resource=resource)
+    key = keys.create(admin, name='Read-only key', scopes={'c0:read'}, space_ids=[shared])
+    delegated = keys.verify(key['key'], resource=resource).actor
+    with pytest.raises(ScopeDenied) as denied:
+        service.configure(delegated, **config)
+    assert denied.value.scope == 'c0:admin'
+
+    service.access.set_role(owner, admin.user_id, Role.READER)
+    with pytest.raises(PermissionDenied):
+        service.configure(admin, **config)
+
+
+def test_configure_native_preserves_generation_fence(personal):
+    service, owner, provider, instance, _, _ = personal
+    config = dict(provider_id=provider, enabled=False, services={'webtop': str(instance)})
+    with pytest.raises(PersonalDataConflict):
+        service.configure_native(expected_generation=0, **config)
+
+    native = service.configure_native(expected_generation=1, **config)
+    assert (native['enabled'], native['validated'], native['generation']) == (False, False, 2)
+    assert service.configure(owner, expected_generation=2, **config) == native
 
 
 def test_disable_fences_staging_and_preserves_space(personal):
