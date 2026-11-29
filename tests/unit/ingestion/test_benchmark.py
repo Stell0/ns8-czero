@@ -1,6 +1,9 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 import copy
+import hashlib
+import json
 import pytest
+from c0_ingest.client import C0
 from c0_ingest.errors import C0Error
 from c0_benchmark import (check_corpus,comparator_result,effective,experiment,metrics,
                           normalize,percentile,snapshot,summarize,validate_questions)
@@ -158,7 +161,6 @@ def test_relaxed_lexical_strategy_remains_text_and_is_recorded(tmp_path,monkeypa
 
 
 def test_snapshot_detects_physical_provenance_changes_without_body_drift():
-    import hashlib
     class Client:
         source={'id':'s','revision':1,'metadata':{'provenance':{'product':'Product','product_version':'8'},
                                                'unrelated_private_field':'omit-me'}}
@@ -178,3 +180,129 @@ def test_snapshot_detects_physical_provenance_changes_without_body_drift():
     after=snapshot(client)[0]
     assert before['documents'][0]['content_hash']==after['documents'][0]['content_hash']
     with pytest.raises(C0Error,match='corpus_drift'):check_corpus(before,after)
+
+
+@pytest.fixture
+def benchmark_corpus():
+    def document(identifier, body, parts=()):
+        return {'id': identifier, 'state': 'ready', 'body': body, 'revision_id': f'{identifier}-v1',
+                'text_hash': hashlib.sha256(body.encode()).hexdigest(), 'multipart': bool(parts),
+                'parts': [{'source_id': key, 'version_id': f'{key}-v1'} for key in parts],
+                'metadata': {'canonical_url': f'https://example.org/{identifier}'}, 'deleted': False}
+
+    class Client:
+        listing = C0.listing
+
+        def __init__(self):
+            self.documents = {'standalone': document('standalone', 'alpha'),
+                              'parent': document('parent', 'beta gamma', ('part-1', 'part-2'))}
+            self.physical = [self.part(key) for key in ('standalone', 'part-1', 'part-2')]
+            self.physical.append({**self.part('archived'), 'deleted': True})
+            self.part_details = {}
+            self.search_calls = 0
+            self.add_part_after_search = False
+
+        def shrink(self):
+            parent = document('parent', 'beta', ('part-1',))
+            self.documents['parent'] = {**parent, 'revision_id': 'parent-v2'}
+            self.part_details['part-2'] = self.documents['parent']
+
+        @staticmethod
+        def part(identifier):
+            return {'id': identifier, 'revision': 1, 'deleted': False,
+                    'metadata': {'parent_external_id': 'parent'} if identifier.startswith('part-') else {}}
+
+        def call(self, name, **kwargs):
+            if name == 'sources_list':
+                return {'sources': [row for row in self.physical if kwargs.get('include_deleted') or not row['deleted']]}
+            if name == 'source_documents_list':
+                return {'documents': [{'id': key} for key in self.documents]}
+            if name == 'source_documents_get':
+                identifier = kwargs['logical_document_id']
+                if identifier in self.documents:
+                    return self.documents[identifier]
+                if identifier in self.part_details:
+                    return self.part_details[identifier]
+                raise C0Error('source_not_found', code='source_not_found')
+            if name == 'knowledge_index_status':
+                return {'configured': False}
+            assert name == 'knowledge_search'
+            self.search_calls += 1
+            if self.add_part_after_search:
+                self.physical.append(self.part('part-3'))
+            return {'retrieval_method': 'text', 'hits': [{'kind': 'chunk', 'id': 'chunk-1',
+                    'citation': {'source_id': 'part-1', 'version_id': 'part-1-v1', 'body': 'beta'}}]}
+
+    return Client()
+
+
+def test_snapshot_accepts_complete_corpus_with_archived_source_excluded(benchmark_corpus):
+    assert 'archived' in {row['id'] for row in benchmark_corpus.listing('sources_list', 'sources', include_deleted=True)}
+    manifest, bodies, sources = snapshot(benchmark_corpus)
+    assert [row['id'] for row in manifest['documents']] == ['parent', 'standalone']
+    assert bodies == {'https://example.org/standalone': 'alpha', 'https://example.org/parent': 'beta gamma'}
+    assert {key: row['id'] for key, row in sources.items()} == {
+        'standalone': 'standalone', 'part-1': 'parent', 'part-2': 'parent'}
+
+
+def test_snapshot_still_rejects_visible_incomplete_document(benchmark_corpus):
+    benchmark_corpus.documents['parent'].update(state='incomplete', body=None)
+    with pytest.raises(C0Error, match='benchmark_incomplete_document'):
+        snapshot(benchmark_corpus)
+
+
+def test_snapshot_resolves_removed_part_to_current_shortened_parent(benchmark_corpus):
+    before, _, _ = snapshot(benchmark_corpus)
+    benchmark_corpus.shrink()
+
+    manifest, bodies, sources = snapshot(benchmark_corpus)
+
+    shortened = next(row for row in manifest['documents'] if row['id'] == 'parent')
+    assert shortened['revision_id'] == 'parent-v2' and bodies['https://example.org/parent'] == 'beta'
+    assert set(sources) == {'standalone', 'part-1'}
+    with pytest.raises(C0Error, match='benchmark_corpus_drift'):
+        check_corpus(before, manifest)
+
+
+def test_snapshot_rejects_removed_part_when_it_starts_staging_again(benchmark_corpus):
+    benchmark_corpus.shrink()
+    snapshot(benchmark_corpus)
+    benchmark_corpus.part_details['part-2'] = {
+        'id': 'part-2', 'revision_id': 'part-2-staged', 'state': 'incomplete',
+        'multipart': False, 'deleted': False, 'parts': [], 'body': None}
+
+    with pytest.raises(C0Error, match='benchmark_unmapped_source'):
+        snapshot(benchmark_corpus)
+
+
+@pytest.mark.parametrize('changed', [
+    {'revision_id': 'parent-v3'}, {'deleted': True}, {'id': 'unlisted'},
+    {'parts': [{'source_id': 'part-2', 'version_id': 'part-2-v1'}]},
+], ids=['moved-generation', 'archived-parent', 'unlisted-parent', 'still-member'])
+def test_snapshot_requires_exact_live_shortened_parent_membership(benchmark_corpus, changed):
+    benchmark_corpus.shrink()
+    benchmark_corpus.part_details['part-2'] = {**benchmark_corpus.part_details['part-2'], **changed}
+
+    with pytest.raises(C0Error, match='benchmark_unmapped_source'):
+        snapshot(benchmark_corpus)
+
+
+@pytest.mark.parametrize('after_search', [False, True], ids=['initial', 'after-search'])
+def test_experiment_rejects_unmapped_active_part(benchmark_corpus, tmp_path, after_search):
+    manifest, _, _ = snapshot(benchmark_corpus)
+    if after_search:
+        benchmark_corpus.add_part_after_search = True
+    else:
+        benchmark_corpus.physical.append(benchmark_corpus.part('part-3'))
+    q = {**question(), 'relevant': [{'url': 'https://example.org/parent',
+         'content_hash': hashlib.sha256(b'beta gamma').hexdigest(), 'passages': [['beta']]}]}
+    config = {'modes': [{'mode': 'text', 'rerank': 'off'}], 'repetitions': 1, 'limit': 10, 'max_queries': 1}
+
+    with pytest.raises(C0Error, match='benchmark_unmapped_source'):
+        experiment(benchmark_corpus, config, [q], manifest, tmp_path)
+
+    assert benchmark_corpus.search_calls == int(after_search)
+    assert not (tmp_path / 'summary.json').exists()
+    if after_search:
+        assert json.loads((tmp_path / 'status.json').read_text()) == {
+            'status': 'invalid_or_blocked', 'comparison_valid': False}
