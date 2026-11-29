@@ -1,11 +1,18 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 import asyncio
+from dataclasses import replace
 import os
 from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
 import pytest
+from c0_ingest.errors import C0Error
+from c0_projects.model import Item, sha
+from c0_projects.publish import parts, sync_part
 from test_auth_http import application, ORIGIN
+from test_ingestion_samples_http import sample_connection
+from test_knowledge_http import knowledge_http
+from test_project_ingestion_http import setup as setup_ingestion
 from test_spaces_http import space_http, create_space
 from test_mcp_http import transport
 
@@ -134,3 +141,87 @@ def test_actual_sdk_project_workflow_receipts_and_conflict_codes(space_http,tran
                     invalid=await call('project_attempt_reserve',data={'lease':{**lease,'fencing_generation':0},'idempotency_key':'sdk-invalid'})
                     assert invalid.is_error and invalid.meta['c0/error']=={'code':'invalid_project_request','status':422}
     asyncio.run(check())
+
+
+@pytest.fixture
+def project_snapshot_client(sample_connection):
+    config, _ = sample_connection
+    client, definition = setup_ingestion(config)
+    try:
+        yield client, sha(definition)
+    finally:
+        client.close()
+
+
+def stage_snapshot(client, definition_hash, journal, item, *, expected_revision, second_media_type=None):
+    first, second = parts(item, limit=12)
+    if second_media_type is not None:
+        second = replace(second, item=replace(second.item, media_type=second_media_type))
+    receipts = [
+        sync_part(client, part, journal, definition_hash=definition_hash, attempts=4, seconds=0)
+        for part in (first, second)
+    ]
+    return {
+        'connector_id': item.connector_id,
+        'external_id': item.external_id,
+        'content_hash': item.content_hash,
+        'part_receipt_ids': [receipt['receipt_id'] for receipt in receipts],
+        'expected_revision': expected_revision,
+        'idempotency_key': uuid4().hex,
+    }, [receipt['version_id'] for receipt in receipts]
+
+
+def test_mixed_media_replacement_preserves_current_snapshot(project_snapshot_client, tmp_path):
+    client, definition_hash = project_snapshot_client
+    journal = tmp_path / 'publication.json'
+    item = Item('documents', 'mixed-media.md', 'Synthetic original',
+                b'First part.\nOld ending.\n', 'text/markdown')
+    request, versions = stage_snapshot(client, definition_hash, journal, item, expected_revision=0)
+    saved = client.call('project_source_snapshot_set', data=request)
+    original = client.call('source_documents_get', logical_document_id=saved['id'])
+    assert original['body'] == 'First part.\nOld ending.\n'
+
+    replacement = replace(item, content=b'Replacement\nNew ending.\n')
+    mixed, _ = stage_snapshot(client, definition_hash, journal, replacement,
+                              expected_revision=saved['revision'], second_media_type='text/plain')
+    with pytest.raises(C0Error) as rejected:
+        client.call('project_source_snapshot_set', data=mixed)
+    assert rejected.value.code == 'invalid_project_request'
+
+    assert client.call('objects_get', object_id=saved['id']) == saved
+    memberships = client.call('project_records_list', kind='source_part_v1')['objects']
+    assert {part['id'] for part in memberships} == set(saved['data']['part_receipt_ids'])
+    assert client.call('source_documents_get', logical_document_id=saved['id'],
+                       revision_id=original['revision_id']) == original
+    for version, body in zip(versions, ('First part.\n', 'Old ending.\n')):
+        assert client.call('documents_get', version_id=version)['body'] == body
+    assert client.call('project_source_snapshot_set', data=request) == saved
+
+
+@pytest.mark.parametrize('media_type', ['text/plain', 'text/markdown'])
+def test_homogeneous_replacement_keeps_reused_part_and_retires_obsolete_part(
+    project_snapshot_client, tmp_path, media_type
+):
+    client, definition_hash = project_snapshot_client
+    journal = tmp_path / 'publication.json'
+    item = Item('documents', 'homogeneous', 'Synthetic original',
+                b'First part.\nOld ending.\n', media_type)
+    request, previous_versions = stage_snapshot(client, definition_hash, journal, item, expected_revision=0)
+    saved = client.call('project_source_snapshot_set', data=request)
+    replacement = replace(item, content=b'First part.\nNew ending.\n')
+    update, current_versions = stage_snapshot(client, definition_hash, journal, replacement,
+                                              expected_revision=saved['revision'])
+    current = client.call('project_source_snapshot_set', data=update)
+
+    assert current['id'] == saved['id']
+    assert current['revision'] == saved['revision'] + 1
+    full = client.call('source_documents_get', logical_document_id=current['id'])
+    assert full['state'] == 'ready'
+    assert full['media_type'] == media_type
+    assert full['body'] == 'First part.\nNew ending.\n'
+    assert [part['version_id'] for part in full['parts']] == current_versions
+    assert current_versions[0] == previous_versions[0]
+    assert client.call('documents_get', version_id=previous_versions[0])['body'] == 'First part.\n'
+    with pytest.raises(C0Error, match='content_superseded'):
+        client.call('documents_get', version_id=previous_versions[1])
+    assert client.call('project_source_snapshot_set', data=update) == current

@@ -527,6 +527,7 @@ class ProjectService(ProjectExports, ProjectReleases, ProjectMaintenance, Projec
             generation=(previous['revision'] if previous else 0)+1
             total=0;digest=hashlib.sha256();immutable=[];versions=[];validated=[];part_sources=set()
             binary_original = None
+            text_media_type = None
             for number,receipt_id in enumerate(part_receipt_ids,1):
                 row=connection.execute(text('''SELECT o.data,v.id AS original_id,v.media_type,v.original_present,v.retain_original,
                     v.size_bytes,d.body,d.text_hash,v.source_id AS actual_source_id,v.content_hash AS actual_source_hash
@@ -551,7 +552,12 @@ class ProjectService(ProjectExports, ProjectReleases, ProjectMaintenance, Projec
                         or data['sync_status']!='verified' or data['extraction_status']!='ready'
                         or data['definition_hash']!=connector['data']['definition_hash']):
                     raise ValueError('source_part_identity_mismatch')
-                if row['media_type'] in ('text/plain','text/markdown'):
+                part_media_type = row['media_type']
+                if part_media_type in ('text/plain','text/markdown'):
+                    if text_media_type is None:
+                        text_media_type = part_media_type
+                    elif part_media_type != text_media_type:
+                        raise ValueError('source_part_media_type_mismatch')
                     content=row['body'].encode()
                     if hashlib.sha256(content).hexdigest()!=data['last_content_hash'] or len(content)!=data['end_byte']-total:
                         raise ValueError('source_part_content_mismatch')
