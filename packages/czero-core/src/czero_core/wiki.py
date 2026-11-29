@@ -142,15 +142,41 @@ class WikiService(SpaceBound):
         return self._mutate(actor, 'page.update', {'id': str(page_id), 'title': title, 'body': body,
             'expected_revision': expected_revision, 'metadata': json.loads(encoded)}, idempotency_key, execute)
 
+    def _read_page(self, connection, *, page_id=None, slug=None, include_deleted=False, revision=None):
+        valid_revision = revision is None or type(revision) is int and revision >= 1
+        # Read one publication after the existing authority checks have finished waiting.
+        row = connection.execute(text('''SELECT p.*,
+            r.id AS revision_id,r.page_id AS revision_page_id,r.number AS revision_number,
+            r.title AS revision_title,r.body AS revision_body,r.content_hash AS revision_content_hash,
+            r.metadata AS revision_metadata,r.actor_id AS revision_actor_id,r.created_at AS revision_created_at,
+            r.search_vector AS revision_search_vector
+            FROM c0_wiki_pages p LEFT JOIN c0_wiki_revisions r
+            ON r.space_id=p.space_id AND r.page_id=p.id AND r.number=COALESCE(:revision, p.revision)
+            WHERE p.space_id=:space
+                AND (p.id=:id OR (p.slug=:slug AND (:deleted OR NOT p.deleted)))'''),
+            {'space': self._space(connection), 'id': page_id, 'slug': slug, 'deleted': include_deleted,
+             'revision': revision if valid_revision else None}).mappings().one_or_none()
+        if row is None:
+            raise KnowledgeNotFound()
+        if not valid_revision:
+            raise ValueError('invalid_revision')
+        number = row['revision'] if revision is None else revision
+        if row['revision_id'] is None:
+            from .current_content import ContentSuperseded
+            if number < row['revision']:
+                raise ContentSuperseded()
+            raise KnowledgeNotFound()
+        header = content_row({key: value for key, value in row.items() if not key.startswith('revision_')})
+        content = {key.removeprefix('revision_'): value for key, value in row.items() if key.startswith('revision_')}
+        return _view({**header, 'content': content})
+
     def resolve_page(self, actor, slug, *, include_deleted=False):
         slug = page_slug(slug)
         if type(include_deleted) is not bool: raise ValueError('invalid_filter')
-        with self.database.engine.connect() as connection:
+        # Read authority from a fresh snapshot after waiting for revocation.
+        with self.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as connection:
             self._authorize(connection, actor)
-            row = connection.execute(text('''SELECT * FROM c0_wiki_pages WHERE space_id=:space AND slug=:slug
-                AND (:deleted OR NOT deleted)'''), {'space': self._space(connection), 'slug': slug, 'deleted': include_deleted}).mappings().one_or_none()
-            if row is None: raise KnowledgeNotFound()
-            return _view({**content_row(row), 'content': self._revision(connection, row['id'], row['revision'])})
+            return self._read_page(connection, slug=slug, include_deleted=include_deleted)
 
     def upsert_page(self, actor, slug, title, body, *, expected_revision=None, metadata=None, idempotency_key):
         """Create-only without a revision; otherwise update-only with that revision."""
@@ -169,11 +195,9 @@ class WikiService(SpaceBound):
             'expected_revision': expected_revision, 'metadata': json.loads(encoded)}, idempotency_key, execute)
 
     def get_page(self, actor, page_id, *, revision=None):
-        with self.database.engine.connect() as connection:
+        with self.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as connection:
             self._authorize(connection, actor)
-            row = self._page(connection, page_id)
-            if revision is not None and (type(revision) is not int or revision < 1): raise ValueError('invalid_revision')
-            return _view({**row, 'content': self._revision(connection, page_id, row['revision'] if revision is None else revision)})
+            return self._read_page(connection, page_id=_uuid(page_id), revision=revision)
 
     def list_pages(self, actor, *, limit=50, offset=0, include_deleted=False):
         page(limit, offset)
