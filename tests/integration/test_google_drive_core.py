@@ -185,6 +185,40 @@ def test_native_collection_rename_and_connection_fence(drive):
     assert not service.drive_status(actor)['connected']
 
 
+def test_disconnect_before_recheck_retains_current_drive_document(drive):
+    service, sources, actor, _ = drive
+    connect(service, actor)
+    provider = Provider()
+    saved = save(service, actor, preview(service, actor, provider)['preview_token'], enabled=True)
+    rechecks = []
+
+    def recheck(*args):
+        rechecks.append(True)
+        provider.recheck(*args)
+
+    worker = SourceUpdater(service, sources, drive_collector=provider.collect, drive_recheck=recheck)
+    assert worker.tick() == 1
+    assert len(rechecks) == 1
+    doc, = service.documents(actor, saved['id'])
+    version = sources.get(actor, doc['id'])['current_version_id']
+    original = sources.document(actor, version)['body']
+
+    def collect_then_disconnect(*args):
+        collected = provider.collect(*args)
+        service.disconnect_drive(actor)
+        return collected
+
+    provider.body = b'A new unpublished document.'
+    worker.drive_collector = collect_then_disconnect
+    service.command_drive(actor, saved['id'], action='run', expected_revision=saved['revision'],
+                          idempotency_key=str(uuid4()))
+    assert worker.tick() == 1
+    assert service.runs(actor, saved['id'])[0]['state'] == 'cancelled'
+    assert sources.get(actor, doc['id'])['current_version_id'] == version
+    assert sources.document(actor, version)['body'] == original
+    assert len(rechecks) == 1
+
+
 def test_drive_proof_cannot_cross_spaces_or_survive_audience_change(drive):
     service, _, actor, _ = drive
     spaces = SpaceService(service.database, service.access)
