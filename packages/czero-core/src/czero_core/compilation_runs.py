@@ -503,18 +503,22 @@ class CompilationRuns:
                          'fence': run['fencing_generation'], 'now': self.clock()})
             elif action in ('planned','no_change','defer','fail'):
                 state = {'planned': 'planned', 'no_change': 'no_change', 'defer': 'deferred', 'fail': 'deferred'}[action]
+                error = data.get('error_code', '')
                 if task['purpose']=='source_assessment' and action in ('planned','no_change'):
                     raise ValueError('explicit_source_assessment_required')
                 if action in ('fail', 'defer') and task['attempts'] >= run['data']['policy']['max_attempts']:
                     state = 'failed'
-                if action == 'fail' and data['error_code'] == 'unsupported_evidence':
+                if action == 'fail' and error == 'unsupported_evidence':
                     state = 'needs_review'
+                # Only publication can consume the exact-plan review hold.
+                if task['error_code'] == 'unsupported_evidence':
+                    error = task['error_code']
                 delay = min(3600, 30 * 2 ** min(task['attempts'] - 1, 10)) if state == 'deferred' else 0
                 task = dict(connection.execute(text('''UPDATE c0_compilation_tasks SET state=:state,revision=revision+1,
                     plan_hash=COALESCE(:plan,plan_hash),error_code=:error,not_before=:not_before,updated_at=:now
                     WHERE space_id=:space AND id=:id RETURNING *'''),
                     {'space': self._space_id, 'id': task['id'], 'state': state, 'plan': data.get('plan_hash'),
-                     'error': data.get('error_code', ''), 'not_before': self.clock() + timedelta(seconds=delay),
+                     'error': error, 'not_before': self.clock() + timedelta(seconds=delay),
                      'now': self.clock()}).mappings().one())
                 if state == 'no_change':
                     for source in task['source_bindings']:

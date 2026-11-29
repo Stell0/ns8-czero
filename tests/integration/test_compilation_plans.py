@@ -475,6 +475,65 @@ def test_planned_hash_survives_cas_and_review_hold_cannot_be_reclassified_away(c
     verify(compiler,data,apply(compiler,data))
 
 
+@pytest.mark.parametrize(('retry_action', 'retry_cycle'), [
+    (None, None), ('fail', 'inventory'), ('defer', 'inventory-retry'),
+])
+def test_unsupported_evidence_hold_survives_preparation(compiler, retry_action, retry_cycle):
+    service, owner, now, *_ = compiler
+    request, _ = candidate(compiler, publication_mode='automatic_supported')
+    plan = request['plan']
+    task = service.get_task(owner, plan['task_id'])
+    run = {'lease': request['lease'], 'run': {'revision': request['expected_revision']}}
+    held = checkpoint(compiler, run, 'fail', task, error_code='unsupported_evidence')
+    assert held['task']['state'] == 'needs_review'
+    checkpoint(compiler, held, 'partial')
+    run = claim(compiler, cycle_key='inventory', review_task_ids=[task['id']],
+        review_authorization_ref='synthetic:review-planning')
+    task = run['tasks'][0]
+
+    if retry_action:
+        deferred = checkpoint(compiler, run, retry_action, task, error_code='external_failed')
+        assert deferred['task']['state'] == 'deferred'
+        assert deferred['task']['error_code'] == 'unsupported_evidence'
+        checkpoint(compiler, deferred, 'partial')
+        now[0] += timedelta(seconds=61)
+        run = claim(compiler, cycle_key=retry_cycle)
+        task = run['tasks'][0]
+        assert task['id'] == deferred['task']['id']
+        assert task['attempts'] == deferred['task']['attempts'] + 1
+        assert task['error_code'] == 'unsupported_evidence'
+
+    first_hash = plan_hash(plan)
+    planned = checkpoint(compiler, run, 'planned', task, plan_hash=first_hash)
+    assert planned['task']['error_code'] == 'unsupported_evidence'
+    plan['operations'][0]['arguments']['title'] = 'Inventory overview'
+    changed_hash = plan_hash(plan)
+    assert changed_hash != first_hash
+    updated = checkpoint(compiler, planned, 'planned', planned['task'], plan_hash=changed_hash)
+    plan['expected_task_revision'] = updated['task']['revision']
+    request = {'lease': updated['lease'], 'expected_revision': updated['run']['revision'], 'plan': plan}
+    assert service.validate_plan(owner, request)['outcome'] == 'needs_review'
+
+    before = counts(compiler)
+    task_before = service.get_task(owner, task['id'])
+    sources_before = service.status(owner)['sources']
+    logical_id = plan['source_bindings'][0]['logical_document_id']
+    with pytest.raises(CompilationDisabled):
+        apply(compiler, request, approval=False)
+    with pytest.raises(CompilationConflict):
+        service.apply_plan(owner, {**request, 'plan_hash': changed_hash,
+            'approval': {'plan_hash': first_hash, 'reference': 'synthetic:prior-review'}},
+            idempotency_key=uuid4().hex)
+    assert counts(compiler) == before
+    assert service.get_task(owner, task['id']) == task_before
+    assert service.status(owner)['sources'] == sources_before
+    assert service.list_dependencies(owner, logical_document_id=logical_id)['dependencies'] == []
+
+    applied = apply(compiler, request)
+    assert applied['task']['error_code'] == ''
+    assert verify(compiler, request, applied)['task']['state'] == 'succeeded'
+
+
 def test_changed_source_invalidates_only_targets_with_actual_support_from_it(compiler):
     service,owner,_,sources,_ = compiler
     data = graph_candidate(compiler)
