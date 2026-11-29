@@ -4,11 +4,26 @@
 
 C0 remains a development candidate: no stable NS8 module release or public OpenAI listing is claimed. Documentation, source/native acceptance, independent Core publication, released-consumer adoption, installed runtime, packaged-skill web use and unattended host execution are separate gates. Use [PLAN](../PLAN.md) for exact accepted sources and installed image identities.
 
-The app manifest currently selects released Core0.44.0; the producer tree is newer. [The feature audit](documentation-review.md) records the reviewed source and evidence. The [candidate guide](installation-candidate.md) links a concrete accepted released-consumer image. A documentation update does not deploy that image.
+App 0.70.0 pins released Core 0.55.0 and schema `0048_consent_flows`.
+See the [audited source and installed evidence](../CONSOLIDATION_AUDIT.md#source-publication-and-installation)
+and the [verified development image](installation-candidate.md). The earlier
+[0.1.0-testing.1 prerelease](https://github.com/Stell0/ns8-czero/releases/tag/0.1.0-testing.1)
+remains valid at its own source. The [feature audit](documentation-review.md)
+preserves an earlier documentation checkpoint.
 
-The source plugin supplies setup, research, requested knowledge maintenance, protected-project discovery and compiler guidance. [Plugin setup](plugin.md) describes actual distribution routes. Local package validation and one installed/private connection do not establish both private-Creator and managed-GitHub packaged-skill acceptance on ChatGPT web. Complete those account-specific checks before claiming them.
+The source plugin supplies setup, research, requested knowledge maintenance,
+protected-project discovery and compiler guidance. [Plugin setup](plugin.md)
+describes the distribution routes. The [provider evidence matrix](../CONSOLIDATION_AUDIT.md#m23--byoa-and-release-readiness)
+records historical ChatGPT private skill and Claude installed-plugin reads,
+and connected Codex reads. Managed import, authorized writes and due
+post-expiry runs remain claim-specific acceptance gates.
 
-Compiler coordination/publication and the external host are implemented, with bounded disposable evidence. [M6 quality results](knowledge-compilation/RESULTS.md) failed the declared gates and do not establish a retrieval improvement or authorize automatic learning rollout. [Compiler operations](knowledge-compilation/OPERATIONS.md) and [recurring maintenance](wiki-maintenance.md) keep host/authentication/quality limits explicit. Claude C0-specific acceptance and general ChatGPT unattended-write acceptance remain unestablished by this documentation review.
+Compiler coordination and the external host have bounded disposable evidence.
+[M6 quality results](knowledge-compilation/RESULTS.md) failed the declared gates.
+[Compiler operations](knowledge-compilation/OPERATIONS.md) and
+[recurring maintenance](wiki-maintenance.md) define the policy and host limits.
+Use the [remaining-work table](../CONSOLIDATION_AUDIT.md#remaining-work) for
+the outstanding release, account and scheduling decisions.
 
 ## Historical M21 checklist
 
