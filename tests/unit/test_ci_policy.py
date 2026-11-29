@@ -212,8 +212,12 @@ def test_main_documentation_merge_does_not_strand_accepted_runtime(tmp_path, mon
         assert len(copies)==6
         assert json.loads(Path('main-publication.json').read_text())['publication_ref_commit']==current
     else:
-        with pytest.raises(SystemExit,match='Main runtime advanced'):
+        with pytest.raises(SystemExit) as skipped:
             runpy.run_path(str(root/'scripts/promote-ci-images.py'))
+        assert skipped.value.code == 0
+        publication = json.loads(Path('main-publication.json').read_text())
+        assert publication['reason'] == 'main_runtime_advanced'
+        assert publication['canonical_aliases_verified'] is False
         assert not copies
 
 
@@ -452,6 +456,8 @@ def test_fast_runner_remains_bounded_for_broad_changes(tmp_path, monkeypatch):
     ('README.md','pull_request','refs/pull/14/merge','docs'),
     ('app/frontend/src/style.css','workflow_dispatch','refs/heads/ui','full'),
     ('README.md','push','refs/tags/0.58.0','full'),
+    ('README.md','push','refs/heads/main','docs'),
+    ('app/frontend/src/style.css','push','refs/heads/main','full'),
 ])
 def test_event_selection_binds_risk_and_forces_manual_and_release_native(tmp_path, monkeypatch, path,event,ref,expected):
     import json, sys
@@ -470,7 +476,7 @@ def test_event_selection_binds_risk_and_forces_manual_and_release_native(tmp_pat
     if event=='workflow_dispatch':payload['inputs']={'pr_number':'14'}
     event_file=tmp_path/'event.json';event_file.write_text(json.dumps(payload))
     for key,value in {'GITHUB_EVENT_NAME':event,'GITHUB_EVENT_PATH':str(event_file),
-            'GITHUB_SHA':source,'GITHUB_OUTPUT':str(tmp_path/'output'),'GITHUB_REPOSITORY':'example/ns8-czero',
+            'GITHUB_SHA':source,'GITHUB_OUTPUT':str(tmp_path/'output'),'GITHUB_REPOSITORY':'Stell0/ns8-czero',
             'GITHUB_REF':ref}.items():monkeypatch.setenv(key,value)
     original=subprocess.check_output
     def output(args,**kwargs):
@@ -481,6 +487,7 @@ def test_event_selection_binds_risk_and_forces_manual_and_release_native(tmp_pat
     selection=json.loads((tmp_path/'ci-selection.json').read_text())
     assert selection['source']==source and selection['base']==base
     assert selection['policy_version']==2 and selection['mode']==expected
+    assert selection['testing_release'] is (ref=='refs/heads/main' and path=='app/frontend/src/style.css')
     assert selection['native_required']==(path=='app/static/consent.html')
     # Exercise the actual gate on this real diff, not just a synthetic proof.
     if expected!='full':
@@ -496,6 +503,27 @@ def test_event_selection_binds_risk_and_forces_manual_and_release_native(tmp_pat
         selection['native_required']=True
         (tmp_path/'ci-selection.json').write_text(json.dumps(selection))
         with pytest.raises(AssertionError):runpy.run_path(str(root/'scripts/ci-gate.py'))
+
+
+@pytest.mark.parametrize('repo,event,ref,paths,expected', [
+    ('Stell0/ns8-czero', 'push', 'refs/heads/main', ['README.md'], False),
+    ('Stell0/ns8-czero', 'push', 'refs/heads/main',
+     ['.github/workflows/validate.yml', 'tests/unit/test_ci_policy.py'], False),
+    ('Stell0/ns8-czero', 'push', 'refs/heads/main', ['scripts/publish-testing-release.py'], False),
+    ('Stell0/ns8-czero', 'push', 'refs/heads/main', ['docs/api-keys.md'], False),
+    ('Stell0/ns8-czero', 'push', 'refs/heads/main', ['app/frontend/tests/client.test.ts'], False),
+    ('Stell0/ns8-czero', 'push', 'refs/heads/main', ['scripts/audit-ci-artifacts.py'], False),
+    ('Stell0/ns8-czero', 'push', 'refs/heads/main', ['scripts/select-core-source.py'], True),
+    ('Stell0/ns8-czero', 'push', 'refs/heads/main', ['README.md', 'app/frontend/src/style.css'], True),
+    ('Stell0/ns8-czero', 'push', 'refs/heads/main', ['packages/czero-core/README.md'], True),
+    ('Stell0/ns8-czero', 'push', 'refs/heads/main', ['plugins/c0-knowledge/memory-skill.md'], True),
+    ('example/ns8-czero', 'push', 'refs/heads/main', ['app/pyproject.toml'], False),
+    ('Stell0/ns8-czero', 'workflow_dispatch', 'refs/heads/main', ['app/pyproject.toml'], False),
+    ('Stell0/ns8-czero', 'push', 'refs/tags/0.1.0-testing.2', ['app/pyproject.toml'], False),
+])
+def test_main_testing_release_eligibility(repo, event, ref, paths, expected):
+    decide = policy()['testing_release_on_push']
+    assert decide(repo, event, ref, {'paths': paths, 'kind': 'runtime'}) is expected
 
 
 @pytest.mark.parametrize('path,body,required', [

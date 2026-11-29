@@ -217,6 +217,31 @@ def classify(changes, *, documentation_registry=False):
             'native_reason': 'risk_or_unknown' if native_required else 'ui_allowlist' if presentation else 'docs_allowlist'}
 
 
+RELEASE_EXCLUDED_FILES = DOCS | {
+    '.gitignore', 'c0-upstream.json', 'renovate.json', 'test-module.sh',
+    'scripts/ci_policy.py', 'scripts/select-ci.py', 'scripts/ci-gate.py',
+    'scripts/ci_release.py', 'scripts/promote-ci-images.py', 'scripts/publish-testing-release.py',
+    'scripts/verify-promotion.py', 'scripts/check-docs.py', 'scripts/audit-ci-artifacts.py',
+    'scripts/verify-ci-images.py', 'scripts/run-ci-feedback.py', 'scripts/retire-ci-feedback.py',
+    'scripts/check-core-release.py',
+}
+RELEASE_EXCLUDED_PREFIXES = (
+    '.github/', '.agents/', 'docs/', 'tests/', 'app/tests/', 'app/frontend/tests/',
+    'packages/czero-core/tests/',
+)
+
+
+def testing_release_on_push(repository, event, ref, selection):
+    return (
+        repository.lower() == 'stell0/ns8-czero'
+        and event == 'push'
+        and ref == 'refs/heads/main'
+        and selection['kind'] == 'runtime'
+        and any(path not in RELEASE_EXCLUDED_FILES and not path.startswith(RELEASE_EXCLUDED_PREFIXES)
+                for path in selection['paths'])
+    )
+
+
 def validation_mode(kind, feedback, event, draft, *, native_required=True):
     if event == 'workflow_dispatch':
         return 'full'

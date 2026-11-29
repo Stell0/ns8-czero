@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from ci_policy import POLICY_VERSION, classify_source, validation_mode, verify_gate
+from ci_policy import POLICY_VERSION, classify_source, testing_release_on_push, validation_mode, verify_gate
 
 
 selection = json.loads(Path('ci-selection.json').read_text())
@@ -19,7 +19,10 @@ assert selection['policy_version'] == POLICY_VERSION
 assert all(selection[key] == actual[key] for key in ('native_required', 'native_reason', 'pytest', 'node', 'vue', 'feedback'))
 expected_mode = validation_mode(actual['kind'], actual['feedback'], selection['event'], selection['draft'],
                                 native_required=actual['native_required'])
-if selection['event'] == 'push' and os.environ.get('GITHUB_REF', '').startswith('refs/tags/'):
+ref = os.environ.get('GITHUB_REF', '')
+release = testing_release_on_push(os.environ.get('GITHUB_REPOSITORY', ''), selection['event'], ref, actual)
+assert selection['testing_release'] is release, 'Testing release eligibility changed'
+if release or (selection['event'] == 'push' and ref.startswith('refs/tags/')):
     expected_mode = 'full'
 assert selection['mode'] == expected_mode, 'Validation mode differs from current policy'
 draft = selection['draft']

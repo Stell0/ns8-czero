@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from ci_policy import EMPTY_TREE, SHA, POLICY_VERSION, classify_source, validation_mode
+from ci_policy import EMPTY_TREE, SHA, POLICY_VERSION, classify_source, testing_release_on_push, validation_mode
 
 event_name = os.environ['GITHUB_EVENT_NAME']
 event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
@@ -35,11 +35,15 @@ selected.update(source=source, base=base, draft=draft, event=event_name, pr_numb
                 policy_version=POLICY_VERSION)
 selected['mode'] = validation_mode(selected['kind'], selected['feedback'], event_name, draft,
                                    native_required=selected['native_required'])
-if event_name == 'push' and event.get('ref', '').startswith('refs/tags/'):
+ref = os.environ.get('GITHUB_REF', '')
+selected['testing_release'] = testing_release_on_push(
+    os.environ.get('GITHUB_REPOSITORY', ''), event_name, ref, selected)
+if selected['testing_release'] or (event_name == 'push' and ref.startswith('refs/tags/')):
     selected['mode'] = 'full'
 Path('ci-selection.json').write_text(json.dumps(selected, indent=2)+'\n')
 with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
     for key in ('source', 'base', 'kind', 'feedback', 'mode'):
         out.write(key+'='+selected[key]+'\n')
     out.write('pr_number='+str(number or '')+'\n')
+    out.write('testing_release='+json.dumps(selected['testing_release'])+'\n')
 print(json.dumps(selected, indent=2))
