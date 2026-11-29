@@ -2,7 +2,7 @@
 """Commit and PR authorship are counted separately; unknowns stay unknown."""
 from collections import defaultdict
 from .discover import human, person, group
-from .state import digest
+from .models import contribution_key
 
 
 def measure(repo, commits, prs, issues, reviews, window, people, allow_discovery=True):
@@ -49,7 +49,7 @@ def measure(repo, commits, prs, issues, reviews, window, people, allow_discovery
             event(review.get("user"), "reviews", review["id"], date, review["html_url"])
     records = []
     for pid, row in sorted(by_person.items()):
-        key = f"contribution:{pid}:{repo['repo_id']}:{digest(window)[:16]}"
+        key = contribution_key(pid, repo["repo_id"], window)
         records.append({"external_key": key, "github_id": pid, "repo_id": repo["repo_id"], "url": repo["url"], "owner_group": group(repo), "window": window, "counts": {**{k: len(row[k]) for k in ("commits", "prs", "issues")}, "reviews": None}, "observed_reviews": len(row["reviews"]), "last_activity": max(row["dates"]), "provenance": row["evidence"], "coverage": "partial", "measurement": {"commits": {"status": "verified", "method": "distinct SHA; linked human author; pinned default branch; committer date in window; merges included; cherry-picks with different SHAs distinct"}, "prs": {"status": "verified", "method": "distinct authored PR ID; created in UTC window; all states; paginated partitioned GitHub issues search"}, "issues": {"status": "verified", "method": "distinct authored issue ID; created in window"}, "reviews": {"status": "partial", "method": "submitted reviews on bounded PR sample; excludes pending; old PRs may be missing; observed_reviews is a lower bound"}}})
     return records, bots, unlinked
 

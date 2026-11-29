@@ -7,7 +7,9 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "samples/ingestion/src"))
+from github_vault.metrics import measure
 from github_vault.models import validate, KINDS, TYPES
 from github_vault.state import atomic, digest, encoded
 from github_vault.sync import Updater, sync
@@ -16,13 +18,20 @@ from github_vault.c0_client import C0Error
 W = {"since": "2024-10-25T00:00:00Z", "until": "2026-10-25T23:59:59Z"}
 
 
-def fixture(root):
+def fixture(root, contribution_changes=None):
     doc_path = "README.md"
     body = b"# Example\r\nDistinctive original documentation phrase.\r\n"
     sha = "a" * 40
     repo = {"external_key": "repo:7", "repo_id": 7, "url": "https://github.com/org/project", "provenance": ["https://github.com/org/project"], "coverage": "partial"}
     doc = {"external_key": f"document:7:{digest(doc_path)[:24]}", "repo_id": 7, "url": f"https://github.com/org/project/blob/{sha}/{doc_path}", "provenance": ["https://github.com/org/project"], "coverage": "verified", "path": doc_path, "commit_sha": sha, "sha256": digest(body), "size_bytes": len(body), "content_path": "documents/7/readme.txt", "license": None, "retrieved_at": "2026-10-25T00:00:00Z"}
     records = {"people": [], "repositories": [repo], "contributions": [], "documents": [doc]}
+    if contribution_changes is not None:
+        people = {}
+        author = {"id": 1, "login": "author", "type": "User", "html_url": "https://github.com/author"}
+        pull = {"id": 17, "user": author, "created_at": W["since"], "html_url": repo["url"] + "/pull/17"}
+        [contribution], _, _ = measure(repo, [], [pull], [], [], W, people)
+        records["people"] = list(people.values())
+        records["contributions"] = [{**contribution, **contribution_changes}]
     atomic(root / doc["content_path"], body)
     files = {}
     for kind in KINDS:
@@ -32,6 +41,41 @@ def fixture(root):
     manifest = {"schema_version": 1, "snapshot_id": root.name, "completeness": "partial", "window": W, "files": files, "counts": {k: len(v) for k, v in records.items()}, "scope": {"incremental": False}}
     atomic(root / "manifest.json", manifest)
     return manifest, records
+
+
+def test_contribution_accepts_existing_producer_key(tmp_path):
+    root = tmp_path / "snapshot"
+    fixture(root, contribution_changes={})
+
+    _, records = validate(root)
+
+    assert records["contributions"][0]["external_key"] == "contribution:1:7:3c982ae44a8de548"
+
+
+@pytest.mark.parametrize(
+    "changes, error",
+    [
+        ({"external_key": "unrelated"}, "contribution identity key mismatch"),
+        ({"external_key": "contribution:2:7:3c982ae44a8de548"}, "contribution identity key mismatch"),
+        ({"external_key": "contribution:1:8:3c982ae44a8de548"}, "contribution identity key mismatch"),
+        ({"external_key": "contribution:1:7:218eb7d9e19f52ec"}, "contribution identity key mismatch"),
+        ({"window": {**W, "until": "2026-10-25T23:59:58Z"}}, "contribution window mismatch"),
+        ({"github_id": True}, "numeric GitHub identity required"),
+        ({"github_id": 1.0}, "numeric GitHub identity required"),
+        ({"github_id": "1"}, "numeric GitHub identity required"),
+        ({"github_id": 0}, "numeric GitHub identity required"),
+        ({"repo_id": True}, "numeric GitHub identity required"),
+        ({"repo_id": 7.0}, "numeric GitHub identity required"),
+        ({"repo_id": "7"}, "numeric GitHub identity required"),
+        ({"repo_id": -7}, "numeric GitHub identity required"),
+    ],
+)
+def test_contribution_rejects_invalid_identity(tmp_path, changes, error):
+    root = tmp_path / "snapshot"
+    fixture(root, contribution_changes=changes)
+
+    with pytest.raises(ValueError, match=error):
+        validate(root)
 
 
 class FakeC0:
