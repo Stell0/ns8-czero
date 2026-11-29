@@ -121,7 +121,10 @@ def test_multipart_exact_order_shrink_repeat_history_and_old_citation(logical):
     short = '# Shorter\n\nNo obsolete paragraphs.\n'
     second, _ = publish(client, definition, path, short)
     assert second['id'] == first['id']
-    assert service.read_document(actor, first['id'])['body'] == short
+    shortened = service.read_document(actor, first['id'])
+    assert shortened['state'] == 'ready' and shortened['body'] == short
+    removed = service.read_document(actor, receipts[-1]['source_id'])
+    assert (removed['id'], removed['revision_id']) == (shortened['id'], shortened['revision_id'])
     with pytest.raises(ContentSuperseded):service.read_document(actor,first['id'],revision_id=full['revision_id'])
     with pytest.raises(ContentSuperseded):service.containing_document(actor,receipts[-1]['version_id'])
     from c0_ingest.errors import C0Error
