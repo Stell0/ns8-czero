@@ -27,7 +27,6 @@ on:
         type: string
 permissions:
   contents: read
-  pull-requests: write
   statuses: write
 jobs:
   debian:
@@ -51,8 +50,9 @@ jobs:
       repo_ref: ${{ inputs.source }}
       image_url: ${{ inputs.image_url }}
       version_tag: ${{ inputs.image_tag }}
-      script: ''
+      script: tests/run-native-browser.sh
       args: '-v SCENARIO:install -v EXPECTED_SOURCE:${{ inputs.source }}'
       artifact_suffix: install
-      run_ui_tests: true
+      # The reusable workflow also uses this input to publish PR screenshots.
+      run_ui_tests: false
       timeout_minutes: 90

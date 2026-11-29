@@ -29,6 +29,12 @@ the shared runner. Update that pin with a reachable official image and checksum,
 then require both native suites. The floating `latest` directory can temporarily
 omit the genericcloud image during publication; do not skip native acceptance.
 
+The Rocky native job runs Robot browser tests through
+[`tests/run-native-browser.sh`](../tests/run-native-browser.sh). GitHub Actions
+retains the native test output artifacts. PR screenshot comments and pushes to
+the `ci-screenshots` branch are disabled. For standalone native dispatch,
+select the workflow from the exact source ref under test.
+
 Every PR receives automatic fast checks. Reviewed Git-only documentation uses
 the explicit `DOCS` allowlist: UTF-8, conflict markers, diff/local-link checks and
 policy regressions. Runtime PRs prioritize speed: application/template, Core and tooling unit
