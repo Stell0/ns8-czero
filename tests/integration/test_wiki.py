@@ -84,6 +84,49 @@ def test_idempotent_replays_return_exact_snapshot_and_conflicting_keys_are_atomi
     assert len(service.list_pages(owner)) == 1
 
 
+@pytest.mark.parametrize('by_slug', [False, True], ids=['id-update', 'slug-upsert'])
+@pytest.mark.parametrize(('previous', 'replacement'), [(True, 1), (0, False)])
+def test_metadata_type_changes_advance_revision_with_same_body(wiki, by_slug, previous, replacement):
+    service, owner, *_ = wiki
+    row = create_page(wiki, metadata={'nested': [{'flag': previous}]})
+    title, body = row['title'], row['content']['body']
+    metadata = {'nested': [{'flag': replacement}]}
+    write = service.upsert_page if by_slug else service.update_page
+    identifier = row['slug'] if by_slug else row['id']
+    options = {'expected_revision': 1, 'metadata': metadata, 'idempotency_key': 'metadata-type-change'}
+
+    edited = write(owner, identifier, title, body, **options)
+    assert edited['revision'] == 2
+    assert edited['content']['number'] == 2
+    assert edited['content']['id'] == row['content']['id']
+    assert edited['content']['content_hash'] == row['content']['content_hash']
+    fresh = service.get_page(owner, row['id'])
+    replay = write(owner, identifier, title, body, **options)
+    for result in (edited, fresh, replay):
+        assert result == edited
+        flag = result['content']['metadata']['nested'][0]['flag']
+        assert type(flag) is type(replacement) and flag == replacement
+    assert [(event['operation'], event['revision']) for event in service.changes(owner)] == [
+        ('create', 1), ('update', 2),
+    ]
+
+
+def test_equivalent_slug_upsert_matches_replay_and_resolve(wiki):
+    service, owner, *_ = wiki
+    row = create_page(wiki, metadata={'number': 1, 'nested': {'first': False, 'second': 2}})
+    metadata = {'nested': {'second': 2.0, 'first': False}, 'number': 1.0}
+    options = {'expected_revision': 1, 'metadata': metadata, 'idempotency_key': 'metadata-noop'}
+    events = service.changes(owner)
+
+    first = service.upsert_page(owner, row['slug'], row['title'], row['content']['body'], **options)
+    replay = service.upsert_page(owner, row['slug'], row['title'], row['content']['body'], **options)
+    fresh = service.resolve_page(owner, row['slug'])
+    assert 'space_id' not in first
+    assert first == replay == fresh == row
+    assert type(fresh['content']['metadata']['number']) is int
+    assert service.changes(owner) == events
+
+
 def test_concurrent_expected_revision_allows_only_one_edit(wiki):
     service, owner, *_ = wiki
     row = create_page(wiki)
