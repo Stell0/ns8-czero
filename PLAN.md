@@ -1,35 +1,27 @@
 # C0 roadmap
 
-**Reviewed 28 November 2026.** This is the active implementation sequence for
+**Audited 29 November 2026.** This is the active implementation sequence for
 C0. M22–M32 replace the proposed parallel R1–R6 roadmap and absorb the
 remaining work from the original integration, memory, compilation and research
 project tracks. The old checkpoints are evidence, not outstanding tasks.
-Use current upstream main and exact source/consumer/install identities before
-starting each milestone.
+Use current upstream main and exact source, consumer and installation identities.
+The [consolidation audit](CONSOLIDATION_AUDIT.md) records requirement-level
+evidence and the [remaining work](CONSOLIDATION_AUDIT.md#remaining-work) for M22–M28.
 
 ## Current baseline
 
 | Layer | Recorded state |
 | --- | --- |
-| Reviewed upstream | `baa6dbc2fe9ac73ceebf67b63f6f6d36a0e8d63d` (merge of PR 180). Recheck main before starting implementation. |
-| Main producer | Core 0.55.0, schema `0048_consent_flows`, released from `a85dac044bc4b38e0bb581111cda4a04a104124a` |
-| Reference application dependency | The App 0.70.0 source lock pins released Core 0.55.0. [PR 179 passed full released-consumer and native acceptance](https://github.com/Stell0/ns8-czero/actions/runs/46148996526). |
-| Recorded installed monitoring baseline | App 0.70.0 / released Core 0.53.0, source `4172d37da936647ef6b3decea045dd4304e17c93`, three authorized instances; see [native and live evidence](https://github.com/Stell0/ns8-czero/blob/06896a2eb47e5c1aba0ef1016992983ef460a99e/PLAN.md#installed-monitoring-baseline) |
-| Module release | Development candidate; no stable NS8 release or public plugin-directory listing is claimed |
+| Audited upstream | `6892d4361d5b3ad372f3f271e415aa5332e97509` (merge of #181) |
+| Main producer | Released Core 0.55.0, schema `0048_consent_flows`, source `a85dac044bc4b38e0bb581111cda4a04a104124a` |
+| Reference app | App 0.70.0 pins released Core 0.55.0. [PR #179 passed full released-consumer and native acceptance](https://github.com/Stell0/ns8-czero/actions/runs/46148996526). |
+| Current installed baseline | Two visible modules reported App 0.70.0 / Core 0.55.0 / schema `0048_consent_flows`. Their three installed digests matched [main run 46153946906](https://github.com/Stell0/ns8-czero/actions/runs/46153946906). |
+| Module release | [0.1.0-testing.1](https://github.com/Stell0/ns8-czero/releases/tag/0.1.0-testing.1) is an earlier numbered prerelease. The current immutable candidate has full native evidence. Stable module and public plugin release readiness remain open. |
 
-The accepted monitoring image set is the recorded immutable tag
-`ci-4172d37da936647ef6b3decea045dd4304e17c93-45456339586-1`:
-
-| Image | Recorded installed digest |
-| --- | --- |
-| `czero` | `sha256:0333ca60c458d2cad60bf5fd9c978f4631d9419a0a40d690071ec47e29b62853` |
-| `czero-app` | `sha256:fe41e4a620fab01dd7a674c7e13479a40403675da33c56b99e053c8e5b69deba` |
-| `czero-postgres` | `sha256:4896eed333507dd35a7b169f588e2736c0dc8059ad4baa3bcca36a529c0a95cb` |
-
-These are repository records, not a fresh live inventory. Verify the actual
-genuine predecessor before any authorized update. Main source versions, Core
-tags, locked consumers, canonical images and deployed images are separate
-identities; a merge or documentation update does not upgrade an instance.
+See the [installed digest and rollout record](CONSOLIDATION_AUDIT.md#current-read-only-inventory)
+for the four historical rollout receipts and current two-module inventory.
+The [0.53.0 monitoring deployment](https://github.com/Stell0/ns8-czero/blob/06896a2eb47e5c1aba0ef1016992983ef460a99e/PLAN.md#installed-monitoring-baseline)
+remains preserved as predecessor evidence.
 
 ### What already works
 
@@ -81,13 +73,13 @@ serialize independent work.
 
 | Milestone | Priority / state | Hard dependencies or acceptance prerequisites |
 | --- | --- | --- |
-| [M22 — Runtime stabilization](#m22--runtime-stabilization) | P0 / in progress | Current main, genuine installed predecessor |
-| [M23 — BYOA and release readiness](#m23--byoa-and-release-readiness) | P0 / validation | M22 for installed acceptance |
-| [M24 — KnowledgeOps registry and baseline](#m24--knowledgeops-registry-and-baseline) | P0 / planned; benchmark groundwork merged | Current API; M22 before runtime deployment |
-| [M25 — Connectors and source coverage](#m25--connectors-and-source-coverage) | P0/P1 / planned; open sample PR | M22; M24 for measured domain acceptance |
-| [M26 — Retrieval evidence, freshness and compilation](#m26--retrieval-evidence-freshness-and-compilation) | P0/P1 / validation + planned | M24; M25 for newly added source types only |
-| [M27 — Verified procedural memory](#m27--verified-procedural-memory) | P0 / planned | AM0–AM6, M24; reuse M26 as available |
-| [M28 — Service identities and delegated authorization](#m28--service-identities-and-delegated-authorization) | P0/P1 / planned | M22 |
+| [M22 — Runtime stabilization](#m22--runtime-stabilization) | P0 / installed, acceptance closeout | Issue-specific proof and hosted Support recovery record |
+| [M23 — BYOA and release readiness](#m23--byoa-and-release-readiness) | P0 / provider validation | Supported account surfaces and explicit consent |
+| [M24 — KnowledgeOps registry and baseline](#m24--knowledgeops-registry-and-baseline) | P0 / tooling tested, registry and real baseline pending | Authorized Support/SAT cohort |
+| [M25 — Connectors and source coverage](#m25--connectors-and-source-coverage) | P0/P1 / native and sample reuse | M22 diagnostics; M24 coverage evidence |
+| [M26 — Retrieval evidence, freshness and compilation](#m26--retrieval-evidence-freshness-and-compilation) | P0/P1 / retrieval deployed, compiler quality open | M24; M25 for newly added source types only |
+| [M27 — Verified procedural memory](#m27--verified-procedural-memory) | P0 / shared procedure contract and pilot pending | AM0–AM6 and M24 outcome references |
+| [M28 — Service identities and delegated authorization](#m28--service-identities-and-delegated-authorization) | P0/P1 / authority model pending | M22 for installed acceptance |
 | [M29 — Application hosting platform](#m29--application-hosting-platform) | P0/P1 / planned | Existing hosting contract 1; M28 for service-account provisioning |
 | [M30 — Personal Data Manager](#m30--personal-data-manager) | P1 / draft review | M22 and scoped threat model; coordinate with M28 |
 | [M31 — Event-driven workflows](#m31--event-driven-workflows) | P1 / planned | M24/M27 outcomes, M28 identity, M25 source events |
@@ -95,42 +87,36 @@ serialize independent work.
 
 ### Next acceptance work
 
-Start M22 now. M23 guide/compatibility work, M24 baseline design and
-M28 threat-model work may begin in parallel on a verified base. M30 draft
-review may proceed independently of later features after M22. Keep M24 and
-M27 the strategic focus: measure Support and SAT quality before expanding
-compiler behavior or memory automation. M23's unavailable third-party account
-features are explicit compatibility limitations, not automatic blockers for
-unrelated implementation. Do not wait for M32 to propose a supported release.
+Start issue closeout and hosted recovery evidence, the authorized M24 cohort,
+and the M28 threat model in parallel. BYOA account validation and the Freshdesk
+sample refresh can proceed independently with the relevant access.
+Use the [task and dependency table](CONSOLIDATION_AUDIT.md#remaining-work)
+to assign sessions and record authorization. M24 and M27 remain the strategic
+focus. Availability of optional vendor features limits the corresponding
+release claim.
 
 ### M22 — Runtime stabilization
 
-**P0 / in progress.** Core 0.55.0 shipped the collection and OAuth recovery
-changes, and the reference app adopted the release. M22 still tracks
-issue acceptance and authorized rollout and readback (part of former R1
-and the M20 residual).
+**P0 / installed, acceptance closeout.** Core 0.55.0, the locked reference
+app and both visible installations contain the collection and OAuth repairs.
+The full native CI and recorded rollout prove those scopes. The
+[issue-by-issue evidence](CONSOLIDATION_AUDIT.md#m22--runtime-stabilization)
+distinguishes signed disposable tests from installed smoke and pending operator
+acceptance.
 
-- Confirm issue acceptance for [#166](https://github.com/Stell0/ns8-czero/issues/166)
-  multipart readiness and diagnostics, [#167](https://github.com/Stell0/ns8-czero/issues/167)
-  explicit website PDF attachment collection, and [#168](https://github.com/Stell0/ns8-czero/issues/168)
-  REST/MCP error parity. Core 0.54.0 added schema `0047_collection_diagnostics`,
-  and these changes shipped in Core 0.55.0. See the
-  [collection delivery record](#public-website-collection-and-ingestion-reliability).
-- Verify installed behavior using the [OAuth recovery rollout](#oauth-browser-and-connector-recovery)
-  criteria below. Retain failed evidence and confirm the exact consumer image
-  and genuine predecessor before any authorized rollout.
-- Verify existing hosted Support state and SAT full-document/citation access
-  on an explicitly authorized lab. Keep the separately approved
-  [Support integration plan](docs/support-integration-plan.md) and its paired
-  application/fixture acceptance in scope; simulated investigations are not
-  production outcomes.
+- Record the closure evidence for [#166](https://github.com/Stell0/ns8-czero/issues/166),
+  [#167](https://github.com/Stell0/ns8-czero/issues/167) and
+  [#168](https://github.com/Stell0/ns8-czero/issues/168).
+  Reuse the shipped diagnostics, selected PDF collector and fixed transport errors.
+- Reconcile current Support deployment, archived backup/roster exceptions and
+  connector/proxy privacy controls. Retain the verified SAT full-document and
+  matching exact-citation read. Complete the existing [paired Support plan](docs/support-integration-plan.md)
+  on an approved lab with fixture-backed investigations and independent readback.
 
-**Done when:** real PostgreSQL and signed REST/current and legacy MCP SDK
-regressions, browser and native Debian/Rocky gates pass for the exact source;
-whole-document identity, complete/partial coverage, revocation, OAuth
-renewal/replay, backup/restore and existing authority survive. Separate
-publication, consumer adoption and authorized deployment records identify the
-actual images. Close issues only with corresponding evidence.
+**Done when:** each issue has its specific accepted result and the current
+hosted acceptance record identifies the images, available backups, recovery
+and privacy witnesses. Repeat runtime rollout only for a separately approved
+target or a verified regression.
 
 #### OAuth browser and connector recovery
 
@@ -162,12 +148,12 @@ restore with a new native identity requires fresh consent. Keep rollout
 gated on full native acceptance, supported backup, readiness and those
 client readbacks.
 
-The OAuth recovery rollout can proceed with the existing Traefik configuration.
+The recorded OAuth recovery rollout used the existing Traefik configuration.
 Traefik can retain OAuth callback queries. Restrict access to raw proxy logs
-and exclude them from shared incident exports. After released-consumer image
-and native acceptance, deploy the same verified C0 image one instance at a
-time. Verify the existing grant with an authenticated MCP profile read before
-updating the connector where it is already installed. A generic proxy or
+and exclude them from shared incident exports. For a future authorized update,
+use the same verified C0 image one instance at a time after released-consumer
+image and native acceptance. Verify the existing grant with an authenticated
+MCP profile read before updating the connector where it is already installed. A generic proxy or
 transport failure after refresh dispatch still requires fresh consent. Only
 C0's confirmed pre-rotation result allows a retry with that refresh token.
 Stop rollout on a credential in C0 or connector diagnostics, a binding or
@@ -197,9 +183,10 @@ Use [BYOA](docs/byoa.md), [maintenance](docs/wiki-maintenance.md) and
   scheduling route instead of adding a second scheduler.
 - Reconcile stable-release prerequisites: supported version and installation/
   upgrade/restore guidance, security finding disposition, claimed workload
-  quality and exact publication/consumer evidence. A numbered testing release
-  under the Support integration plan, stable NS8 tagging, public directory
-  listing and workspace rollout are distinct authorized scopes.
+  quality and exact publication/consumer evidence. The earlier numbered testing
+  release exists. Current release eligibility and the adopted Support pair
+  remain open. Stable NS8 tagging, public directory listing and workspace
+  rollout are distinct authorized scopes.
 
 **Done when:** a fresh user completes supported setup, first cited Read and
 authorized Edit with independent readback; real denied access, reconnect,
@@ -209,7 +196,7 @@ Document the release decision and required checks; no automatic public rollout.
 
 ### M24 — KnowledgeOps registry and baseline
 
-**P0 / planned; benchmark groundwork merged.** Former R2, C12. The
+**P0 / runner tested; registry and real baseline pending.** Former R2, C12. The
 [kbnethesis benchmark history PR 176](https://github.com/Stell0/ns8-czero/pull/176)
 is already merged; reuse its private frozen cohort/rerun workflow, the
 [benchmark guide](docs/web-vs-kb.md), [retrieval benchmark](docs/retrieval-benchmark.md)
@@ -239,12 +226,13 @@ the browser. Ranking improvement alone does not establish answer correctness.
 
 ### M25 — Connectors and source coverage
 
-**P0/P1 / planned with existing open sample PR.** Remaining R1, C4.
+**P0/P1 / existing native collectors and external samples.** Remaining R1, C4.
 Reuse [automatic sources](docs/automatic-sources.md),
 [ingestion samples](samples/ingestion/README.md) and
 [PR 165 — Freshdesk FAQ sample](https://github.com/Stell0/ns8-czero/pull/165).
 Review/rebase the sample and close its actual packaging/publication tests;
-do not automatically turn every source into a native worker.
+Prefer the existing external private GitHub and RSS/Atom adapters for the
+first scoped pilot. Add native support only where a verified gap remains.
 
 - P0: a bounded reusable collector contract (selection, identity,
   authorization, credentials, checkpoints, receipts, retry, limits, deduplication
@@ -268,10 +256,11 @@ coverage with M24.
 
 ### M26 — Retrieval evidence, freshness and compilation
 
-**P0/P1 / validation + planned.** Remaining R2 and compiler M6. Reconcile the
-actually installed [retrieval evidence](docs/retrieval-evidence.md) capabilities
+**P0/P1 / retrieval capability deployed; compiler quality open.** Remaining
+R2 and compiler M6. Reconcile the actually installed [retrieval evidence](docs/retrieval-evidence.md) capabilities
 (normalized queries, supporting passages and opt-in contextual embeddings)
-before changing ranking or indexing. Reuse existing compiler reverse
+before changing ranking or indexing. Compact cited search is shipped and
+its efficiency is unverified. Reuse existing compiler reverse
 dependencies, stale detection, policy/fences and external host.
 
 - Use M24's case-level findings to improve source/evidence coverage and
@@ -295,8 +284,9 @@ experiment is a valid result, not a mandate to keep adding compiler complexity.
 
 ### M27 — Verified procedural memory
 
-**P0 / planned.** Former R3, C2. AM0–AM6 are accepted foundations, not
-prerequisites to implement again. Reuse typed records, Wiki, exact citations,
+**P0 / shared procedure contract and pilot pending.** Former R3, C2. AM0–AM6
+are accepted foundations. Support already has historical learning and
+revision-safe Wiki receipts. Reuse typed records, Wiki, exact citations,
 structured filters, applicability, verification annotations, M24 outcomes
 and M26 dependencies.
 
@@ -321,8 +311,8 @@ cases pass. Do not use feedback as proof or automatically publish new knowledge.
 
 ### M28 — Service identities and delegated authorization
 
-**P0/P1 / planned.** Part of former R4, C7. Personal keys currently act as the
-creator ([contract](docs/api-keys.md)); introduce non-human service identities
+**P0/P1 / authority model pending.** Part of former R4, C7. Personal keys
+currently act as the creator ([contract](docs/api-keys.md)); introduce non-human service identities
 only with a reviewed authority model.
 
 - P0: administrative creation and ownership, selected-space and scope-limited

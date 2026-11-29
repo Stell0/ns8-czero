@@ -119,7 +119,7 @@ C0 is packaged as a **NethServer 8 application**. Prepare an NS8 node, a compati
 For a new installation, run this command on the NS8 cluster leader. Replace `1` with the numeric ID of the node where you want C0 to run.
 
 ```sh
-add-module ghcr.io/stell0/czero:ci-803914b372df6d777ccfba453e27efa2a4a41fa1-43926696627-1 1
+add-module ghcr.io/stell0/czero:ci-666dbbff98669aecf4bb348b66cea51030d94a08-46153946906-1 1
 ```
 
 The example uses an immutable development candidate. Check the [candidate selection record](docs/installation-candidate.md) when choosing an image tag. After installation, configure the hostname, sign-in provider, user domain and owner in Czero Settings. See [installation and administration](docs/administration.md) for details.
