@@ -49,6 +49,11 @@
       "sha256": "e4e004ea5bdf6f35c87d346443aa6fdc137def74c2556eeb0a2acb6c0c856b1b"
     },
     {
+      "path": "tests/run-native-browser.sh",
+      "mode": null,
+      "sha256": null
+    },
+    {
       "path": ".github/workflows/publish-core.yml",
       "mode": "100644",
       "sha256": "189877ee43df9e3e40ccd36be78ca22409c9605680da804c159f1395bf0b57ed"
