@@ -122,11 +122,11 @@ def evaluate(client, dataset, manifest, output, *, modes=('text', 'semantic', 'h
                 summary['modes'][selection] = entry
                 check(client, dataset, manifest, full=False)
                 status = index_status(client, manifest)
+                if status != initial:
+                    raise C0Error('Embedding profile/coverage changed during benchmark')
                 if mode != 'text' and not status['coverage_ready']:
                     entry['reason'] = 'embedding_index_incomplete' if status['configured'] else 'embeddings_not_configured'
                     continue
-                if mode != 'text' and status != initial:
-                    raise C0Error('Embedding profile/coverage changed during benchmark')
                 measured, latencies, methods, usage = [], [], Counter(), Counter()
                 for number, qid in enumerate(sorted(dataset.qrels), 1):
                     for repetition in range(repetitions):
@@ -155,8 +155,12 @@ def evaluate(client, dataset, manifest, output, *, modes=('text', 'semantic', 'h
                             if not expected:
                                 raise C0Error('Search citation chunk outside verified corpus')
                             doc, chunk = expected
+                            # BEIR readback verifies verbatim extraction, so the source and text hashes agree.
                             if (hit['id'] != citation['chunk_id'] or doc['document_id'] != citation['document_id']
                                     or doc['id'] != citation['source_id'] or doc['version_id'] != citation['version_id']
+                                    or citation.get('content_hash') != chunk['content_hash']
+                                    or citation.get('source_hash') != doc['content_hash']
+                                    or citation.get('text_hash') != doc['content_hash']
                                     or digest(citation['body'].encode()) != chunk['content_hash']
                                     or citation['start_offset'] != chunk['start_offset'] or citation['end_offset'] != chunk['end_offset']):
                                 raise C0Error('Search citation differs from verified chunk')
@@ -183,7 +187,7 @@ def evaluate(client, dataset, manifest, output, *, modes=('text', 'semantic', 'h
                     if number % 25 == 0 or number == len(dataset.qrels):
                         print(f'{selection}: searched {number}/{len(dataset.qrels)} queries', flush=True)
                 check(client, dataset, manifest, full=False)
-                if mode != 'text' and index_status(client, manifest) != initial:
+                if index_status(client, manifest) != initial:
                     raise C0Error('Embedding profile/coverage changed during evaluation')
                 entry.update(status='valid' if not entry['fallbacks'] else 'invalid_fallback',
                              effective_modes=dict(methods), provider_usage=dict(usage), latency_samples=len(latencies),
