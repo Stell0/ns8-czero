@@ -130,7 +130,14 @@ def export_project(client,output,*,max_records=10000,max_bytes=100*1024*1024):
         return {'status':'PARTIAL','directory':str(archive.root),'error':'export_incomplete_reconcile_authority_limits_and_source_state','writes_c0':0}
 
 
-def verify_export(root):
+def _read_verified_file(root, entry, maximum):
+    body = safe_read(root, entry['path'], maximum)
+    if len(body) != entry['size'] or sha(body) != entry['sha256']:
+        raise C0Error('export_file_integrity_failed')
+    return body
+
+
+def _verified_manifest(root):
     root=Path(root).absolute()
     if any(path.is_symlink() for path in (root,*root.parents)):raise C0Error('unsafe_export_root')
     raw=safe_read(root,'manifest.json',16*1024*1024)
@@ -145,13 +152,23 @@ def verify_export(root):
         path=str(relative(entry['path']))
         if path in seen or not re.fullmatch('[0-9a-f]{64}',entry['sha256']) or type(entry['size']) is not int or not 0<=entry['size']<=4*1024*1024:
             raise C0Error('invalid_export_file_entry')
-        body=safe_read(root,path,4*1024*1024);total+=len(body)
-        if total>1024*1024*1024 or len(body)!=entry['size'] or sha(body)!=entry['sha256']:raise C0Error('export_file_integrity_failed')
+        total += len(_read_verified_file(root, entry, 4*1024*1024))
+        if total > 1024*1024*1024:
+            raise C0Error('export_file_integrity_failed')
         seen.add(path)
+
+    def inventory_failed(error):
+        raise C0Error('export_directory_inventory_failed') from error
+
     actual=set()
-    for directory,folders,files in os.walk(root,followlinks=False):
+    for directory,folders,files in os.walk(root,onerror=inventory_failed,followlinks=False):
         if any((Path(directory)/name).is_symlink() for name in folders+files):raise C0Error('unsafe_export_symlink')
         actual.update((Path(directory)/name).relative_to(root).as_posix() for name in files)
     if actual!=seen:raise C0Error('export_extra_or_missing_files')
+    return manifest, expected
+
+
+def verify_export(root):
+    manifest, expected = _verified_manifest(root)
     return {'status':'VALIDATED','project_id':manifest['project_id'],'files':len(manifest['files']),
         'manifest_hash':expected,'writes_c0':0,'publication_performed':False}
