@@ -233,7 +233,8 @@ technical source state and whether a separate current publication is readable.
 A retained original is checked for presence and size during inspection. Recovery
 verifies the content hash. Technical staging identifiers and generations in this
 view require effective Editor access and delegated Write when applicable.
-Possible duplicates are flagged within the current page by equal original bytes.
+Possible duplicates compare the original bytes of current publications within
+the page.
 
 Use `source_documents_list` for logical identities and multipart membership
 diagnostics. Use `source_versions_list` with the technical source ID for
