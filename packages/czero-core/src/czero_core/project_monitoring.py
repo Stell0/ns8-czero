@@ -13,6 +13,10 @@ def scope_hash(manifest,topic):
         {key:topic[key] for key in ('topic_id','label','classification','originating_question','anchor_ids','authorized_by')}])
 
 
+def _monitor_result_identity(cycle):
+    return 'monitor:'+cycle['cycle_id']+':'+cycle['scope_hash']
+
+
 def is_new_event(publication_at,event_at,coverage_start,coverage_end):
     """Retrieval/update time alone cannot make an old publication new news."""
     relevant=event_at or publication_at
@@ -159,6 +163,23 @@ class ProjectMonitoring:
     def _monitor_material_ready(self,connection,cycle,result_reference):
         return self._monitor_result_ready(connection,cycle,result_reference)
 
+    def _pending_monitor_reference(self,connection,cycle_row,completion_reference):
+        cycle=cycle_row['data'];reference=cycle['result_reference']
+        if reference and cycle['status']=='awaiting_merge':return reference
+        result=self._find(connection,'result_v1',_monitor_result_identity(cycle),required=False)
+        if result is None:return ''
+        if completion_reference and result['id']==UUID(completion_reference):return ''
+        # Progress can attach a draft or overwrite an older binding. Read the original binding receipt.
+        recorded=connection.execute(text('''SELECT EXISTS(SELECT 1 FROM c0_knowledge_receipts
+            WHERE space_id=:space AND result->>'outcome'='monitoring_awaiting_merge'
+            AND result #>> '{records,0,type_name}'='c0_project_monitor_cycle_v1'
+            AND result #>> '{records,0,id}'=:cycle_id
+            AND result #>> '{records,0,data,scope_hash}'=:scope_hash
+            AND CAST(result #>> '{records,0,data,result_reference}' AS uuid)=:result_id)'''),
+            {'space':self._space_id,'cycle_id':str(cycle_row['id']),'scope_hash':cycle['scope_hash'],
+             'result_id':result['id']}).scalar_one()
+        return str(result['id']) if recorded else ''
+
     def monitor_finish(self,actor,lease,cycle_id,status,*,summary,result_reference='',idempotency_key):
         identifier(cycle_id)
         if status not in ('complete','no_material_update','partial','blocked') or type(summary) is not str or not 1<=len(summary)<=4096:
@@ -168,6 +189,11 @@ class ProjectMonitoring:
             run=run_row['data'];previous=self._monitor_row(connection,run,cycle_id);cycle=data_of(previous)
             if result_reference:self._references(connection,[result_reference],ready=status in ('complete','no_material_update'))
             if cycle['status'] in ('complete','no_material_update'):return receipt('SAVED','monitoring_already_complete',previous)
+            pending_reference=self._pending_monitor_reference(connection,previous,
+                result_reference if status=='complete' else '')
+            if pending_reference and (status=='no_material_update' or
+                    (result_reference and UUID(result_reference)!=UUID(pending_reference))):
+                raise self.conflict()
             calls=[row['data'] for row in self._monitor_calls(connection,cycle_id) if row['data']['scope_hash']==cycle['scope_hash']]
             queries=[call for call in calls if call['kind']=='query'];sources=[call for call in calls if call['kind']=='source']
             if status in ('complete','no_material_update'):
@@ -186,7 +212,7 @@ class ProjectMonitoring:
                     if result_reference:raise ValueError('no_material_update_has_no_material_result')
                     status_value=status
             else:status_value=status
-            cycle.update(status=status_value,summary=summary,result_reference=result_reference)
+            cycle.update(status=status_value,summary=summary,result_reference=pending_reference or result_reference)
             success=None;watermark=None
             if status_value in ('complete','no_material_update'):
                 cycle['successful_watermark']=cycle['coverage_end']
@@ -194,7 +220,7 @@ class ProjectMonitoring:
                 if success is None:success=self._save(connection,current,'monitor_success_v1',identity,{
                     'cycle_id':cycle_id,'scope_hash':cycle['scope_hash'],'coverage_start':cycle['coverage_start'],'coverage_end':cycle['coverage_end'],
                     'query_ids':[call['call_id'] for call in queries],'source_ids':[call['call_id'] for call in sources],
-                    'result_reference':result_reference,'verified_at':self.clock().isoformat()})
+                    'result_reference':cycle['result_reference'],'verified_at':self.clock().isoformat()})
                 watermark=self._find(connection,'monitor_watermark_v1',cycle['topic_id'],required=False)
                 if not watermark or watermark['data']['scope_hash']!=cycle['scope_hash'] or timestamp(watermark['data']['coverage_end'])<=timestamp(cycle['coverage_end']):
                     watermark=self._save(connection,current,'monitor_watermark_v1',cycle['topic_id'],{

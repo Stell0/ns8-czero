@@ -3,12 +3,16 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import timedelta
+import json
 from uuid import uuid4
 import pytest
+from sqlalchemy import text
+from czero_core.identity import Role
 from czero_core.projects import ProjectConflict
 from czero_core.objects import ObjectNotFound
 from czero_core.project_monitoring import is_new_event
-from test_access import access
+from czero_core.spaces import SpaceService
+from test_access import access, account_named, identity, record_unadmitted
 from test_projects import project,initialize,topic
 from test_project_workflows import admit,reserve,row
 from test_sources import sources,upload,execute
@@ -83,7 +87,8 @@ def test_failed_queries_do_not_advance_watermark_and_explicit_retry_covers_failu
     assert states.count('reserved')==2 and 'failed' in states and 'succeeded' in states
 
 
-def test_selected_uninspected_and_queued_sources_cannot_be_successful_coverage(project,sources):
+@pytest.mark.parametrize('progress',[None,'partial','blocked','legacy-empty','legacy-reference','draft','draft-attached'])
+def test_selected_uninspected_and_queued_sources_cannot_be_successful_coverage(project,sources,progress,monkeypatch):
     service,owner,lease=setup(project);cycle=begin(service,owner,lease)
     query=call(service,owner,lease,cycle);observe(service,owner,lease,query,selected_sources=['synthetic:original'])
     with pytest.raises(ValueError,match='uninspected'):finish(service,owner,lease,cycle)
@@ -102,21 +107,110 @@ def test_selected_uninspected_and_queued_sources_cannot_be_successful_coverage(p
         citation_ids=[str(chunks[0]['id'])],external_reference='synthetic:original',summary='Inspected actual immutable passage',idempotency_key='inspected')
     from test_project_evidence import finding,result_data
     result=row(service.save_result(owner,lease,result_data(finding(chunks[0])),cycle_id=cycle['cycle_id'],idempotency_key='material-result'),'result_v1')
+    other_reference=str(chunks[0]['id'])
+    partial_reference=result['id'] if progress=='draft-attached' else other_reference
+    earlier=finish(service,owner,lease,cycle,'partial',result_reference=partial_reference)
+    partial_cycle=row(earlier,'monitor_cycle_v1')
+    assert earlier['outcome']=='monitoring_partial'
+    assert partial_cycle['data']['result_reference']==partial_reference
+    if progress in ('draft','draft-attached'):
+        # Historical snapshots for other contexts or references do not bind this draft.
+        other_space,_=project[3]()
+        with service.database.engine.begin() as connection:
+            for space,scope,reference in ((other_space._space_id,cycle['scope_hash'],result['id']),
+                    (service._space_id,'0'*64,result['id']),
+                    (service._space_id,cycle['scope_hash'],other_reference)):
+                previous=deepcopy(earlier)
+                previous['outcome']='monitoring_awaiting_merge'
+                row(previous,'monitor_cycle_v1')['data'].update(status='awaiting_merge',scope_hash=scope,result_reference=reference)
+                connection.execute(text('''INSERT INTO c0_knowledge_receipts (actor_id,space_id,key,fingerprint,result)
+                    VALUES (:actor,:space,:key,:fingerprint,CAST(:result AS jsonb))'''),
+                    {'actor':owner.user_id,'space':space,'key':uuid4().hex,'fingerprint':'0'*64,'result':json.dumps(previous)})
+            assert not connection.execute(text('''SELECT EXISTS(SELECT 1 FROM c0_knowledge_receipts
+                WHERE space_id=:space AND result->>'outcome'='monitoring_awaiting_merge'
+                AND result #>> '{records,0,id}'=:cycle AND result #>> '{records,0,data,scope_hash}'=:scope
+                AND result #>> '{records,0,data,result_reference}'=:reference)'''),
+                {'space':service._space_id,'cycle':partial_cycle['id'],'scope':cycle['scope_hash'],
+                 'reference':result['id']}).scalar_one()
+        ordinary=finish(service,owner,lease,cycle)
+        assert ordinary['outcome']=='monitoring_no_material_update'
+        assert row(ordinary,'monitor_success_v1')['data']['result_reference']==''
+        assert row(ordinary,'monitor_watermark_v1')['data']['coverage_end']==cycle['coverage_end']
+        return
     pending=finish(service,owner,lease,cycle,'complete',result_reference=result['id'])
     assert pending['status']=='ACCEPTED_PENDING_MERGE'
+    pending_cycle=row(pending,'monitor_cycle_v1')
+    assert pending_cycle['data']['result_reference']==result['id']
+    legacy=progress in ('legacy-empty','legacy-reference')
+    if legacy:
+        overwritten_reference='' if progress=='legacy-empty' else other_reference
+        # The previous release overwrote this field while preserving the finish receipt.
+        with service.database.engine.begin() as connection:
+            connection.execute(text('''UPDATE c0_objects SET data=data || jsonb_build_object(
+                'status','partial','result_reference',CAST(:reference AS text))
+                WHERE space_id=:space AND id=CAST(:id AS uuid)'''),
+                {'space':service._space_id,'id':pending_cycle['id'],'reference':overwritten_reference})
+        assert begin(service,owner,lease)['result_reference']==overwritten_reference
+        topic_scope=service._topic_scope
+        topic_lookups=[]
+        def read_topic_scope(connection,topic_id,**options):
+            topic_lookups.append(topic_id)
+            return topic_scope(connection,topic_id,**options)
+        with monkeypatch.context() as patch:
+            patch.setattr(service,'_topic_scope',read_topic_scope)
+            with pytest.raises(ProjectConflict):finish(service,owner,lease,cycle)
+        assert topic_lookups==[cycle['topic_id']]
+        if progress=='legacy-reference':
+            # A new reservation can move a legacy cycle back to in_progress, with a new lease actor.
+            key=uuid4()
+            record_unadmitted(service.access,key,'monitor-editor')
+            account=account_named(service.access,owner,'monitor-editor')
+            service.access.set_role(owner,account['id'],Role.EDITOR)
+            editor=service.access.resolve(identity(service.access,key,'monitor-editor'))
+            SpaceService(service.database,service.access).set_grant(owner,str(service._space_id),editor.user_id,
+                Role.EDITOR,expected_revision=0,idempotency_key='monitor-editor')
+            now=service.clock();service.clock=lambda:now+timedelta(minutes=6)
+            lease=claim(service,editor,'replacement-monitor')
+            owner=editor
+            retry=call(service,owner,lease,cycle,request_text='Synthetic follow-up query')
+            observe(service,owner,lease,retry)
+            assert begin(service,owner,lease)['status']=='in_progress'
+            with pytest.raises(ProjectConflict):finish(service,owner,lease,cycle)
+        progress='blocked'
+    if progress:
+        update=dict(cycle_id=cycle['cycle_id'],status=progress,summary='Synthetic incomplete monitoring',idempotency_key='material-progress')
+        saved=service.monitor_finish(owner,lease,**update)
+        assert saved['status']==progress.upper()
+        assert row(saved,'monitor_cycle_v1')['data']['result_reference']==result['id']
+        assert service.monitor_finish(owner,lease,**update)==saved
+    with pytest.raises(ProjectConflict):finish(service,owner,lease,cycle)
+    with pytest.raises(ProjectConflict):finish(service,owner,lease,cycle,'complete',result_reference=other_reference)
+    assert begin(service,owner,lease)['result_reference']==result['id']
+    assert service.list_records(owner,'monitor_success_v1')==[]
     assert service.list_records(owner,'monitor_watermark_v1')==[]
+    with pytest.raises(ProjectConflict):
+        service.checkpoint_run(owner,lease,'monitoring','SAVED',idempotency_key='material-monitoring-phase')
     assert service.get(owner)['data']['manifest']['scope']=='Fabricated safe fixtures only'
     from czero_core.knowledge import KnowledgeService
-    from sqlalchemy import text
     knowledge=KnowledgeService(service.database,service.access).in_space(service._space_id)
     wiki=knowledge.create_page(owner,'monitoring/material','Synthetic monitored development',
         '# Development\n\nThe original supplies a fabricated development within the approved scope.',
         metadata={'c0_project':{'project_id':str(service._space_id),'result_references':[result['id']]}},idempotency_key='material-wiki')
     try:
         service.publish_result(owner,lease,result['id'],[wiki['content']['id']],idempotency_key='material-published')
+        if legacy:
+            current_wiki=knowledge.update_page(owner,wiki['id'],'Synthetic monitored development',
+                '# Development\n\nUpdated synthetic coverage.',metadata=wiki['content']['metadata'],
+                expected_revision=wiki['revision'],idempotency_key='material-wiki-updated')
+            with pytest.raises(ProjectConflict):finish(service,owner,lease,cycle,'complete',result_reference=result['id'])
+            with pytest.raises(ProjectConflict):finish(service,owner,lease,cycle)
+            assert service.list_records(owner,'monitor_watermark_v1')==[]
+            service.publish_result(owner,lease,result['id'],[current_wiki['content']['id']],idempotency_key='material-republished')
         successful=finish(service,owner,lease,cycle,'complete',result_reference=result['id'])
         assert successful['status']=='SAVED'
+        assert row(successful,'monitor_success_v1')['data']['result_reference']==result['id']
         assert row(successful,'monitor_watermark_v1')['data']['coverage_end']==cycle['coverage_end']
+        assert finish(service,owner,lease,cycle)['outcome']=='monitoring_already_complete'
         assert service.list_records(owner,'budget_v1')==[]
     finally:
         with service.database.engine.begin() as connection:
