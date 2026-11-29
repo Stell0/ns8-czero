@@ -224,7 +224,8 @@ def test_offline_restore_is_transactional_and_failure_has_no_receipt(monkeypatch
         if '--entrypoint=sh' in command: return SimpleNamespace(returncode=1)
         if '--interactive' in command:
             script=(tmp_path/'restore-database/10restore.sh').read_text()
-            assert '--single-transaction' in script and '--exit-on-error' in script
+            assert 'BEGIN;' in script and 'COMMIT;' in script and 'ON_ERROR_STOP=1' in script
+            assert script.index('pg_restore') < script.index('ALTER DATABASE') < script.index('COMMIT;')
             assert '--no-owner' in script and '--no-privileges' in script
             assert '--network=none' in command
             if fail: raise subprocess.CalledProcessError(1,command)
@@ -297,3 +298,330 @@ def test_completed_restore_receipt_preserves_initialized_data(monkeypatch,tmp_pa
         runpy.run_path(str(ROOT/'imageroot/actions/restore-module/40restore-database'))
     assert error.value.code == 0
     assert not any('--interactive' in c for c in calls)
+
+
+def test_restore_rebuilds_receipt_after_committed_import(monkeypatch, tmp_path):
+    from hashlib import sha256
+    import subprocess
+
+    archive = b'PGDMP fixture'
+    (tmp_path / 'czero.pg_dump').write_bytes(archive)
+    receipt = tmp_path / 'restore-receipt.json'
+    pending = tmp_path / 'restore-database-attempt.json'
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    monkeypatch.setenv('CZERO_POSTGRES_IMAGE', 'database-image')
+    marker = None
+    imports = 0
+    agent_fixture(monkeypatch)
+    safe_open = sys.modules['agent'].safe_open
+    fail_receipt = True
+
+    def write(path, mode='w'):
+        if Path(path) == receipt and fail_receipt:
+            raise OSError('receipt interrupted')
+        return safe_open(path, mode)
+
+    def run(command, **kwargs):
+        nonlocal marker, imports
+        if '--entrypoint=sh' in command:
+            return SimpleNamespace(returncode=int(not imports))
+        if '--interactive' in command:
+            imports += 1
+            if pending.exists():
+                attempt = json.loads(pending.read_text())
+                marker = attempt['nonce'] + ':' + attempt['dump_sha256']
+        if '--entrypoint=bash' in command:
+            assert '--network=none' in command
+            return SimpleNamespace(returncode=0, stdout=marker + '\n')
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(sys.modules['agent'], 'safe_open', write)
+    monkeypatch.setattr(subprocess, 'run', run)
+    script = str(ROOT / 'imageroot/actions/restore-module/40restore-database')
+    with pytest.raises(OSError, match='receipt interrupted'):
+        runpy.run_path(script)
+    assert imports == 1 and not receipt.exists()
+    fail_receipt = False
+    runpy.run_path(script)
+    assert imports == 1
+    assert json.loads(receipt.read_text()) == {
+        'format': 1, 'dump_sha256': sha256(archive).hexdigest(), 'nonce': marker.split(':')[0],
+    }
+    assert not pending.exists()
+
+
+@pytest.mark.parametrize('mismatch', ['dump', 'marker'])
+def test_restore_refuses_unproven_import_attempt(monkeypatch, tmp_path, mismatch):
+    from hashlib import sha256
+    import subprocess
+
+    archive = b'PGDMP fixture'
+    (tmp_path / 'czero.pg_dump').write_bytes(archive)
+    digest = sha256(archive).hexdigest()
+    (tmp_path / 'restore-database-attempt.json').write_text(json.dumps({
+        'nonce': 'a' * 32,
+        'dump_sha256': 'b' * 64 if mismatch == 'dump' else digest,
+    }))
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    monkeypatch.setenv('CZERO_POSTGRES_IMAGE', 'database-image')
+    agent_fixture(monkeypatch)
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return SimpleNamespace(returncode=0, stdout=f'{"c" * 32}:{digest}\n')
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    with pytest.raises(SystemExit, match='1'):
+        runpy.run_path(str(ROOT / 'imageroot/actions/restore-module/40restore-database'))
+    assert not (tmp_path / 'restore-receipt.json').exists()
+    assert not any('--interactive' in command for command in commands)
+    assert any('--entrypoint=bash' in command for command in commands) == (mismatch == 'marker')
+
+
+def test_database_restore_lock_precedes_pod_changes(monkeypatch, tmp_path):
+    import fcntl
+    import subprocess
+
+    (tmp_path / 'czero.pg_dump').write_bytes(b'PGDMP fixture')
+    agent_fixture(monkeypatch)
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    monkeypatch.setenv('CZERO_POSTGRES_IMAGE', 'database-image')
+    monkeypatch.setattr(subprocess, 'run', lambda *a, **kw: pytest.fail('restore already locked'))
+    with (tmp_path / 'restore-database.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with pytest.raises(BlockingIOError):
+            runpy.run_path(str(ROOT / 'imageroot/actions/restore-module/40restore-database'))
+
+
+def test_restore_pending_import_takes_precedence_over_old_matching_receipt(monkeypatch, tmp_path):
+    from hashlib import sha256
+    import subprocess
+
+    archive = b'PGDMP fixture'
+    (tmp_path / 'czero.pg_dump').write_bytes(archive)
+    receipt = tmp_path / 'restore-receipt.json'
+    prior_receipt = {'format': 1, 'dump_sha256': sha256(archive).hexdigest()}
+    receipt.write_text(json.dumps(prior_receipt))
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    monkeypatch.setenv('CZERO_POSTGRES_IMAGE', 'database-image')
+    agent_fixture(monkeypatch)
+    initialized = False
+    commands = []
+
+    def run(command, **kwargs):
+        nonlocal initialized
+        commands.append(command)
+        if '--entrypoint=sh' in command:
+            return SimpleNamespace(returncode=int(not initialized))
+        if '--interactive' in command:
+            initialized = True
+            raise subprocess.CalledProcessError(1, command)
+        return SimpleNamespace(returncode=0, stdout='')
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    script = str(ROOT / 'imageroot/actions/restore-module/40restore-database')
+    with pytest.raises(subprocess.CalledProcessError):
+        runpy.run_path(script)
+    assert (tmp_path / 'restore-database-attempt.json').exists()
+    with pytest.raises(SystemExit, match='1'):
+        runpy.run_path(script)
+    assert json.loads(receipt.read_text()) == prior_receipt
+    assert any('--entrypoint=bash' in command for command in commands)
+    assert sum('--interactive' in command for command in commands) == 1
+
+
+def test_new_restore_receipt_identifies_the_completed_database(monkeypatch, tmp_path):
+    from hashlib import sha256
+    import subprocess
+
+    archive = b'PGDMP fixture'
+    (tmp_path / 'czero.pg_dump').write_bytes(archive)
+    digest = sha256(archive).hexdigest()
+    receipt = tmp_path / 'restore-receipt.json'
+    pending = tmp_path / 'restore-database-attempt.json'
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    monkeypatch.setenv('CZERO_POSTGRES_IMAGE', 'database-image')
+    agent_fixture(monkeypatch)
+    imports = 0
+    marker = ''
+
+    def run(command, **kwargs):
+        nonlocal imports, marker
+        if '--entrypoint=sh' in command:
+            return SimpleNamespace(returncode=int(not imports))
+        if '--interactive' in command:
+            imports += 1
+            attempt = json.loads(pending.read_text())
+            marker = attempt['nonce'] + ':' + attempt['dump_sha256'] + '\n'
+        if '--entrypoint=bash' in command:
+            assert '--network=none' in command
+            return SimpleNamespace(returncode=0, stdout=marker)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    script = str(ROOT / 'imageroot/actions/restore-module/40restore-database')
+    runpy.run_path(script)
+    assert not pending.exists()
+    completed = json.loads(receipt.read_text())
+    same_volume_marker = marker
+    with pytest.raises(SystemExit) as replay:
+        runpy.run_path(script)
+    assert replay.value.code == 0
+    marker = ''    # A different, initialized volume now occupies the slot.
+    with pytest.raises(SystemExit) as replaced:
+        runpy.run_path(script)
+    assert replaced.value.code == 1
+    assert completed == {'format': 1, 'dump_sha256': digest, 'nonce': same_volume_marker.split(':')[0]}
+    assert json.loads(receipt.read_text()) == completed and imports == 1
+
+
+def test_restore_route_keeps_database_receipt_proof(monkeypatch, tmp_path):
+    from io import StringIO
+
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    monkeypatch.setenv('MODULE_ID', 'czero9')
+    monkeypatch.setenv('TCP_PORT', '22222')
+    monkeypatch.setattr(sys, 'stdin', StringIO(json.dumps({'environment': {'CZERO_HOST': 'Czero.Example.Test'}})))
+    receipt = tmp_path / 'restore-receipt.json'
+    proof = {'format': 1, 'dump_sha256': 'a' * 64, 'nonce': 'b' * 32}
+    receipt.write_text(json.dumps(proof))
+    (tmp_path / 'restore-previous-host').write_text('czero.example.test')
+    agent_fixture(monkeypatch)
+    agent = sys.modules['agent']
+    routes = []
+    agent.set_route = routes.append
+    agent.http_route_in_use = lambda **kwargs: False
+    runpy.run_path(str(ROOT / 'imageroot/actions/restore-module/50configure-route'))
+    assert json.loads(receipt.read_text()) == {**proof, 'module_id': 'czero9', 'host': 'czero.example.test'}
+    assert routes[0]['instance'] == 'czero9'
+
+
+def test_restore_retries_interrupted_import_only_on_owned_bootstrap(monkeypatch, tmp_path):
+    from hashlib import sha256
+    import subprocess
+
+    archive = b'PGDMP fixture'
+    (tmp_path / 'czero.pg_dump').write_bytes(archive)
+    digest = sha256(archive).hexdigest()
+    pending = tmp_path / 'restore-database-attempt.json'
+    receipt = tmp_path / 'restore-receipt.json'
+    nonce = 'a' * 32
+    pending.write_text(json.dumps({'nonce': nonce, 'dump_sha256': digest}))
+    marker = f'pending:{nonce}:{digest}:' + 'b' * 64
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    monkeypatch.setenv('CZERO_POSTGRES_IMAGE', 'database-image')
+    agent_fixture(monkeypatch)
+    attempts = []
+
+    def run(command, **kwargs):
+        if '--entrypoint=bash' in command:
+            assert '--network=none' in command
+            if '--interactive' in command:
+                attempts.append(kwargs['stdin'].read())
+                assert 'restore_fingerprint' in command[command.index('-c') + 1]
+            else:
+                return SimpleNamespace(returncode=0, stdout=marker + '\n')
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    runpy.run_path(str(ROOT / 'imageroot/actions/restore-module/40restore-database'))
+    assert attempts == [archive]
+    assert json.loads(receipt.read_text()) == {'format': 1, 'dump_sha256': digest, 'nonce': nonce}
+    assert not pending.exists()
+
+
+def test_restore_refuses_an_orphaned_temporary_container(monkeypatch, tmp_path):
+    import subprocess
+
+    (tmp_path / 'czero.pg_dump').write_bytes(b'PGDMP fixture')
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    monkeypatch.setenv('CZERO_POSTGRES_IMAGE', 'database-image')
+    agent_fixture(monkeypatch)
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        if '--entrypoint=sh' in command:
+            if '--name=czero-restore-database' in command:
+                assert '--rm' in command and '--replace' not in command
+                return SimpleNamespace(returncode=125)
+            return SimpleNamespace(returncode=1)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    with pytest.raises(SystemExit) as collision:
+        runpy.run_path(str(ROOT / 'imageroot/actions/restore-module/40restore-database'))
+    assert collision.value.code == 1
+    assert sum(command[:2] == ['podman', 'run'] for command in commands) == 1
+    assert not (tmp_path / 'restore-database-attempt.json').exists()
+    assert not (tmp_path / 'restore-receipt.json').exists()
+
+
+@pytest.mark.parametrize('receipt_kind', ['same', 'legacy', 'wrong-nonce', 'wrong-digest', 'wrong-format'])
+def test_restore_recovery_keeps_only_the_verified_route_receipt(monkeypatch, tmp_path, receipt_kind):
+    from hashlib import sha256
+    from io import StringIO
+    import os
+    import stat
+    import subprocess
+
+    archive = b'PGDMP fixture'
+    (tmp_path / 'czero.pg_dump').write_bytes(archive)
+    digest = sha256(archive).hexdigest()
+    nonce = 'a' * 32
+    host = 'czero.example.test'
+    module_id = 'czero9'
+    completed = {'format': 1, 'dump_sha256': digest, 'nonce': nonce}
+    receipt = tmp_path / 'restore-receipt.json'
+    pending = tmp_path / 'restore-database-attempt.json'
+    pending.write_text(json.dumps({'dump_sha256': digest, 'nonce': nonce}))
+    prior = {**completed, 'module_id': module_id, 'host': host, 'extra': 'preserve with the same proof'}
+    if receipt_kind == 'legacy':
+        del prior['nonce']
+    elif receipt_kind == 'wrong-nonce':
+        prior['nonce'] = 'b' * 32
+    elif receipt_kind == 'wrong-digest':
+        prior['dump_sha256'] = 'c' * 64
+    elif receipt_kind == 'wrong-format':
+        prior['format'] = True
+    receipt.write_text(json.dumps(prior, indent=2))
+    prior_bytes = receipt.read_bytes()
+    (tmp_path / 'restore-previous-host').write_text(host)
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    monkeypatch.setenv('CZERO_POSTGRES_IMAGE', 'database-image')
+    monkeypatch.setenv('MODULE_ID', module_id)
+    monkeypatch.setenv('TCP_PORT', '22222')
+    agent_fixture(monkeypatch)
+    agent = sys.modules['agent']
+    routes = []
+    agent.set_route = routes.append
+    agent.http_route_in_use = lambda **kwargs: True
+    monkeypatch.setattr(subprocess, 'run', lambda command, **kwargs: SimpleNamespace(
+        returncode=0, stdout=f'{nonce}:{digest}\n',
+    ))
+    syncs_with_pending = []
+    fsync = os.fsync
+
+    def record_fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            syncs_with_pending.append(pending.exists())
+        fsync(fd)
+
+    monkeypatch.setattr(os, 'fsync', record_fsync)
+    restore = ROOT / 'imageroot/actions/restore-module'
+    runpy.run_path(str(restore / '40restore-database'))
+    stage40_receipt = receipt.read_bytes()
+    monkeypatch.setattr(sys, 'stdin', StringIO(json.dumps({'environment': {'CZERO_HOST': host}})))
+    if receipt_kind == 'same':
+        runpy.run_path(str(restore / '50configure-route'))
+        assert stage40_receipt == prior_bytes and json.loads(receipt.read_text()) == prior
+        assert len(routes) == 1 and routes[0]['host'] == host
+        assert syncs_with_pending == [False]
+    else:
+        with pytest.raises(SystemExit) as denied:
+            runpy.run_path(str(restore / '50configure-route'))
+        assert denied.value.code == 1
+        assert json.loads(stage40_receipt) == completed and not routes
+        assert syncs_with_pending == [True, False]
+    assert not pending.exists()
