@@ -76,6 +76,10 @@ selected mode and actual image/native verification. A fast proof explicitly
 lacks native/image acceptance. Frozen version-1 full and documentation proofs
 remain verifiable; legacy scoped feedback never becomes merge acceptance.
 
+The artifact audit reads native job logs in memory and uploads only the
+structured `native-acceptance.json` to `acceptance-artifact-audit`. A failed
+audit records its stage, error type and check location without evidence excerpts.
+
 Before a direct merge, verify the exact current reviewed source:
 
 ```sh

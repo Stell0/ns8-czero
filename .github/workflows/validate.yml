@@ -191,9 +191,7 @@ jobs:
         if: always()
         with:
           name: acceptance-artifact-audit
-          path: |
-            native-acceptance.json
-            native-job-logs.txt
+          path: native-acceptance.json
           if-no-files-found: error
   gate:
     name: C0 merge gate

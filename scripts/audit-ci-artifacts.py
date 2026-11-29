@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import traceback
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
@@ -41,10 +42,10 @@ def gh(*args):
     if job_log:
         # New CLI versions refuse terminal escapes even on captured stdout.
         # Older versions accept logs but do not know the explicit-capture flag.
-        help_text = subprocess.check_output(['gh', 'api', '--help'], text=True)
+        help_text = subprocess.check_output(['gh', 'api', '--help'], text=True, stderr=subprocess.DEVNULL)
         if '--allow-escape-sequences' in help_text:
             command.append('--allow-escape-sequences')
-    value = subprocess.check_output(command, text=True)
+    value = subprocess.check_output(command, text=True, stderr=subprocess.DEVNULL)
     return re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', value) if job_log else value
 
 
@@ -153,37 +154,48 @@ def audit_reports(directory, source, images, logs):
 
 
 def main():
-    repo = os.environ['GITHUB_REPOSITORY']; run = os.environ['GITHUB_RUN_ID']
-    candidate = json.loads(Path('candidate-images.json').read_text()); source = candidate['source']
-    gh('run', 'download', run, '--repo', repo, '--pattern', 'test-outputs-*', '--dir', 'native-reports')
-    gh('run', 'download', run, '--repo', repo, '--pattern', 'trivy-*', '--dir', 'scan-reports')
-    scans = sorted(Path('scan-reports').glob('*'))
-    assert len(scans) == 5, 'Five actual scan/report pairs required'
-    for scan in scans:
-        sarif = json.loads((scan/'trivy-results.sarif').read_text())
-        sbom = json.loads((scan/'sbom.cdx.json').read_text())
-        assert sarif['version'] == '2.1.0' and sarif['runs'] and sbom['bomFormat'] == 'CycloneDX'
-        assert sbom.get('metadata'), 'Missing SBOM metadata'
-        if scan.name == 'trivy-ui' or '-czero-app-' in scan.name or '-czero-postgres-' in scan.name:
-            assert sbom.get('components'), 'Empty package-bearing SBOM'
-    jobs = json.loads(gh('api', 'repos/'+repo+'/actions/runs/'+run+'/jobs?per_page=100'))['jobs']
-    native = [j for j in jobs if j['name'].startswith('native /') and j['name'].endswith(('debian13', 'rocky9'))]
-    assert len(native) == 2 and all(j['conclusion'] == 'success' for j in native)
-    logs = ''
-    for job in native:
-        text = gh('api', 'repos/'+repo+'/actions/jobs/'+str(job['id'])+'/logs')
-        assert 'git checkout --progress --force '+source in text
-        lines = text.splitlines()
-        assert any('git log -1 --format=%H' in line and n+1 < len(lines) and lines[n+1].strip().endswith(source) for n, line in enumerate(lines))
-        logs += text+'\n'
-    # Preserve failed evidence as an artifact too; it contains only existing CI
-    # logs/reports and is covered by the same privacy checks before acceptance.
-    Path('native-job-logs.txt').write_text(logs)
-    proof = audit_reports(Path('native-reports'), source, candidate['images'], logs)
-    proof['actual_scan_pairs'] = 5
+    stage = 'candidate_images'
+    try:
+        repo = os.environ['GITHUB_REPOSITORY']; run = os.environ['GITHUB_RUN_ID']
+        candidate = json.loads(Path('candidate-images.json').read_text()); source = candidate['source']
+        stage = 'artifact_download'
+        gh('run', 'download', run, '--repo', repo, '--pattern', 'test-outputs-*', '--dir', 'native-reports')
+        gh('run', 'download', run, '--repo', repo, '--pattern', 'trivy-*', '--dir', 'scan-reports')
+        stage = 'scan_reports'
+        scans = sorted(Path('scan-reports').glob('*'))
+        assert len(scans) == 5, 'Five actual scan/report pairs required'
+        for scan in scans:
+            sarif = json.loads((scan/'trivy-results.sarif').read_text())
+            sbom = json.loads((scan/'sbom.cdx.json').read_text())
+            assert sarif['version'] == '2.1.0' and sarif['runs'] and sbom['bomFormat'] == 'CycloneDX'
+            assert sbom.get('metadata'), 'Missing SBOM metadata'
+            if scan.name == 'trivy-ui' or '-czero-app-' in scan.name or '-czero-postgres-' in scan.name:
+                assert sbom.get('components'), 'Empty package-bearing SBOM'
+        stage = 'native_jobs'
+        jobs = json.loads(gh('api', 'repos/'+repo+'/actions/runs/'+run+'/jobs?per_page=100'))['jobs']
+        native = [j for j in jobs if j['name'].startswith('native /') and j['name'].endswith(('debian13', 'rocky9'))]
+        assert len(native) == 2 and all(j['conclusion'] == 'success' for j in native)
+        logs = ''
+        for job in native:
+            stage = 'native_log_download'
+            text = gh('api', 'repos/'+repo+'/actions/jobs/'+str(job['id'])+'/logs')
+            stage = 'native_checkout'
+            assert 'git checkout --progress --force '+source in text
+            lines = text.splitlines()
+            assert any('git log -1 --format=%H' in line and n+1 < len(lines) and lines[n+1].strip().endswith(source) for n, line in enumerate(lines))
+            logs += text+'\n'
+        stage = 'native_reports'
+        proof = audit_reports(Path('native-reports'), source, candidate['images'], logs)
+        proof['actual_scan_pairs'] = 5
+    except Exception as error:
+        # Exceptions can contain excerpts from downloaded evidence. Publish only the failing check's location.
+        frame = traceback.extract_tb(error.__traceback__)[-1]
+        proof = {'source': None, 'accepted': False, 'stage': stage,
+                 'error_type': type(error).__name__, 'check': f'{Path(frame.filename).name}:{frame.lineno}'}
     Path('native-acceptance.json').write_text(json.dumps(proof, indent=2)+'\n')
-    print(json.dumps(proof))
+    print(json.dumps(proof), file=sys.stdout if proof['accepted'] else sys.stderr)
+    return 0 if proof['accepted'] else 1
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())
