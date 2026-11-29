@@ -1,13 +1,17 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 """New collectors publish through the actual SDK/OAuth/Core/PostgreSQL boundary."""
+import asyncio
 import json
 import os
 from pathlib import Path
 from uuid import uuid4
 
+from httpx import ASGITransport, AsyncClient
 import pytest
 from c0_ingest.client import C0
 from c0_ingest.errors import C0Error
+from c0_ingest.sources import submit_text, verify_document
+from c0_ingest.state import atomic, read
 from c0_projects.cli import bootstrap
 from c0_projects.model import Item, source_config, sha
 from c0_projects.publish import save_snapshot,parts, sync_part, approved
@@ -15,7 +19,7 @@ from test_ingestion_samples_http import sample_connection
 from test_knowledge_http import knowledge_http
 from test_mcp_http import transport
 from test_spaces_http import space_http
-from test_auth_http import application
+from test_auth_http import application, ORIGIN
 
 pytestmark=pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'),reason='isolated PostgreSQL required')
 
@@ -67,6 +71,66 @@ def test_source_repeat_changed_and_lost_publication_reply_preserve_versions(samp
         assert client.call('source_documents_get',logical_document_id=restored['id'])['body']==item.content.decode()
         assert len(client.call('source_versions_list',source_id=third['source_id'])['versions'])==1
     finally:client.close()
+
+
+def test_prepared_text_replacement_preserves_concurrent_writer(sample_connection, knowledge_http, tmp_path, monkeypatch):
+    config, _ = sample_connection
+    client, definition = setup(config)
+    writer = C0(config)
+    try:
+        writer.select_space(config['space_id'])
+        part = next(parts(Item('documents', 'article.md', 'Original', b'Prepared replacement.')))
+        key = sha([part.item.connector_id, part.external_id])
+        original = dict(body='Original evidence.', title=part.item.title,
+                        metadata={'external_key': key}, external_key=key)
+        created = submit_text(client, **original)
+        assert submit_text(client, **original) == created
+        verify_document(client, created, original['body'], attempts=4, seconds=0)
+        observed = client.call('sources_get', source_id=created['source_id'])
+        replacement = {**original, 'body': 'Concurrent writer evidence.', 'source': observed}
+        committed = []
+        attempted = []
+        call = client.call
+
+        def capture_submission(name, **arguments):
+            if name == 'sources_ingest_text':
+                attempted.append(arguments['data'])
+            return call(name, **arguments)
+
+        def save_and_advance(path, data):
+            atomic(path, data)
+            if not committed:
+                [entry] = read(path).values()
+                assert entry['state'] == 'prepared' and entry['intent']['source_revision'] == observed['revision']
+                committed.append(submit_text(writer, **replacement))
+
+        monkeypatch.setattr('c0_projects.publish.atomic', save_and_advance)
+        monkeypatch.setattr(client, 'call', capture_submission)
+        journal = tmp_path / 'publication.json'
+        with pytest.raises(C0Error):
+            sync_part(client, part, journal, definition_hash=sha(definition), stage_only=True)
+        [request] = attempted
+
+        async def check_conflict():
+            # MCP currently emits a generic rejection for this operation.
+            app, owner, *_ = knowledge_http
+            async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                                   headers={'Authorization': 'Bearer ' + owner}) as rest:
+                response = await rest.post('/api/v1/sources/ingest-text', json=request,
+                                           params={'space_id': config['space_id']})
+            assert response.status_code == 409 and response.json()['detail'] == 'source_conflict'
+
+        asyncio.run(check_conflict())
+        [entry] = read(journal).values()
+        assert entry['state'] == 'prepared' and entry['intent']['source_revision'] == observed['revision']
+        [winner] = committed
+        assert submit_text(writer, **replacement) == winner
+        verify_document(writer, winner, replacement['body'], attempts=4, seconds=0)
+        versions = client.call('source_versions_list', source_id=created['source_id'])['versions']
+        assert [version['id'] for version in versions] == [winner['id']]
+    finally:
+        writer.close()
+        client.close()
 
 
 def test_queued_extraction_cannot_be_claimed_verified_and_cursors_do_not_advance(sample_connection,knowledge_http,tmp_path):
