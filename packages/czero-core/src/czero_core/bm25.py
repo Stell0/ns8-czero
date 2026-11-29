@@ -49,8 +49,8 @@ def search_documents(connection, query, *, space, limit, kind='all', offset=0, f
     annotated = filters is not None
     filters = filters or StructuredFilters()
     columns = filters._columns() if annotated else (
-        '0 AS applicability_revision,NULL::jsonb AS applicability_value,'
-        '0 AS verification_revision,NULL::jsonb AS verification_value')
+        "0 AS applicability_revision,NULL::jsonb AS applicability_value,'unknown' AS applicability_status,"
+        "0 AS verification_revision,NULL::jsonb AS verification_value,'unknown' AS verification_status")
     source_joins = filters._joins('source_version','v.id','v.number') if annotated else ''
     wiki_joins = filters._joins('wiki_revision','r.id','r.number') if annotated else ''
     parameters = {**filters._parameters(), 'space': space, **{f'terms_{i}':group for i,group in enumerate(groups)},
@@ -106,8 +106,8 @@ def search_documents(connection, query, *, space, limit, kind='all', offset=0, f
         GROUP BY t.document_id,t.qid,w.idf
       )
       SELECT CASE WHEN c.kind='chunk' THEN evidence.id ELSE c.id END AS id,
-        c.kind,c.target_id,c.target_revision,c.applicability_revision,c.applicability_value,
-        c.verification_revision,c.verification_value,r.rank
+        c.kind,c.target_id,c.target_revision,c.applicability_revision,c.applicability_value,c.applicability_status,
+        c.verification_revision,c.verification_value,c.verification_status,r.rank
       FROM ranked r JOIN corpus c ON c.id=r.document_id
       LEFT JOIN LATERAL (
         SELECT ch.id FROM c0_chunks ch
