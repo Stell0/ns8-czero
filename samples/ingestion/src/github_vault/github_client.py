@@ -36,8 +36,9 @@ def token():
 
 
 class GitHub:
-    def __init__(self, cache, config, resume=True, opener=None, sleeper=time.sleep, *, anonymous=False, preserve_bodies=False, max_response_bytes=8*1024*1024, request_timeout=40, authorized_private_repository=None):
+    def __init__(self, cache, config, resume=True, opener=None, sleeper=time.sleep, *, anonymous=False, preserve_bodies=False, max_response_bytes=8*1024*1024, request_timeout=40, authorized_private_repository=None, confirmed_pages=None):
         self.cache = Path(cache)
+        self.confirmed_pages = confirmed_pages
         self.config = config
         self.resume = resume
         self.opener = opener or open_url
@@ -52,8 +53,9 @@ class GitHub:
         self.request_timeout = request_timeout
         self.requests = 0
         self.cached = 0
+        self.core_remaining = None
 
-    def get(self, path, params=None):
+    def get(self, path, params=None, *, fresh=False):
         url = path if path.startswith("https://") else "https://api.github.com" + path
         if params:
             url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
@@ -68,7 +70,11 @@ class GitHub:
         target = self.cache / (digest([url, True]) + ".json" if self.preserve_bodies else digest(url) + ".json")
         if prefix:target=self.cache/(digest([url,self.preserve_bodies,prefix])+'.json')
         content_response = "/git/blobs/" in parsed.path or parsed.path.endswith("/readme")
-        saved = read(target) if self.resume and parsed.path != "/user" and not content_response else None
+        saved = None
+        if self.resume and not fresh and parsed.path != "/user" and not content_response:
+            saved = read(target)
+            if saved is None and self.confirmed_pages is not None:
+                saved = read(self.confirmed_pages / target.name)
         if prefix and urllib.parse.unquote(parsed.path).casefold()==prefix:saved=None # Recheck remote access before collecting cached private pages.
         if saved and saved.get("excluded_private"):
             raise GitHubError("private repository excluded", retryable=False)
@@ -90,6 +96,9 @@ class GitHub:
             self.requests += 1
             try:
                 with self.opener(urllib.request.Request(url, headers=headers), timeout=self.request_timeout) as response:
+                    remaining = response.headers.get("X-RateLimit-Remaining")
+                    if response.headers.get("X-RateLimit-Resource") == "core" and remaining and remaining.isdecimal():
+                        self.core_remaining = int(remaining)
                     raw=response.read(self.max_response_bytes+1)
                     if len(raw)>self.max_response_bytes:raise GitHubError('GitHub response size limit reached',retryable=False)
                     body = json.loads(raw)
@@ -98,15 +107,16 @@ class GitHub:
                         if 'rel="next"' in part:
                             following = part.split("<")[1].split(">")[0]
                     if isinstance(body, dict) and body.get("private") and not prefix:
-                        atomic(target, {"excluded_private": True, "url": url, "retrieved_at": now()})
+                        if not fresh:
+                            atomic(target, {"excluded_private": True, "url": url, "retrieved_at": now()})
                         raise GitHubError("private repository excluded", retryable=False)
                     # Strip private commit identity details before persisting public API responses.
                     if parsed.path == "/user":
                         body = {k: body[k] for k in ("login", "id", "html_url", "type") if k in body}
                     body = public_data(body, preserve_bodies=self.preserve_bodies)
-                    if not content_response and (not isinstance(body, dict) or not body.get("incomplete_results")):
+                    if not fresh and not content_response and (not isinstance(body, dict) or not body.get("incomplete_results")):
                         atomic(target, {"body": body, "next": following, "url": url, "retrieved_at": now()})
-                    log("github_page", **({'private_source':True} if prefix else {'url':url}),requests=self.requests, remaining=response.headers.get("X-RateLimit-Remaining"))
+                    log("github_page", **({'private_source':True} if prefix else {'url':url}),requests=self.requests, remaining=remaining)
                     return body, following
             except urllib.error.HTTPError as exc:
                 retryable = exc.code in (429, 500, 502, 503, 504) or (exc.code == 403 and (exc.headers.get("X-RateLimit-Remaining") == "0" or exc.headers.get("Retry-After")))

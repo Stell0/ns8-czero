@@ -283,6 +283,8 @@ def sync(config, args):
             payload(record)
     if args.validate_only:
         return {"status": "validated", "snapshot": str(root), "counts": {k: len(v) for k, v in records.items()}, "writes": 0}, 0
+    if manifest.get("publication") == "diagnostic":
+        raise C0Error("Resume the diagnostic crawl before syncing this snapshot")
     if not args.dry_run and not getattr(args, 'apply', False):
         raise C0Error('Explicit --apply is required before C0 writes')
     client = C0(config["c0"])
