@@ -1,6 +1,7 @@
 # Copyright (C) 2026 C0 contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 import asyncio
+from contextlib import contextmanager
 from copy import deepcopy
 import importlib.util
 import json
@@ -122,19 +123,30 @@ def test_benchmark_material_and_unknown_profile_fields_rejected():
 
 
 class LayerAPI:
-    def __init__(self):self.pages={};self.annotations={};self.writes=0;self.lose=False;self.receipts={}
+    def __init__(self,corpus=None):
+        self.pages={};self.annotations={};self.writes=0;self.lose=False;self.receipts={}
+        self.lose_annotation=False
+        self.citation=(corpus or fixture()[0])[0]['chunks'][0]
     async def __call__(self,name,args):
+        return self.call(name,args)
+    def call(self,name,args):
         if name=='wiki_pages_upsert':
             self.writes+=1;data=args['data'];key=data['idempotency_key']
             if key in self.receipts:return self.receipts[key]
-            page={'id':'page','revision':len(self.pages)+1,'content':{'id':'revision',**data}}
+            page={'id':'page','revision':len(self.pages)+1,'slug':data['slug'],
+                  'title':data['title'],'deleted':False,'content':{'id':'revision',**data}}
             self.pages['page']=page;self.receipts[key]=deepcopy(page)
             if self.lose:self.lose=False;raise ConnectionError('committed reply lost')
             return page
         if name=='wiki_pages_get':return self.pages[args['page_id']]
-        if name=='knowledge_annotations_get':return {'revision':int(bool(self.annotations)),'value':self.annotations or None}
-        if name=='knowledge_annotations_update':self.writes+=1;self.annotations=args['data']['value'];return {}
-        if name=='citations_get':return fixture()[0][0]['chunks'][0]
+        if name=='knowledge_annotations_get':
+            return {'revision':int(bool(self.annotations)),'value':self.annotations or None,
+                    'status':self.annotations.get('status','unknown')}
+        if name=='knowledge_annotations_update':
+            self.writes+=1;self.annotations=args['data']['value']
+            if self.lose_annotation:self.lose_annotation=False;raise ConnectionError('committed annotation reply lost')
+            return {}
+        if name=='citations_get':return self.citation
         raise AssertionError(name)
 
 
@@ -165,6 +177,10 @@ def test_managed_rerun_preserves_authored_verification(tmp_path):
         with pytest.raises(RuntimeError,match='annotation_edit'):
             await maintain(api,'space',corpus,plan,state,apply=True)
         assert api.annotations==authored and api.writes==writes
+        before=state.read_bytes()
+        with pytest.raises(RuntimeError,match='annotation_edit'):
+            await verify(api,'space',corpus,plan,state)
+        assert api.annotations==authored and api.writes==writes and state.read_bytes()==before
     asyncio.run(check())
 
 
@@ -183,7 +199,7 @@ def test_managed_rerun_with_multiple_quotes_from_one_chunk(tmp_path):
                 args['data']['value']=annotation_value('verification',args['data']['value'])
             return await super().__call__(name,args)
 
-    api=CanonicalAPI()
+    api=CanonicalAPI(corpus)
     async def check():
         await maintain(api,'space',corpus,plan,state,apply=True)
         before=deepcopy(api.pages);writes=api.writes
@@ -191,8 +207,96 @@ def test_managed_rerun_with_multiple_quotes_from_one_chunk(tmp_path):
         assert api.annotations['source_references']==[{'kind':'chunk','id':chunk_id}]
         result=await maintain(api,'space',corpus,plan,state,apply=True)
         assert result['records'][0]['action']=='unchanged'
+        assert (await verify(api,'space',corpus,plan,state))['verified_current']==1
         assert api.writes==writes and api.pages==before
     asyncio.run(check())
+
+
+@pytest.mark.parametrize('scenario,error',[
+    ('page_receipt','layer_apply_incomplete'),
+    ('annotation_reply_lost','uncertain_write_requires_apply_reconciliation'),
+    ('title','layer_plan_not_applied'),
+    ('namespace','managed_target_changed'),
+    ('space','managed_target_changed'),
+    ('complete',None),
+])
+def test_maintain_verify_cli_requires_completed_matching_apply(tmp_path,monkeypatch,capsys,scenario,error):
+    spec=importlib.util.spec_from_file_location('evaluation_cli',ROOT/'scripts/evaluate-agentic-retrieval.py')
+    cli=importlib.util.module_from_spec(spec);spec.loader.exec_module(cli)
+    corpus,_,plan=fixture();state=tmp_path/'state.json';api=LayerAPI(corpus)
+    def apply(**kwargs):
+        return asyncio.run(maintain(api,'space',corpus,plan,state,apply=True,**kwargs))
+    if scenario=='page_receipt':
+        with pytest.raises(RuntimeError,match='layer_operation_budget'):
+            apply(max_operations=1)
+        assert api.pages and not api.annotations
+        assert json.loads(state.read_text())['pending'] is None
+    elif scenario=='annotation_reply_lost':
+        api.lose_annotation=True
+        with pytest.raises(ConnectionError,match='committed annotation'):
+            apply()
+        assert api.annotations and json.loads(state.read_text())['pending']['name']=='knowledge_annotations_update'
+    else:
+        apply()
+    if scenario=='title':plan['records'][0]['title']='Updated connection title'
+    if scenario=='namespace':plan['namespace']='different-layer'
+    space_id='different-space' if scenario=='space' else 'space'
+    for name,value in [('corpus',corpus),('plan',plan)]:
+        (tmp_path/f'{name}.json').write_text(json.dumps(value))
+
+    def read(name,**arguments):
+        assert name in {'wiki_pages_get','knowledge_annotations_get','citations_get'}
+        assert arguments['space_id']==space_id
+        if name=='knowledge_annotations_get':
+            assert arguments=={'kind':'wiki_revision','target_id':'revision',
+                               'content_revision':1,'namespace':'verification','space_id':space_id}
+        return api.call(name,arguments)
+
+    @contextmanager
+    def job_client(path,writable):
+        assert path==tmp_path and writable is False
+        yield SimpleNamespace(space_id=space_id,call=read)
+
+    monkeypatch.setattr(cli,'job_client',job_client)
+    monkeypatch.setattr(cli,'corpus_snapshot',lambda client:corpus)
+    monkeypatch.setattr(sys,'argv',['evaluate-agentic-retrieval.py','maintain','verify',
+        '--job',str(tmp_path),'--corpus',str(tmp_path/'corpus.json'),
+        '--plan',str(tmp_path/'plan.json'),'--state',str(state)])
+    before=state.read_bytes()
+    if error:
+        with pytest.raises((RuntimeError,ValueError),match=error):cli.main()
+        assert not capsys.readouterr().out
+        assert state.read_bytes()==before
+    if scenario in ('page_receipt','annotation_reply_lost'):
+        apply()
+        before=state.read_bytes()
+    if error is None or scenario in ('page_receipt','annotation_reply_lost'):
+        assert cli.main()==0
+        assert json.loads(capsys.readouterr().out)=={'verified_current':1,'state_hash':digest(json.loads(before))}
+    assert state.read_bytes()==before
+
+
+@pytest.mark.parametrize('field,error',[
+    ('slug','layer_modified'),('title','layer_modified'),('metadata','layer_modified'),
+    ('missing_annotation','layer_apply_incomplete'),
+    ('managed_marker','annotation_edit'),('references','annotation_edit'),
+    ('citation_offset','layer_stale_or_unavailable'),
+])
+def test_verify_checks_live_artifacts_for_a_matching_plan(tmp_path,field,error):
+    corpus,_,plan=fixture();state=tmp_path/'state.json';api=LayerAPI(deepcopy(corpus))
+    asyncio.run(maintain(api,'space',corpus,plan,state,apply=True))
+    page=api.pages['page']
+    if field=='slug':page['slug']='another-page'
+    if field=='title':page['content']['title']='Another title'
+    if field=='metadata':page['content']['metadata']={'managed_by':plan['namespace']}
+    if field=='missing_annotation':api.annotations={}
+    if field=='managed_marker':api.annotations['extensions']={'managed_by':'other-layer'}
+    if field=='references':api.annotations['source_references']=[]
+    if field=='citation_offset':api.citation['end_offset']-=1
+    before=state.read_bytes();writes=api.writes
+    with pytest.raises(RuntimeError,match=error):
+        asyncio.run(verify(api,'space',corpus,plan,state))
+    assert state.read_bytes()==before and api.writes==writes
 
 
 @pytest.mark.parametrize('limit,kwargs,match',[
