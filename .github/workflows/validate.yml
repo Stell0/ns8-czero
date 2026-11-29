@@ -164,7 +164,6 @@ jobs:
     if: needs.classify.outputs.mode == 'full'
     permissions:
       contents: read
-      pull-requests: write
       statuses: write
     uses: ./.github/workflows/test-module.yml
     with:
