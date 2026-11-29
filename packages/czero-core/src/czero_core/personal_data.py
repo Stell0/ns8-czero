@@ -86,16 +86,16 @@ class PersonalDataService:
     def configure_native(self, *, provider_id, enabled, services, expected_generation):
         """Trusted in-process NS8 lifecycle entry; never registered as a user operation."""
         return self._configure(None, provider_id=provider_id, enabled=enabled, services=services,
-                               expected_generation=expected_generation)
+                               expected_generation=expected_generation, trusted_native=True)
 
-    def _configure(self, actor, *, provider_id, enabled, services, expected_generation):
+    def _configure(self, actor, *, provider_id, enabled, services, expected_generation, trusted_native=False):
         provider = space_uuid(provider_id)
         services = _services(services)
         if type(enabled) is not bool or (enabled and not services) or type(expected_generation) is not int or expected_generation < 0:
             raise ValueError('invalid_personal_config')
         with self.database.engine.begin() as c:
             _locks(c)
-            if actor is not None:
+            if not trusted_native:
                 current = self.access.checked_actor(c, actor)
                 current.require(Role.ADMIN)
                 require_scope(current, Role.ADMIN)
