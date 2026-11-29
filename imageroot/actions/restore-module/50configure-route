@@ -14,13 +14,20 @@ state = Path(os.environ['AGENT_STATE_DIR'])
 receipt_path = state / 'restore-receipt.json'
 receipt = json.loads(receipt_path.read_text()) if receipt_path.exists() else {}
 previous = (state / 'restore-previous-host').read_text()
-own_route = receipt.get('module_id') == module_id and receipt.get('host') == host and previous == host
-if host and not own_route and agent.http_route_in_use(domain=host):
-    print('C0 restore hostname is in use; restore into a clean module slot',file=sys.stderr)
-    sys.exit(1)
 route = {'instance':module_id,'url':'http://127.0.0.1:'+os.environ['TCP_PORT'],
     'host':host or None,'path':None if host else '/czero/'+module_id,
     'http2https':bool(host),'lets_encrypt':original.get('CZERO_LETS_ENCRYPT','false')=='true'}
+matching_receipt = receipt.get('module_id') == module_id and receipt.get('host') == host
+if host and not (matching_receipt and previous == host) and agent.http_route_in_use(domain=host):
+    own_route = False
+    if matching_receipt:
+        result = agent.tasks.run(agent_id=agent.resolve_agent_id('traefik@node'), action='get-route',
+            data={'instance': module_id}, extra={'isNotificationHidden': True})
+        current = result.get('output') or {}
+        own_route = result['exit_code'] == 0 and current.get('host') == host and current.get('url') == route['url']
+    if not own_route:
+        print('C0 restore hostname is in use; restore into a clean module slot', file=sys.stderr)
+        sys.exit(1)
 agent.set_route(route)
 
 receipt.update({'module_id':module_id,'host':host})

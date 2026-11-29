@@ -224,11 +224,6 @@
       "sha256": "0a022f5d660c3a2def1451ecf3459f81fe4cba0367bf78b65f43578acda6b75c"
     },
     {
-      "path": "imageroot/actions/restore-module/30validate-backup",
-      "mode": "100755",
-      "sha256": "fe29fefaa0e91fd4311fc8939a9e7d743e1d40dcc755c34e019e656ccd56256c"
-    },
-    {
       "path": "imageroot/actions/restore-module/35retrieval-state",
       "mode": "100755",
       "sha256": "a2c27a6a91a6def8435f5fdfaaf4af2d43bf625f583c213710a065b1c306e6fc"

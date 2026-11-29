@@ -16,6 +16,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.fixture
 def native(monkeypatch, tmp_path):
+    (tmp_path / 'backup-metadata.json').write_text('{"format": 1, "app_active": false, "app_enabled": true}')
+    (tmp_path / 'passwords.env').touch(mode=0o600)
+    (tmp_path / 'czero.pg_dump').write_bytes(b'PGDMP fixture')
     monkeypatch.syspath_prepend(str(ROOT/'imageroot/bin'))
     monkeypatch.setenv('AGENT_INSTALL_DIR', str(ROOT/'imageroot'))
     monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))

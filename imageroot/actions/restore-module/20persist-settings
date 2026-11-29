@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 import agent
@@ -17,10 +18,34 @@ policy = {**encode(read(original)),
 module_id = os.environ['MODULE_ID']
 host = original.get('CZERO_HOST','').lower()
 state = Path(os.environ['AGENT_STATE_DIR'])
-previous_host = agent.read_envfile(str(state / 'environment')).get('CZERO_HOST','')
-with agent.safe_open(str(state / 'restore-previous-host')) as output:
-    output.write(previous_host)
-(state / 'restore-previous-host').chmod(0o600)
+try:
+    metadata = json.loads((state / 'backup-metadata.json').read_text())
+    if not isinstance(metadata, dict) or type(metadata.get('format')) is not int or metadata['format'] != 1:
+        raise ValueError('Unsupported C0 backup metadata')
+    if not all(type(metadata.get(key)) is bool for key in ('app_active', 'app_enabled')):
+        raise ValueError('Invalid C0 application state')
+    if any(key in metadata and type(metadata[key]) is not bool for key in ('scheduler_active', 'extraction_active')):
+        raise ValueError('Invalid C0 timer state')
+    if 'pdf_unlock_key' in metadata:
+        if metadata['pdf_unlock_key'] is not True:
+            raise ValueError('Invalid PDF unlock key metadata')
+        info = (state / 'pdf-unlock.key').lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size != 32 or info.st_mode & 0o077:
+            raise ValueError('Invalid PDF unlock key')
+    with (state / 'czero.pg_dump').open('rb') as source:
+        if source.read(5) != b'PGDMP':
+            raise ValueError('Invalid C0 PostgreSQL archive')
+    for name in ('passwords.env', 'czero.pg_dump', 'backup-metadata.json'):
+        (state / name).chmod(0o600)
+except (OSError, ValueError):
+    print('C0 backup is missing or has an unsupported format', file=sys.stderr)
+    sys.exit(1)
+
+previous_host = state / 'restore-previous-host'
+if not previous_host.exists():
+    with agent.safe_open(str(previous_host)) as output:
+        output.write(agent.read_envfile(str(state / 'environment')).get('CZERO_HOST', ''))
+    previous_host.chmod(0o600)
 # Core keeps the new node, allocated port, image and platform identity.
 agent.mset_env({'CZERO_MODULE_ID':module_id, 'CZERO_HOST':host,
     **policy,
