@@ -165,8 +165,13 @@ def test_completed_job_log_reader_allows_then_strips_terminal_escapes(monkeypatc
     assert audit['gh']('api', 'repos/example/repo/actions/jobs/1/logs') == 'C0 installed candidates: {}\n'
 
 
-@pytest.mark.parametrize('later_path,allowed', [('README.md', True), ('app.py', False)])
-def test_main_documentation_merge_does_not_strand_accepted_runtime(tmp_path, monkeypatch, later_path, allowed):
+@pytest.mark.parametrize('later_path,publication_state,reason', [
+    ('README.md', 'not_published', None),
+    ('README.md', 'published', 'main_aliases_advanced'),
+    ('README.md', 'interrupted', 'main_aliases_advanced'),
+    ('app.py', 'published', 'main_runtime_advanced'),
+])
+def test_main_publication_cannot_replace_a_newer_source(tmp_path, monkeypatch, later_path, publication_state, reason):
     """Exercise the actual publication command with a real ancestor/diff graph."""
     import json
     import sys
@@ -189,36 +194,74 @@ def test_main_documentation_merge_does_not_strand_accepted_runtime(tmp_path, mon
     git('-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','-qm','later')
     current = git('rev-parse','HEAD')
     p = policy()
-    selected = p['classify'](p['git_changes'](base,source,pr=False))
-    proof = {**evidence(), 'source':source, 'base':base, 'diff_hash':selected['diff_hash']}
-    Path('ci-proof.json').write_text(json.dumps(proof))
-    images = [{'reference':'ghcr.io/example/'+name+':ci-owned','digest':'sha256:'+'c'*64}
-        for name in ('czero','czero-app','czero-postgres')]
-    Path('candidate-images.json').write_text(json.dumps({'source':source,'images':images}))
-    copies=[]
+    registry = {}
+    revisions = {}
+    copies = []
+
+    def select_candidate(candidate_base, revision, digit):
+        selected = p['classify'](p['git_changes'](candidate_base, revision, pr=False))
+        proof = {**evidence(), 'source': revision, 'base': candidate_base, 'diff_hash': selected['diff_hash']}
+        Path('ci-proof.json').write_text(json.dumps(proof))
+        images = []
+        for index, name in enumerate(('czero', 'czero-app', 'czero-postgres')):
+            digest = f'sha256:{digit * 63}{index}'
+            revisions[digest] = revision
+            images.append({'reference': f'ghcr.io/example/{name}:ci-owned', 'digest': digest})
+        Path('candidate-images.json').write_text(json.dumps({'source': revision, 'images': images}))
+
     def output(args, **kwargs):
         if args[0]=='gh':return json.dumps({'object':{'sha':current}})
-        if args[:2]==['skopeo','inspect']:return json.dumps({'Digest':images[0]['digest'],
-            'Labels':{'org.opencontainers.image.revision':source}})
+        if args[:2] == ['skopeo', 'list-tags']:
+            tags = [alias for alias in ('main', 'latest') if f'{args[-1]}:{alias}' in registry]
+            return json.dumps({'Tags': tags})
+        if args[:2] == ['skopeo', 'inspect']:
+            digest = registry[args[-1]]
+            return json.dumps({'Digest': digest, 'Labels': {'org.opencontainers.image.revision': revisions[digest]}})
         return actual_output(args, **kwargs)
+    interrupt_later = publication_state == 'interrupted'
+
     def run(args, **kwargs):
-        if args[:2]==['skopeo','copy']:copies.append(args);return subprocess.CompletedProcess(args,0)
+        if args[:2] == ['skopeo', 'copy']:
+            if interrupt_later and copies:
+                raise subprocess.CalledProcessError(1, args)
+            copies.append(args)
+            registry[args[-1]] = args[-2].split('@')[1]
+            return subprocess.CompletedProcess(args, 0)
         if args[0]=='git' and 'fetch' in args:return subprocess.CompletedProcess(args,0)
         return actual_run(args, **kwargs)
     monkeypatch.setattr(subprocess,'check_output',output)
     monkeypatch.setattr(subprocess,'run',run)
-    if allowed:
-        runpy.run_path(str(root/'scripts/promote-ci-images.py'))
-        assert len(copies)==6
-        assert json.loads(Path('main-publication.json').read_text())['publication_ref_commit']==current
-    else:
+    if publication_state != 'not_published':
+        select_candidate(source, current, 'd')
+        if interrupt_later:
+            with pytest.raises(subprocess.CalledProcessError):
+                runpy.run_path(str(root/'scripts/promote-ci-images.py'))
+            assert registry == {'docker://ghcr.io/example/czero-app:main': f'sha256:{"d" * 63}1'}
+            interrupt_later = False
+        else:
+            runpy.run_path(str(root/'scripts/promote-ci-images.py'))
+        copies.clear()
+    previous = registry.copy()
+    select_candidate(base, source, 'c')
+    if reason is not None:
         with pytest.raises(SystemExit) as skipped:
             runpy.run_path(str(root/'scripts/promote-ci-images.py'))
         assert skipped.value.code == 0
         publication = json.loads(Path('main-publication.json').read_text())
-        assert publication['reason'] == 'main_runtime_advanced'
+        assert publication['reason'] == reason
         assert publication['canonical_aliases_verified'] is False
         assert not copies
+        assert registry == previous
+    else:
+        runpy.run_path(str(root/'scripts/promote-ci-images.py'))
+        assert len(copies) == 6
+        assert json.loads(Path('main-publication.json').read_text())['publication_ref_commit'] == current
+    if publication_state != 'interrupted':
+        digit = 'd' if publication_state == 'published' else 'c'
+        assert registry == {
+            f'docker://ghcr.io/example/{name}:{alias}': f'sha256:{digit * 63}{index}'
+            for index, name in enumerate(('czero', 'czero-app', 'czero-postgres')) for alias in ('main', 'latest')
+        }
 
 
 def test_development_cancellation_covers_mode_changes_without_cancelling_acceptance():
@@ -229,8 +272,19 @@ def test_development_cancellation_covers_mode_changes_without_cancelling_accepta
     assert "needs.classify.outputs.kind == 'runtime'" in jobs['feedback']
     assert "needs.classify.outputs.mode == 'full'" in jobs['retire-feedback']
     assert 'retire-feedback' in policy()['required_jobs']('runtime', 'full')
-    for name in ('feedback', 'retire-feedback', 'local', 'released', 'renovate', 'producer', 'images', 'native', 'artifacts', 'gate', 'publish-canonical'):
+    for name in ('feedback', 'retire-feedback', 'local', 'released', 'renovate', 'producer', 'images', 'native', 'artifacts', 'gate'):
         assert 'concurrency:' not in jobs[name], name
+
+
+def test_canonical_jobs_queue_by_alias_destination():
+    import yaml
+
+    workflow = yaml.safe_load((Path(__file__).parents[2]/'.github/workflows/validate.yml').read_text())
+    assert 'concurrency' not in workflow
+    assert workflow['jobs']['publish-canonical']['concurrency'] == {
+        'group': "c0-canonical-${{ github.ref_type == 'tag' && format('version-{0}', github.ref_name) || 'main' }}",
+        'queue': 'max',
+    }
 
 
 @pytest.mark.parametrize('damage,expected', [

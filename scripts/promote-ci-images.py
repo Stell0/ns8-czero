@@ -13,9 +13,31 @@ from ci_release import automatic_tag_attempt
 proof = json.loads(Path('ci-proof.json').read_text())
 candidate = json.loads(Path('candidate-images.json').read_text())
 verify_gate(proof, proof['source'], proof['base'], proof['diff_hash'], require_full=True)
+assert candidate['source'] == proof['source']
+
+
+def skip_main(current, reason, message):
+    Path('main-publication.json').write_text(json.dumps({
+        'source': proof['source'], 'publication_ref_commit': current,
+        'canonical_aliases_verified': False, 'reason': reason,
+    }, indent=2) + '\n')
+    print(message)
+    raise SystemExit(0)
+
+
+def existing_aliases(repository, aliases):
+    tags = json.loads(subprocess.check_output(['skopeo', 'list-tags', repository], text=True))['Tags']
+    return [f'{repository}:{alias}' for alias in aliases if alias in tags]
+
+
+def inspect_alias(destination):
+    return json.loads(subprocess.check_output(['skopeo', 'inspect', destination], text=True))
+
+
 tag = os.environ.get('C0_RELEASE_TAG', '')
 if tag:
-    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}', tag) or tag.startswith('core-v'):
+    if (tag in {'main', 'latest'} or tag.startswith('core-v')
+            or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}', tag)):
         raise SystemExit('Invalid module release tag')
     reservation = automatic_tag_attempt(os.environ['GITHUB_REPOSITORY'], tag)
     if reservation is not None:
@@ -37,15 +59,21 @@ if current != proof['source']:
         'credential.helper=!gh auth git-credential', 'fetch', '--no-tags', 'origin', current], check=True)
     subprocess.run(['git', 'merge-base', '--is-ancestor', proof['source'], current], check=True)
     if classify(git_changes(proof['source'], current, pr=False))['kind'] != 'docs':
-        Path('main-publication.json').write_text(json.dumps({
-            'source': proof['source'], 'publication_ref_commit': current,
-            'canonical_aliases_verified': False, 'reason': 'main_runtime_advanced',
-        }, indent=2) + '\n')
-        print('Main runtime advanced. Moving aliases were not published.')
-        raise SystemExit(0)
-assert candidate['source'] == proof['source']
+        skip_main(current, 'main_runtime_advanced', 'Main runtime advanced. Moving aliases were not published.')
+    # A fully validated documentation descendant may already have published.
+    # Keep any of its moving aliases, including an interrupted promotion.
+    newer_sources = set(subprocess.check_output(
+        ['git', 'rev-list', '--ancestry-path', f'{proof["source"]}..{current}'], text=True).splitlines())
+    for image in candidate['images']:
+        repository = 'docker://' + image['reference'].rsplit(':', 1)[0]
+        for destination in existing_aliases(repository, ('main', 'latest')):
+            labels = inspect_alias(destination).get('Labels') or {}
+            if labels.get('org.opencontainers.image.revision') in newer_sources:
+                skip_main(current, 'main_aliases_advanced', 'Moving aliases already include a newer accepted source.')
+
+
 def verify_alias(destination, image):
-    result = json.loads(subprocess.check_output(['skopeo', 'inspect', destination], text=True))
+    result = inspect_alias(destination)
     if result['Digest'] != image['digest'] or result['Labels']['org.opencontainers.image.revision'] != proof['source']:
         raise SystemExit(f'{destination} already points to a different image')
 
@@ -59,9 +87,7 @@ if tag:
     # to list tags is different from a confirmed missing destination.
     for image in images:
         repository = 'docker://' + image['reference'].rsplit(':', 1)[0]
-        tags = json.loads(subprocess.check_output(['skopeo', 'list-tags', repository], text=True))['Tags']
-        if tag in tags:
-            destination = repository + ':' + tag
+        for destination in existing_aliases(repository, (tag,)):
             verify_alias(destination, image)
             existing.add(destination)
 
