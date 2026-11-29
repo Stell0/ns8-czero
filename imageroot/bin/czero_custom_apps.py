@@ -76,16 +76,21 @@ def validate(manifest):
 def read_json(path):
 	require(not path.is_symlink() and not path.parent.is_symlink() and path.is_file(), 'regular_configuration_required')
 	require(path.stat().st_size <= 1024 * 1024, 'configuration_too_large')
-	return json.loads(path.read_text())
+	return json.loads(path.read_text(encoding='utf-8'))
 
 
 def save(path, value):
+	save_text(path, json.dumps(value, sort_keys=True) + '\n')
+
+
+def save_text(path, text):
 	path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
 	temporary = path.with_name('.' + path.name + '-' + uuid.uuid4().hex)
 	try:
-		with temporary.open('x', encoding='utf-8') as output:
+		# Preserve escaped surrogates from JSON inputs while writing ordinary UTF-8 directly.
+		with temporary.open('x', encoding='utf-8', errors='backslashreplace') as output:
 			os.chmod(temporary, 0o600)
-			output.write(json.dumps(value, sort_keys=True) + '\n')
+			output.write(text)
 			output.flush()
 			os.fsync(output.fileno())
 		os.replace(temporary, path)
@@ -249,7 +254,10 @@ class Host:
 		directory = self.root / manifest['id'] / generation
 		directory.mkdir(parents=True, mode=0o700)
 		try:
-			save(directory / 'manifest.json', manifest)
+			# Validate the stored bytes before replacing registration or stopping an app.
+			serialized = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+			save_text(directory / 'manifest.json', serialized)
+			self.manifest({'id': manifest['id'], 'generation': generation})
 			with (directory / 'environment').open('xb') as output:
 				os.chmod(output.name, 0o600)
 				if private_environment is not None:

@@ -254,6 +254,86 @@ def test_update_stops_old_image_before_replacement_and_preserves_data(platform):
 	assert ['systemctl', '--user', 'start', 'c0app-first.service'] in p.calls[stop + 1:]
 
 
+@pytest.fixture
+def custom_app_cli(platform, monkeypatch):
+	monkeypatch.setitem(sys.modules, 'czero_custom_apps', hosting)
+	monkeypatch.setattr(hosting, 'Host', lambda: platform.host)
+
+	def call(*args):
+		monkeypatch.setattr(sys, 'argv', ['czero-custom-app', *map(str, args)])
+		runpy.run_path(str(ROOT / 'imageroot/bin/czero-custom-app'), run_name='__main__')
+
+	return call
+
+
+def write_custom_manifest(path, data, *, at_limit=False, compact_number=False):
+	if at_limit:
+		data['environment'].update({f'FILL_{index}': '青' * 21_000 for index in range(16)})
+		data['environment']['TAIL'] = ''
+	payload = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+	if compact_number:
+		payload = payload.replace(b'"threshold":10.0', b'"threshold":1e1')
+	if at_limit:
+		payload = payload.replace(b'"TAIL":""', b'"TAIL":"' + b'x' * (1024 * 1024 - len(payload)) + b'"')
+		assert len(payload) == 1024 * 1024
+	path.write_bytes(payload)
+
+
+@pytest.mark.parametrize('at_limit', [False, True], ids=['ordinary', 'exact-byte-limit'])
+def test_cli_keeps_utf8_manifest_readable(platform, custom_app_cli, tmp_path, capsys, at_limit):
+	path = tmp_path / 'manifest.json'
+	message = 'Caffè a 東京 🌿'
+	write_custom_manifest(path, manifest(environment={'MESSAGE': message}), at_limit=at_limit)
+	custom_app_cli('install', path, '--start')
+	assert json.loads(capsys.readouterr().out)['running']
+	custom_app_cli('inspect', 'first')
+	assert json.loads(capsys.readouterr().out)['ready']
+	record = platform.host.record('first')
+	assert platform.host.manifest(record)['environment']['MESSAGE'] == message
+	environment = platform.host.root / 'first' / record['generation'] / 'environment'
+	assert f'MESSAGE={message}\n' in environment.read_text(encoding='utf-8')
+
+
+@pytest.mark.parametrize('failure', ['oversized', 'read_failure'])
+def test_cli_rejects_unreadable_staged_update_before_replacing_service(
+		platform, custom_app_cli, tmp_path, capsys, monkeypatch, failure):
+	p = platform
+	path = tmp_path / 'manifest.json'
+	write_custom_manifest(path, manifest(hostname='old.example.test'))
+	custom_app_cli('install', path, '--start')
+	before = json.loads(capsys.readouterr().out)
+	previous = p.host.record('first')
+	app_directory = p.host.root / 'first'
+	directory_entries = set(app_directory.iterdir())
+	p.calls.clear()
+	candidate = manifest(hostname='new.example.test', environment={'MESSAGE': '東京'})
+	if failure == 'oversized':
+		candidate['grafana_dashboard'] = {'title': 'New dashboard', 'panels': [{'threshold': 10.0}]}
+		write_custom_manifest(path, candidate, at_limit=True, compact_number=True)
+	else:
+		write_custom_manifest(path, candidate)
+		read_text = Path.read_text
+
+		def fail_staged_read(file, *args, **kwargs):
+			if (file.name == 'manifest.json' and file.parent.parent == app_directory
+					and file.parent.name != previous['generation']):
+				raise OSError('simulated staged manifest read failure')
+			return read_text(file, *args, **kwargs)
+
+		monkeypatch.setattr(Path, 'read_text', fail_staged_read)
+
+	with pytest.raises(SystemExit) as exit_status:
+		custom_app_cli('update', path)
+	assert exit_status.value.code == 1
+	assert capsys.readouterr().err.strip() == ('configuration_too_large' if failure == 'oversized' else 'OSError')
+	assert p.host.record('first') == previous
+	assert set(app_directory.iterdir()) == directory_entries
+	assert ['systemctl', '--user', 'stop', 'c0app-first.service'] not in p.calls
+	assert p.routes['czero9-c0app-first']['host'] == 'old.example.test'
+	custom_app_cli('inspect', 'first')
+	assert json.loads(capsys.readouterr().out) == before
+
+
 def test_failed_update_remains_visible_without_automatic_image_rollback(platform, monkeypatch):
 	p = platform
 	p.host.deploy(manifest(), start=True)
