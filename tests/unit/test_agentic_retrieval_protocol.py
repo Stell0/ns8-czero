@@ -482,3 +482,122 @@ def test_question_only_label_freeze_does_not_require_a_semantic_layer(tmp_path):
     for name in ('corpus','proposed','reviewed','audit'):command+=['--'+name,str(tmp_path/(name+'.json'))]
     subprocess.run([*command,'--output',str(tmp_path/'frozen')],check=True,capture_output=True)
     assert json.loads((tmp_path/'frozen/freeze.json').read_text())['plan']==digest(None)
+
+
+@pytest.fixture
+def prepared_multipart_rebinding(tmp_path):
+    corpus,question,plan=fixture()
+    document=corpus[0]
+    part_chunks=(('Orion 2 uses port 7443.',' Admin requests are logged.'),(' Clients use TLS.',))
+    body=''.join(text for chunks in part_chunks for text in chunks)
+    document.update(body=body,content_hash=body_hash(body),title='Orion',parts=[],chunks=[])
+    start=0
+    for number,chunk_bodies in enumerate(part_chunks,1):
+        part_body=''.join(chunk_bodies)
+        identity={key:f'{key}-{number}' for key in ('source_id','version_id','document_id')}
+        document['parts'].append(dict(identity,start_byte=start,end_byte=start+len(part_body),
+            start_offset=start,end_offset=start+len(part_body),content_hash=body_hash(part_body),
+            text_hash=body_hash(part_body)))
+        start+=len(part_body)
+        offset=0
+        for chunk_number,text in enumerate(chunk_bodies,1):
+            document['chunks'].append(dict(identity,chunk_id=f'chunk-{number}-{chunk_number}',
+                source_hash=body_hash(part_body),content_hash=body_hash(text),body=text,
+                start_offset=offset,end_offset=offset+len(text)))
+            offset+=len(text)
+    question['split']='sealed'
+    question['evidence_sets'][0][0][0].update(content_hash=document['content_hash'],chunk_id='chunk-1-1')
+    plan['records'][0]['evidence'][0].update(content_hash=document['content_hash'],chunk_id='chunk-1-1')
+    frozen={'corpus':digest(corpus),'questions':digest([question]),'plan':digest(plan)}
+    (tmp_path/'initial-layer-builder').mkdir()
+    for name,data in [('corpus.json',corpus),('questions.json',[question]),
+        ('initial-layer-builder/validated.json',plan),('freeze.json',frozen),
+        ('protocol.json',{'source':'original-builder-source'})]:
+        (tmp_path/name).write_text(json.dumps(data))
+    candidate=deepcopy(corpus)
+    candidate[0].update(id='new-logical',generation='new-generation',title=' Orion ',key='imported-alias')
+    for item in candidate[0]['parts']+candidate[0]['chunks']:
+        for key in ('source_id','version_id','document_id','chunk_id'):
+            if key in item:item[key]='new-'+item[key]
+    return candidate,question,plan,frozen
+
+
+@pytest.mark.parametrize(('change','reason'),[
+    ('title','metadata'),
+    ('extra-chunk','chunk_layout'),
+    ('missing-chunk','chunk_layout'),
+    ('chunk-order','chunk_layout'),
+    ('chunk-boundary','chunk_layout'),
+    ('part-order','part_layout'),
+    ('part-boundary','part_layout'),
+    ('missing-part','part_layout'),
+    ('chunk-part','chunk_layout'),
+    ('duplicate-chunk-id','chunk_layout'),
+    ('duplicate-frozen-chunk-id','chunk_layout'),
+])
+def test_prepared_rebinding_rejects_corpus_drift(tmp_path,prepared_multipart_rebinding,change,reason):
+    from agentic_retrieval.prepared import load_prepared
+
+    candidate,_,_,_=prepared_multipart_rebinding
+    document=candidate[0]
+    document['title']='Orion'
+    chunks=document['chunks']
+    parts=document['parts']
+    if change=='title':
+        document['title']='Unrelated manual'
+    elif change=='extra-chunk':
+        text='Admin'
+        start=document['body'].index(text)
+        chunks.insert(2,dict(chunks[1],chunk_id='extra',body=text,content_hash=body_hash(text),
+            start_offset=start,end_offset=start+len(text)))
+    elif change=='missing-chunk':
+        chunks.pop()
+    elif change=='chunk-order':
+        chunks[0],chunks[1]=chunks[1],chunks[0]
+    elif change=='chunk-boundary':
+        chunks[1]['start_offset']+=1
+    elif change=='part-order':
+        parts.reverse()
+    elif change=='part-boundary':
+        parts[0]['end_byte']+=1
+        parts[1]['start_byte']+=1
+    elif change=='missing-part':
+        parts.pop()
+    elif change=='chunk-part':
+        chunks[1].update({key:parts[1][key] for key in ('source_id','version_id','document_id')})
+    elif change=='duplicate-chunk-id':
+        chunks[2]['chunk_id']=chunks[1]['chunk_id']
+    elif change=='duplicate-frozen-chunk-id':
+        corpus_path=tmp_path/'corpus.json'
+        frozen_path=tmp_path/'freeze.json'
+        old=json.loads(corpus_path.read_text())
+        old_chunks=old[0]['chunks']
+        old_chunks[2]['chunk_id']=old_chunks[1]['chunk_id']
+        corpus_path.write_text(json.dumps(old))
+        frozen_path.write_text(json.dumps(dict(json.loads(frozen_path.read_text()),corpus=digest(old))))
+
+    with pytest.raises(ValueError,match=reason):
+        load_prepared(tmp_path,candidate)
+
+
+def test_prepared_rebinding_keeps_partitions_and_provenance_with_regenerated_ids(
+        tmp_path,prepared_multipart_rebinding):
+    from agentic_retrieval.prepared import load_prepared
+
+    candidate,question,plan,frozen=prepared_multipart_rebinding
+    questions,layer,proof=load_prepared(tmp_path,candidate)
+    identity={'document_id':'new-logical','generation':'new-generation','chunk_id':'new-chunk-1-1'}
+    expected_question=deepcopy(question)
+    expected_question['evidence_sets'][0][0][0].update(identity)
+    expected_layer=deepcopy(plan)
+    expected_layer['records'][0]['evidence'][0].update(identity)
+    assert questions==[expected_question]
+    assert layer==expected_layer
+    assert proof['only_identity_bindings_changed'] is True
+    assert proof['partitions']=={'question-a':'sealed'}
+    assert proof['previous_test_exposure'] is False
+    assert proof['builder_source']=='original-builder-source'
+    assert proof['source_freeze_hash']==digest(frozen)
+    assert proof['source_builder_hash']==frozen['plan']
+    assert proof['original_questions_hash']==frozen['questions']
+    assert proof['rebound_questions_hash']==digest([expected_question])
