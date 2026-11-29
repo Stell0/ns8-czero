@@ -16,7 +16,7 @@ receipt = json.loads(receipt_path.read_text()) if receipt_path.exists() else {}
 previous = (state / 'restore-previous-host').read_text()
 route = {'instance':module_id,'url':'http://127.0.0.1:'+os.environ['TCP_PORT'],
     'host':host or None,'path':None if host else '/czero/'+module_id,
-    'http2https':bool(host),'lets_encrypt':original.get('CZERO_LETS_ENCRYPT','false')=='true'}
+    'http2https':bool(host),'lets_encrypt':False}
 matching_receipt = receipt.get('module_id') == module_id and receipt.get('host') == host
 if host and not (matching_receipt and previous == host) and agent.http_route_in_use(domain=host):
     own_route = False

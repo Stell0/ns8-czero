@@ -54,15 +54,28 @@ class CzeroBackup:
             builtin.set_log_level(previous)
 
     @keyword
-    def verify_disposable_snapshot(self, module_id, repository, path):
-        builtin=BuiltIn()
-        ssh=builtin.get_library_instance('SSHLibrary')
-        code=("import agent,json,subprocess; r=agent.redis_connect(privileged=True,use_replica=True); "
-              "p=agent.run_restic(r,"+repr(repository)+","+repr(path)+",[],['snapshots','--json'],text=True,stdout=subprocess.PIPE,check=True); "
-              "assert json.loads(p.stdout), 'Native backup did not create a snapshot'")
-        previous=builtin.set_log_level('NONE')
+    def verify_disposable_snapshot(self, module_id, repository, path, require_lets_encrypt: bool = False):
+        builtin = BuiltIn()
+        ssh = builtin.get_library_instance('SSHLibrary')
+        if require_lets_encrypt:
+            podman_args = ['--workdir=/srv']
+            restic_args = ['dump', 'latest', 'state/environment']
+            proof = "'CZERO_LETS_ENCRYPT=true' in p.stdout.splitlines()"
+            error = 'Native backup snapshot did not verify the enabled certificate preference'
+        else:
+            podman_args = []
+            restic_args = ['snapshots', '--json']
+            proof = 'json.loads(p.stdout)'
+            error = 'Native backup snapshot was not verified'
+        code = ("import agent,json,subprocess; r=agent.redis_connect(privileged=True,use_replica=True); "
+                f"p=agent.run_restic(r,{repository!r},{path!r},{podman_args!r},{restic_args!r},"
+                "text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True); "
+                f"raise SystemExit(0 if {proof} else 1)")
+        previous = builtin.set_log_level('NONE')
         try:
-            _,rc=ssh.execute_command('runagent -m '+shlex.quote(module_id)+' python3 -c '+shlex.quote(code),return_rc=True,timeout='180 seconds')
-            if rc != 0: raise AssertionError('Native backup snapshot was not verified')
+            rc = ssh.execute_command('runagent -m ' + shlex.quote(module_id) + ' python3 -c ' + shlex.quote(code),
+                                     return_stdout=False, return_rc=True, timeout='180 seconds')
+            if rc != 0:
+                raise AssertionError(error)
         finally:
             builtin.set_log_level(previous)
