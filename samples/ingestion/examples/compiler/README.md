@@ -53,7 +53,13 @@ times. The default adapter is Codex; it needs no provider API-key file. An optio
 Responses adapter uses adapter=responses, a verified explicit model snapshot such
 as [gpt-5.4-2026-03-05](https://developers.openai.com/api/docs/models/gpt-5.4), and
 model_key_file. Its real-key acceptance must be reported separately from Codex.
-No key or source body enters prompts, command arguments or checked-in files.
+
+When a run with `--apply` reaches inference, the configured provider receives the
+bodies of the selected current originals and, where applicable, the current Wiki
+page, Wiki search results and citation context. Later model requests can include
+results from allowed C0 reads. The provider processes this material during
+assessment or plan preparation, before any publication. Confirm that the selected
+space's content is approved for processing by that provider before applying.
 
 Download/install the current instance skill or plugin from Use with AI. Copy its
 trusted `references/compiler.md` to `/srv/c0-compiler/compiler.md` mode0600.
@@ -61,8 +67,10 @@ The runner loads that protocol, not a duplicate private prompt or source command
 Create a dedicated Read+Write key in C0 Account scoped only to the selected space
 and current Editor account. Save it using a secret manager/editor to c0.key;
 only for Responses save the provider key to model.key. Secret files must be0600 in the0700
-directory. Do not paste credentials into a shell command, environment assignment,
-chat, URL or log. No Admin key, scope expansion or interactive auth fallback.
+directory. The C0 key authenticates C0 requests, and Responses uses its provider
+key in the HTTPS authorization header. Keep these credentials out of prompts, command
+arguments, checked-in files, environment assignments, chat, URLs and logs.
+No Admin key, scope expansion or interactive auth fallback.
 For systemd set c0_key_file to `credential:c0-key`; the service uses LoadCredential.
 For Responses add a reviewed LoadCredential=model-key drop-in and set
 model_key_file to `credential:model-key`. Cron uses absolute secret-file paths.
@@ -83,10 +91,11 @@ export PATH=/opt/c0-compiler/agent/node_modules/.bin:/opt/c0-compiler/bin:/usr/l
 /opt/c0-compiler/bin/c0-compile recover --config /srv/c0-compiler/config.json
 ```
 
-Dry-run is read-only and makes no provider call. It verifies identity, exact space,
-actual scopes/tools and current policy; a disabled policy remains disabled.
-Execution with --apply authorizes bounded coordination/model work. Publication
-still requires the current automatic-supported policy and eligible validated plan.
+The `c0-compile dry-run` command performs read-only C0 checks and makes zero
+provider calls. It verifies identity, exact space, actual scopes/tools and
+current policy. Execution with `--apply` authorizes bounded coordination/model
+work. Publication still requires the current automatic-supported policy and
+eligible validated plan.
 Queue-only/uncertain/contradictory/duplicate/authored updates stay held; the runner
 never fabricates an approval. Confirm the enabled policy separately with its
 operator before using --apply. Do not use a production space for initial tests.
@@ -155,17 +164,23 @@ not source/model response bodies, auth headers or arbitrary exceptions.
 
 ## Failures and recovery
 
-Keep the0700 state directory and0600 atomic journal/lock. Intent keys/fingerprints
-are saved before writes; model request IDs before inference; actual response IDs
-and usage before the return checkpoint. No full source, prompt, answer or generated
-page body is mirrored in local state. A pending/started operation blocks automatic
-replay. Run recover (read-only), inspect the actual C0 run/tasks and provider receipt,
-then reconcile using current actor/lease/fence and matching request IDs. Known
+Keep the state directory at mode 0700 and the atomic journal and lock at mode 0600.
+The journal records intent keys and fingerprints before writes, model request IDs
+before inference, and response IDs and usage before the return checkpoint. Pending
+proposal fields can remain in the journal after a failed write, including a
+model-generated `topic_key`. Keep these fields and any status output that shows
+them private. Complete source and Wiki bodies, model requests and responses, and
+generated page bodies stay outside the journal.
+
+A pending or started operation blocks automatic replay. Run `recover` (read-only),
+inspect the actual C0 run/tasks and provider receipt, then reconcile using current
+actor/lease/fence and matching request IDs. Known
 returned provider receipts and applied-pending-verification tasks can be recovered
 with `recover --apply`; unknown provider outcomes remain blocked. Never delete a
 journal, reset budgets or rename a binding to escape uncertainty. An interruption
 after a known returned call may require a new explicitly budgeted analysis because
-transient model content is not retained. No exactly-once provider promise is made.
+the complete model response is unavailable for replay. No exactly-once provider
+promise is made.
 
 Expired/revoked keys, denied roles/scopes, changed policy/timezone/manifest or
 account/space mismatches stop work without fallback. Rotate a key through Account,
