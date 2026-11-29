@@ -26,6 +26,7 @@ jobs:
       kind: ${{ steps.policy.outputs.kind }}
       feedback: ${{ steps.policy.outputs.feedback }}
       mode: ${{ steps.policy.outputs.mode }}
+      testing_release: ${{ steps.policy.outputs.testing_release }}
       pr_number: ${{ steps.policy.outputs.pr_number }}
       image_tag: ${{ steps.tag.outputs.value }}
       image_url: ${{ steps.tag.outputs.image_url }}
@@ -265,3 +266,35 @@ jobs:
           name: main-publication
           path: main-publication.json
           if-no-files-found: error
+  publish-testing-release:
+    needs: [classify, gate]
+    if: always() && !cancelled() && github.repository == 'Stell0/ns8-czero' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' && needs.classify.outputs.testing_release == 'true' && needs.gate.result == 'success'
+    runs-on: ubuntu-26.04
+    concurrency:
+      group: c0-testing-release-publication
+      queue: max
+    permissions:
+      contents: write
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.classify.outputs.source }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ci-acceptance-proof
+      - uses: actions/download-artifact@v8
+        with:
+          name: candidate-images
+      - name: Publish accepted testing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          trap 'skopeo logout ghcr.io >/dev/null 2>&1 || :' EXIT
+          skopeo login -u "$GITHUB_ACTOR" --password-stdin ghcr.io <<<"$REGISTRY_TOKEN"
+          python scripts/publish-testing-release.py

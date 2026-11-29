@@ -118,9 +118,22 @@ runs, including the frozen Nebula acceptance, are never cancelled or replaced.
 Only proven obsolete legacy development/documentation feedback may be retired;
 fast jobs participating in full acceptance have no cancelling concurrency group.
 
-Canonical `main`/`latest` publication still requires full exact-source native
-acceptance and promotes immutable candidates without rebuilding. A UI-only fast
-merge does not publish new canonical aliases until a full on-demand run passes.
+Canonical `main`/`latest` publication requires full exact-source native acceptance
+and promotes immutable candidates without rebuilding. Release-relevant merges
+on the original C0 repository run full acceptance on `main`, even when the PR
+qualified for fast presentation checks. Reviewed documentation, tests and the
+release workflow itself do not create testing releases.
+
+The testing publisher creates the next numbered NS8 prerelease after full
+acceptance. It reserves the Git tag on the accepted source, verifies the module,
+app and PostgreSQL image aliases, and publishes the GitHub prerelease. Core
+library tags never affect NS8 version numbering. Manual validation and fork
+runs cannot create automatic releases. If a newer testing release has already
+covered an older merge, the older run does not publish another version. Retry
+failed publication jobs from the original run to reuse the reserved build attempt.
+An older accepted run skips the moving aliases if a newer runtime is already on
+`main`. Its numbered release still uses its own tested images.
+
 Core/module releases retain their full proof, immutable source/artifact and
 consumer gates. Registry-dependent native checks need an authorized repository
 branch; never copy privileged credentials into fork secrets. Both internal and

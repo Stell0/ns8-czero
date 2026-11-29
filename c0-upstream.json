@@ -429,7 +429,22 @@
       "sha256": null
     },
     {
+      "path": "scripts/ci_release.py",
+      "mode": null,
+      "sha256": null
+    },
+    {
+      "path": "scripts/publish-testing-release.py",
+      "mode": null,
+      "sha256": null
+    },
+    {
       "path": "scripts/verify-promotion.py",
+      "mode": null,
+      "sha256": null
+    },
+    {
+      "path": "tests/unit/test_testing_release.py",
       "mode": null,
       "sha256": null
     },
