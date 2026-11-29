@@ -139,11 +139,14 @@ When installed Core exposes these capabilities, browser REST provides
 `GET /sources/{source_id}/extraction` for selected-space Reader progress and
 `GET /extraction-runs`, `GET /extraction-runs/{run_id}/units` for Admin diagnostics.
 Lists accept limit 1–100 and offset 0–10000. Results contain metadata, never unit
-bodies or leases. The usual API base and explicit `space_id` apply.
+bodies or leases. Archive removes the source's runs from list pages and gives
+`404 source_not_found` for their unit details. The usual API base and explicit
+`space_id` apply.
 
 Editor writes use `POST /extraction-runs/{run_id}/retry` with expected_revision
-and idempotency_key, or `/cancel` with expected_revision. Full restart retains
-the existing `/source-versions/{version_id}/retry` expected_generation contract.
+and idempotency_key, or `/cancel` with expected_revision. Cancellation returns
+`404 source_not_found` for archived sources. Full restart retains the existing
+`/source-versions/{version_id}/retry` expected_generation contract.
 Explicit `POST /sources/{source_id}/reindex` requires expected_revision and
 idempotency_key plus a retained original; successful full publication expires
 previous exact citations. Managed source-sync publications use their own workflow.

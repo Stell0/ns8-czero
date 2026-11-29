@@ -131,26 +131,28 @@ def reconciliation_item(queue, row, can_recover, duplicates):
 
 
 def runs(queue, actor, *, limit=50, offset=0):
+    from .extraction_queue import LIVE_RUNS, RUN_SUMMARY_COLUMNS
+
     page(limit,offset)
     with queue.database.engine.connect() as c:
         current=queue._space_authorize(c,actor,Role.ADMIN)
-        from .extraction_queue import SUMMARY
-        rows=c.execute(text('SELECT '+','.join(SUMMARY)+''' FROM c0_extraction_runs
-            WHERE space_id=:space ORDER BY created_at DESC,id LIMIT :limit OFFSET :offset'''),
+        rows=c.execute(text(f'''SELECT {RUN_SUMMARY_COLUMNS} {LIVE_RUNS}
+            WHERE r.space_id=:space ORDER BY r.created_at DESC,r.id LIMIT :limit OFFSET :offset'''),
             {'space':current.space_id,'limit':limit,'offset':offset}).mappings()
         now=c.execute(text('SELECT clock_timestamp()')).scalar_one()
         return [queue._summary(row,now) for row in rows]
 
 
 def units(queue, actor, run_id, *, limit=50, offset=0):
+    from .extraction_queue import LIVE_RUNS, RUN_SUMMARY_COLUMNS
+
     page(limit,offset)
     with queue.database.engine.connect().execution_options(isolation_level='REPEATABLE READ') as c:
         current=queue._space_authorize(c,actor,Role.ADMIN)
-        run=c.execute(text('SELECT * FROM c0_extraction_runs WHERE space_id=:space AND id=:id'),
+        run=c.execute(text(f'''SELECT {RUN_SUMMARY_COLUMNS}, r.profile, v.source_id {LIVE_RUNS}
+            WHERE r.space_id=:space AND r.id=:id'''),
             {'space':current.space_id,'id':UUID(str(run_id))}).mappings().one_or_none()
         if run is None: raise SourceNotFound()
-        version=c.execute(text('SELECT source_id FROM c0_source_versions WHERE id=:id'),
-            {'id':run['version_id']}).scalar_one()
         rows=c.execute(text('''SELECT ordinal,locator,state,attempts,lifetime_attempts,error_code,
             available_at,started_at,finished_at,
             CASE WHEN finished_at IS NOT NULL AND started_at IS NOT NULL THEN
@@ -161,4 +163,4 @@ def units(queue, actor, run_id, *, limit=50, offset=0):
         profile=run['profile']
         return {'run':queue._summary(run,c.execute(text('SELECT clock_timestamp()')).scalar_one()),
             'parser':{key:profile[key] for key in ('partitioner','normalization','pypdf','python_docx','chunking') if key in profile},
-            'source_id':version,'units':[dict(row) for row in rows],'offset':offset,'limit':limit}
+            'source_id':run['source_id'],'units':[dict(row) for row in rows],'offset':offset,'limit':limit}

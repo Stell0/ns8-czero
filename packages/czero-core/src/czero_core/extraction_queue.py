@@ -30,6 +30,10 @@ TRANSIENT = frozenset({'parser_timeout', 'resource_limit', 'parser_failed', 'lea
 SUMMARY = ('id','space_id','version_id','processing_generation','state','error_code',
            'expected_units','revision','claimed','succeeded','failed','retried','expires_at',
            'wait_ms','run_ms','retry_wait_ms','timeout_count','cache_hits','cache_misses','reused_bytes')
+RUN_SUMMARY_COLUMNS = ','.join(f'r.{column}' for column in SUMMARY)
+LIVE_RUNS = '''FROM c0_extraction_runs r
+    JOIN c0_source_versions v ON v.id=r.version_id AND v.space_id=r.space_id
+    JOIN c0_sources s ON s.id=v.source_id AND s.space_id=v.space_id AND NOT s.deleted'''
 
 
 def _hash(value):
@@ -282,7 +286,7 @@ class ExtractionQueue(SpaceBound):
     def status(self, actor, run_id):
         with self.database.engine.connect() as c:
             current = self._space_authorize(c, actor)
-            row = c.execute(text('SELECT '+','.join(SUMMARY)+' FROM c0_extraction_runs WHERE space_id=:space AND id=:id'),
+            row = c.execute(text(f'SELECT {RUN_SUMMARY_COLUMNS} {LIVE_RUNS} WHERE r.space_id=:space AND r.id=:id'),
                 {'space':current.space_id,'id':UUID(str(run_id))}).mappings().one_or_none()
             if row is None:
                 raise SourceNotFound()
@@ -304,7 +308,8 @@ class ExtractionQueue(SpaceBound):
         with self.database.engine.begin() as c:
             content_lock(c); hold_authority(c)
             current = self._space_authorize(c, actor, Role.EDITOR)
-            row = c.execute(text('SELECT * FROM c0_extraction_runs WHERE space_id=:space AND id=:id FOR UPDATE'),
+            row = c.execute(text(f'''SELECT {RUN_SUMMARY_COLUMNS} {LIVE_RUNS}
+                WHERE r.space_id=:space AND r.id=:id FOR UPDATE OF r'''),
                 {'space':current.space_id,'id':UUID(str(run_id))}).mappings().one_or_none()
             if row is None:
                 raise SourceNotFound()

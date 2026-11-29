@@ -15,6 +15,54 @@ from test_knowledge_http import knowledge_http
 pytestmark=pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'),reason='disposable PostgreSQL required')
 
 
+def test_archived_source_has_no_extraction_diagnostics(source_http):
+    async def check():
+        fixture,created=source_http
+        app,owner,*_=fixture
+        actor=app.state.auth.access.resolve(app.state.auth.oidc.verify_access_token(owner))
+        queue=ExtractionQueue(app.state.sources.database,app.state.auth.access,app.state.sources.originals,enabled=True)
+        async with AsyncClient(transport=ASGITransport(app=app),base_url=ORIGIN,
+                               headers={'Authorization':'Bearer '+owner}) as client:
+            runs=[]
+            for title in ('Live source','Source to archive'):
+                response=await client.post('/api/v1/sources/upload',data={'title':title,'media_type':'text/plain'},
+                    files={'file':('fixture.txt',title.encode())})
+                assert response.status_code==202
+                version=response.json();created.append(version['source_id'])
+                runs.append(queue.enqueue(actor,version['id'],expected_generation=1))
+            live,archived=runs
+            list_path='/api/v1/extraction-runs'
+            archived_path=f"{list_path}/{archived['id']}"
+            space={'space_id':str(archived['space_id'])}
+            page={**space,'limit':1}
+            before=await client.get(list_path,params=page)
+            assert before.status_code==200
+            assert [run['id'] for run in before.json()['runs']]==[str(archived['id'])]
+
+            cancellation={'expected_revision':archived['revision']}
+            cancelled=await client.post(archived_path+'/cancel',params=space,json=cancellation)
+            assert cancelled.status_code==200 and cancelled.json()['error_code']=='cancelled'
+            replay=await client.post(archived_path+'/cancel',params=space,json=cancellation)
+            assert replay.status_code==200 and replay.json()==cancelled.json()
+            deletion=await client.delete('/api/v1/sources/'+version['source_id'],params={**space,'expected_revision':1})
+            assert deletion.status_code==200 and deletion.json()['deleted']
+
+            after=await client.get(list_path,params=page)
+            assert after.status_code==200
+            assert [run['id'] for run in after.json()['runs']]==[str(live['id'])]
+            next_page=await client.get(list_path,params={**page,'offset':1})
+            assert next_page.status_code==200 and next_page.json()['runs']==[]
+            retired_detail=await client.get(archived_path+'/units',params=space)
+            assert retired_detail.status_code==404
+            assert retired_detail.json()=={'detail':'source_not_found'}
+            retired_cancel=await client.post(archived_path+'/cancel',params=space,json=cancellation)
+            assert retired_cancel.status_code==404
+            assert retired_cancel.json()=={'detail':'source_not_found'}
+            current_detail=await client.get(f"{list_path}/{live['id']}/units",params=space)
+            assert current_detail.status_code==200 and len(current_detail.json()['units'])==1
+    asyncio.run(check())
+
+
 def test_actual_reader_editor_admin_cookie_csrf_and_recovery(source_http):
     async def check():
         fixture,created=source_http
