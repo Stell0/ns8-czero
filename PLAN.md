@@ -103,6 +103,13 @@ compiler behavior or memory automation. M23's unavailable third-party account
 features are explicit compatibility limitations, not automatic blockers for
 unrelated implementation. Do not wait for M32 to propose a supported release.
 
+The 29 November distributed review supplies a separate remediation backlog
+with finding-by-finding acceptance. Use it with the consolidation audit to
+reconcile overlapping work before implementation. Each source fix, release,
+consumer adoption and installed verification retains its own evidence.
+[Codebase review index](CODEBASE_REVIEW.md#29-november-distributed-review) ·
+[Consolidation audit](https://github.com/Stell0/ns8-czero/pull/183)
+
 ### M22 — Runtime stabilization
 
 **P0 / in progress.** Core 0.55.0 shipped the collection and OAuth recovery
