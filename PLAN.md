@@ -5,8 +5,10 @@ C0. M22–M32 replace the proposed parallel R1–R6 roadmap and absorb the
 remaining work from the original integration, memory, compilation and research
 project tracks. The old checkpoints are evidence, not outstanding tasks.
 Use current upstream main and exact source, consumer and installation identities.
-The [consolidation audit](CONSOLIDATION_AUDIT.md) records requirement-level
-evidence and the [remaining work](CONSOLIDATION_AUDIT.md#remaining-work) for M22–M28.
+The [consolidation audit](CONSOLIDATION_AUDIT.md) preserves the evidence and
+backlog at the PR #183 audit cut. Use the executable plans below for current
+work, dependencies and acceptance. Keep new progress in those plans and this
+roadmap.
 
 ## Current baseline
 
@@ -71,15 +73,15 @@ stop/go). Priorities P0/P1/P2 describe current implementation priority, not
 promised dates. The order below is dependency-aware, not a requirement to
 serialize independent work.
 
-| Milestone | Priority / state | Hard dependencies or acceptance prerequisites |
+| Milestone | Current status and priority | Executable plan and dependency |
 | --- | --- | --- |
-| [M22 — Runtime stabilization](#m22--runtime-stabilization) | P0 / installed, acceptance closeout | Issue-specific proof and hosted Support recovery record |
-| [M23 — BYOA and release readiness](#m23--byoa-and-release-readiness) | P0 / provider validation | Supported account surfaces and explicit consent |
-| [M24 — KnowledgeOps registry and baseline](#m24--knowledgeops-registry-and-baseline) | P0 / tooling tested, registry and real baseline pending | Authorized Support/SAT cohort |
-| [M25 — Connectors and source coverage](#m25--connectors-and-source-coverage) | P0/P1 / native and sample reuse | M22 diagnostics; M24 coverage evidence |
-| [M26 — Retrieval evidence, freshness and compilation](#m26--retrieval-evidence-freshness-and-compilation) | P0/P1 / retrieval deployed, compiler quality open | M24; M25 for newly added source types only |
-| [M27 — Verified procedural memory](#m27--verified-procedural-memory) | P0 / shared procedure contract and pilot pending | AM0–AM6 and M24 outcome references |
-| [M28 — Service identities and delegated authorization](#m28--service-identities-and-delegated-authorization) | P0/P1 / authority model pending | M22 for installed acceptance |
+| [M22 — Runtime stabilization](#m22--runtime-stabilization) | P0. Installed repairs verified. Issues and hosted recovery remain open. | [S01](docs/CONS_S01_PLAN.md), R1 and R2 can run independently. [S02](docs/CONS_S02_PLAN.md) uses R2 and a verified numbered candidate for the paired Support pilot. |
+| [M23 — BYOA and release readiness](#m23--byoa-and-release-readiness) | P0. Historical client reads and numbered prereleases exist. Current provider and paired acceptance remain open. | [S03](docs/CONS_S03_PLAN.md) starts on the current package. Each due-run check requires its own working R4 grant. Use S01 R2 after an installation change. [S02](docs/CONS_S02_PLAN.md) verifies the published 0.1.0-testing.2 candidate for owner approval before R3. |
+| [M24 — KnowledgeOps registry and baseline](#m24--knowledgeops-registry-and-baseline) | P0. Runner tested. Registry and real-domain baseline await the contract and cohort. | [S04](docs/CONS_S04_PLAN.md), R6 owns cohort selection and joint contract approval. The contract gates both consumer implementations. R7b needs the R7 registry for readback. |
+| [M25 — Connectors and source coverage](#m25--connectors-and-source-coverage) | P0. Native collectors and external samples exist. FAQ PR and private GitHub/RSS fixture paths need verification. | [S07](docs/CONS_S07_PLAN.md), R8 can start independently. R9 uses the verified M22 diagnostics and authorized fixture profiles. |
+| [M26 — Retrieval evidence, freshness and compilation](#m26--retrieval-evidence-freshness-and-compilation) | P0/P1. Retrieval capability deployed. Efficiency and compiler quality unverified. | [S08](docs/CONS_S08_PLAN.md), R10 and R10b can run independently from the S04 R7b baseline. R11 uses R7 data. Procedure links need S05 R12. |
+| [M27 — Verified procedural memory](#m27--verified-procedural-memory) | P0. Accepted memory primitives. Shared procedure pilot pending. | [S05](docs/CONS_S05_PLAN.md), implement only after the joint S04 contract. Final R12 pilot acceptance follows R7b. |
+| [M28 — Service identities and delegated authorization](#m28--service-identities-and-delegated-authorization) | P0. Existing personal keys. Service authority model pending. | [S06](docs/CONS_S06_PLAN.md), R13 threat model may start independently. Approve it before R14. R14b requires a released runtime and verified S01 stabilization. |
 | [M29 — Application hosting platform](#m29--application-hosting-platform) | P0/P1 / planned | Existing hosting contract 1; M28 for service-account provisioning |
 | [M30 — Personal Data Manager](#m30--personal-data-manager) | P1 / draft review | M22 and scoped threat model; coordinate with M28 |
 | [M31 — Event-driven workflows](#m31--event-driven-workflows) | P1 / planned | M24/M27 outcomes, M28 identity, M25 source events |
@@ -87,13 +89,23 @@ serialize independent work.
 
 ### Next acceptance work
 
-Start issue closeout and hosted recovery evidence, the authorized M24 cohort,
-and the M28 threat model in parallel. BYOA account validation and the Freshdesk
-sample refresh can proceed independently with the relevant access.
-Use the [task and dependency table](CONSOLIDATION_AUDIT.md#remaining-work)
-to assign sessions and record authorization. M24 and M27 remain the strategic
-focus. Availability of optional vendor features limits the corresponding
-release claim.
+- Start S01, S03 account and capability checks, S04 cohort and joint S05
+  contract review, S06 threat modeling, and S07 R8 in independent sessions
+  as authorized. Give each session an isolated checkout, fixtures and
+  database. Coordinate use of a shared lab, provider account or grader.
+- S02 may verify the published numbered candidate while S01 gathers evidence.
+  [#182](https://github.com/Stell0/ns8-czero/pull/182) has merged. R15a confirms
+  the selected testing candidate before R3. S02 and S06 R14b
+  share the Support integration. Use separate approved labs or run in order.
+- Keep R9b and R14c deferred until a real consumer documents a remaining need.
+  Keep automatic knowledge compilation disabled or queue-only pending the
+  S08 quality gates and separate operational authorization.
+- R15 remains the final, claim-specific release decision. Use the exact
+  accepted source, artifact, security and installed evidence. Require S01 R1
+  and R2. Require S02 R3 for a claimed Support pair and S03 R4 for each
+  claimed BYOA route, plus R5 wherever unattended execution is claimed.
+  Record unavailable vendor features as compatibility limits. Stable tagging,
+  public listing and workspace rollout require their own authorization.
 
 ### M22 — Runtime stabilization
 
@@ -190,8 +202,8 @@ Use [BYOA](docs/byoa.md), [maintenance](docs/wiki-maintenance.md) and
 
 **Done when:** a fresh user completes supported setup, first cited Read and
 authorized Edit with independent readback; real denied access, reconnect,
-revocation and post-expiry scheduled runs are separately recorded. Unavailable
-provider features remain explicitly unverified, not synthetic substitutes.
+revocation and post-expiry scheduled runs are separately recorded. Record
+observed vendor limitations separately from available but unverified routes.
 Document the release decision and required checks; no automatic public rollout.
 
 ### M24 — KnowledgeOps registry and baseline
