@@ -559,6 +559,113 @@ def test_website_pdf_continuation_readback_and_failed_replacement(automatic, web
         sources.citation(owner, citation['chunk_id'])
 
 
+def test_native_worker_hands_off_opted_in_website_pdf(automatic, website_pdf, monkeypatch, sources):
+    from datetime import timedelta
+    from pathlib import Path
+    from runpy import run_module
+
+    from czero_app.extraction_worker import main as extract
+    from czero_core import source_collectors
+    from czero_core.extraction_queue import ExtractionQueue
+    from test_sources import upload
+
+    service, source_service, owner, _ = automatic
+    config, collect_pdf, update, *_ = website_pdf
+    config['attachments']['page_queue'] = True
+    original = update('first.pdf', ['Original page one', 'Original page two'])
+    saved = definition(automatic, kind='website', config=config, interval_seconds=None)
+    unit = Path(__file__).resolve().parents[2] / 'imageroot/systemd/user/czero-worker.service'
+    start = unit.read_text().split('ExecStart=', 1)[1].split('ExecStop=', 1)[0].split()
+
+    def collect_from_fixture(kind, config, cursor, *, github_token, **options):
+        return collect_pdf(kind, config, cursor, **options)
+
+    monkeypatch.setattr(source_collectors, 'collect', collect_from_fixture)
+    for name, value in {
+        'CZERO_DATABASE_URL': os.environ['CZERO_TEST_DATABASE_URL'],
+        'CZERO_SOURCE_DIR': str(source_service.originals.root),
+        'CZERO_OIDC_ISSUER': source_service.access.issuer,
+        'CZERO_OWNER_LDAP_UUID': str(source_service.access.owner_account_key),
+        'CZERO_AUTH_PUBLIC_ORIGIN': '',
+        'CZERO_RETRIEVAL_CONFIG_B64': '',
+    }.items():
+        monkeypatch.setenv(name, value)
+    for name in tuple(os.environ):
+        if name.startswith('CZERO_EXTRACTION_'):
+            monkeypatch.delenv(name)
+
+    def tick():
+        with pytest.raises(SystemExit) as status:
+            run_module(start[-1], run_name='__main__')
+        assert status.value.code == 0
+        return service.runs(owner, saved['id'])[0]
+
+    def tick_until_terminal(*, consume=False):
+        for _ in range(14):
+            result = tick()
+            if result['state'] not in ('queued', 'running', 'pending'):
+                return result
+            if consume:
+                assert extract() == 0
+        pytest.fail(f'Native source worker did not reach a terminal state: {result}')
+
+    def configure(enabled):
+        for name, value in {'CZERO_EXTRACTION_UNITS': enabled, 'CZERO_EXTRACTION_MAX_QUEUED_UNITS': '200'}.items():
+            if '--env=' + name in start:
+                monkeypatch.setenv(name, value)
+
+    def replace_pdf(label):
+        update('replacement.pdf', [label])
+        service.command(owner, saved['id'], expected_revision=1, action='run', idempotency_key=str(uuid4()))
+
+    configure('1')
+    result = tick_until_terminal(consume=True)
+    assert result['state'] == 'complete', result
+    document = next(row for row in service.documents(owner, saved['id']) if row['title'] == 'notice.pdf')
+    current = source_service.get(owner, document['id'])['current_version_id']
+    assert [item['index'] for item in source_service.document(owner, current)['locations']] == [1, 2]
+    with source_service.database.engine.connect() as connection:
+        assert connection.execute(text('SELECT expected_units FROM c0_extraction_runs WHERE version_id=:id'),
+                                  {'id': current}).scalar_one() == 2
+
+    configure('0')
+    replace_pdf('Disabled replacement')
+    result = tick_until_terminal()
+    assert result['state'] == 'partial', (result['error_code'], result['diagnostics'])
+    assert result['diagnostics']['reasons'] == {'extraction_units_disabled': 1}
+    assert source_service.get(owner, document['id'])['current_version_id'] == current
+    assert source_service.original(owner, current)[0].read_bytes() == original
+
+    # Fill the configured 200 slots with another owned document.
+    filler = upload(sources, update('filler.pdf', ['Queued filler'] * 200), filename='filler.pdf',
+                    media_type='application/pdf', retain_original=True)
+    queue = ExtractionQueue(source_service.database, source_service.access, source_service.originals, enabled=True)
+    queued = queue.enqueue(owner, filler['id'], expected_generation=1)
+    assert queued['expected_units'] == 200
+    configure('1')
+    replace_pdf('Capacity-limited replacement')
+    for _ in range(8):
+        result = tick()
+        with source_service.database.engine.connect() as connection:
+            now = connection.execute(text('SELECT clock_timestamp()')).scalar_one()
+        if result['state'] == 'pending' and now < result['available_at'] <= now + timedelta(seconds=30):
+            break
+    else:
+        pytest.fail(f'Full queue did not defer the PDF handoff: {result}')
+
+    with source_service.database.engine.connect() as connection:
+        staged = connection.execute(text('''
+            SELECT v.id, v.state, EXISTS (
+                SELECT 1 FROM c0_extraction_runs r WHERE r.version_id=v.id
+            ) AS admitted
+            FROM c0_automatic_source_items i JOIN c0_source_versions v ON v.id=i.version_id
+            WHERE i.definition_id=:definition AND i.source_id=:source
+        '''), {'definition': saved['id'], 'source': document['id']}).one()
+    assert staged.id != current and staged.state == 'queued' and not staged.admitted
+    assert source_service.get(owner, document['id'])['current_version_id'] == current
+    assert source_service.original(owner, current)[0].read_bytes() == original
+
+
 @pytest.mark.parametrize('pause', [False, True])
 def test_website_pdf_page_queue_handoff_and_pause(automatic, website_pdf, pause):
     from czero_core.extraction_queue import ExtractionQueue, ExtractionWorker
