@@ -14,9 +14,11 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from czero_core.annotations import ContentTarget
+from czero_core.current_content import ContentSuperseded
 from czero_core.filtered_retrieval import FilteredEmbeddingStore
 from czero_core.identity import PermissionDenied
 from czero_core.providers import ScorerSettings, SystemOneClient
+from czero_core.retrieval import SearchLimits
 from czero_core.structured import StructuredFilters, StructuredSearchService
 from test_annotations import annotations, write, wiki_target
 from test_retrieval import search, wiki, sources, access
@@ -134,6 +136,78 @@ def test_missing_and_stale_annotations_remain_unknown(structured):
     assert hit['reference']['id'] == changed['content']['id'] and hit['reference']['revision'] == 2
     assert hit['verification']['revision'] == 0 and hit['verification']['status'] == 'unknown'
     assert service.search(wiki[1], query, filters=StructuredFilters(version_tags=['8.4']))['hits'] == []
+
+
+@pytest.mark.parametrize('category,explicit', [('entity', False), ('wiki', False), ('wiki', True)],
+    ids=['entity', 'wiki-bm25', 'wiki-explicit'])
+@pytest.mark.parametrize('namespace,field,status', [
+    ('applicability', 'statuses', 'applicable'),
+    ('verification', 'verification_statuses', 'verified'),
+])
+def test_retired_citation_changes_effective_structured_status(structured, category, explicit, namespace, field, status):
+    service, (_, wiki, sources), annotations = structured
+    actor = wiki[1]
+    search = StructuredSearchService(service.database, service.access,
+        limits=SearchLimits(max_limit=1, candidates=1))
+    source_version = upload(sources, b'Original supporting passage')
+    execute(sources, 'source.extract', source_version['id'])
+    document = sources[0].document(actor, source_version['id'])
+    citation = sources[0].chunks(actor, document['id'])[0]
+    value = {'status': status, 'source_references': [{'kind': 'chunk', 'id': str(citation['id'])}]}
+
+    query = 'retired' + uuid4().hex[:8]
+    strongest_match = ' '.join([query] * 6)
+    if category == 'entity':
+        row = create_entity(wiki, label=strongest_match)
+        peer = create_entity(wiki, label=query)
+        target = ContentTarget('entity', row['id'], row['revision'])
+        other = ContentTarget('entity', peer['id'], peer['revision'])
+    else:
+        row = create_page(wiki, body=strongest_match)
+        peer = create_page(wiki, body=query)
+        target, other = wiki_target(row), wiki_target(peer)
+    write(annotations, actor, target, namespace, value)
+    write(annotations, actor, other, namespace, {'status': status})
+
+    def find(**criteria):
+        text_query = f'"{query}"' if explicit else query
+        return search.search(actor, text_query, mode='text', limit=1,
+            filters=StructuredFilters(categories=[category], **criteria))
+
+    before = find(**{field: [status]})['hits'][0]
+    assert before['reference']['id'] == str(target.id)
+    assert before[namespace] == {'revision': 1, 'status': status, 'value': value}
+
+    source = sources[0].get(actor, source_version['source_id'])
+    replacement = upload(sources, b'Replacement supporting text', source_id=source['id'],
+        expected_revision=source['revision'])
+    execute(sources, 'source.extract', replacement['id'])
+    with pytest.raises(ContentSuperseded):
+        sources[0].citation(actor, citation['id'])
+    direct = annotations.get(actor, target, namespace)
+    assert direct['target_current'] and direct['status'] == 'stale' and direct['value'] == value
+
+    # The accepted match must be selected before the one-candidate limit.
+    assert [hit['reference']['id'] for hit in find(**{field: [status]})['hits']] == [str(other.id)]
+    hits = find(**{field: ['stale']})['hits']
+    assert [hit['reference']['id'] for hit in hits] == [str(target.id)]
+    assert hits[0][namespace] == find()['hits'][0][namespace] == {
+        'revision': direct['revision'], 'status': 'stale', 'value': value}
+    other_namespace = 'verification' if namespace == 'applicability' else 'applicability'
+    assert hits[0][other_namespace] == {'revision': 0, 'status': 'unknown', 'value': None}
+
+    if category == 'entity':
+        changed = wiki[0].update_entity(actor, row['id'], strongest_match + ' revised',
+            expected_revision=1, idempotency_key=uuid4().hex)
+        current = ContentTarget('entity', changed['id'], changed['revision'])
+    else:
+        changed = wiki[0].update_page(actor, row['id'], 'Revised', strongest_match + ' revised',
+            expected_revision=1, idempotency_key=uuid4().hex)
+        current = wiki_target(changed)
+    hits = find(**{field: ['unknown']})['hits']
+    assert [hit['reference']['id'] for hit in hits] == [str(current.id)]
+    assert hits[0]['reference']['revision'] == current.revision == target.revision + 1
+    assert hits[0][namespace] == {'revision': 0, 'status': 'unknown', 'value': None}
 
 
 def test_archive_and_utc_filters_are_explicit_and_combined(sources, structured):
