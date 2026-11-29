@@ -580,15 +580,28 @@ Backup and restore into a clean disposable instance
     ${backup} =    Create Disposable Backup    ${module_id}
     Set Global Variable    ${backup_repository}    ${backup}[repository]
     Log To Console    Backup phase: run native encrypted backup
-    ${rc} =    Execute Command    api-cli run run-backup --data '{"id":${backup}[backup_id]}'
-    ...    return_rc=True    return_stdout=False    timeout=180s
-    Should Be Equal As Integers    ${rc}    0
+    # Seed the archived preference through the environment setter only.
+    ${require_test_host} =    Set Variable    import agent,os; agent.assert_exp(os.getenv('CZERO_HOST','').endswith('.test'), 'Expected a disposable .test host')
+    TRY
+        ${rc} =    Execute Command
+        ...    runagent -m ${module_id} python3 -c "${require_test_host}; agent.set_env('CZERO_LETS_ENCRYPT','true')"
+        ...    return_rc=True    return_stdout=False
+        Should Be Equal As Integers    ${rc}    0
+        ${rc} =    Execute Command    api-cli run run-backup --data '{"id":${backup}[backup_id]}'
+        ...    return_rc=True    return_stdout=False    timeout=180s
+        Should Be Equal As Integers    ${rc}    0
+    FINALLY
+        ${rc} =    Execute Command
+        ...    runagent -m ${module_id} python3 -c "${require_test_host}; agent.set_env('CZERO_LETS_ENCRYPT','false')"
+        ...    return_rc=True    return_stdout=False
+        Should Be Equal As Integers    ${rc}    0
+    END
     ${rc} =    Execute Command
     ...    runagent -m ${module_id} test ! -e /home/${module_id}/.config/state/czero.pg_dump
     ...    return_rc=True    return_stdout=False    timeout=180s
     Should Be Equal As Integers    ${rc}    0
     Log To Console    Backup phase: verify native snapshot
-    Verify Disposable Snapshot    ${module_id}    ${backup}[repository]    ${backup}[path]
+    Verify Disposable Snapshot    ${module_id}    ${backup}[repository]    ${backup}[path]    require_lets_encrypt=${True}
     # Only the disposable Czero module is destroyed; native backup data remains.
     Log To Console    Restore phase: remove donor
     Remove disposable module
@@ -644,6 +657,7 @@ Backup and restore into a clean disposable instance
     Should Be Equal As Integers    ${rc}    0
     ${config} =    Evaluate    json.loads($output)    modules=json
     Should Be Equal    ${config}[host]    ${host}
+    Should Be Equal    ${config}[lets_encrypt]    ${False}
     ${output}    ${rc} =    Execute Command
     ...    runagent -m ${module_id} stat -c '%a' /home/${module_id}/.config/state/passwords.env
     ...    return_rc=True    timeout=180s

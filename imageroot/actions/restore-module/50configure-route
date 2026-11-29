@@ -20,7 +20,7 @@ if host and not own_route and agent.http_route_in_use(domain=host):
     sys.exit(1)
 route = {'instance':module_id,'url':'http://127.0.0.1:'+os.environ['TCP_PORT'],
     'host':host or None,'path':None if host else '/czero/'+module_id,
-    'http2https':bool(host),'lets_encrypt':original.get('CZERO_LETS_ENCRYPT','false')=='true'}
+    'http2https':bool(host),'lets_encrypt':False}
 agent.set_route(route)
 
 receipt.update({'module_id':module_id,'host':host})
