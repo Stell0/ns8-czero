@@ -239,7 +239,8 @@ def test_multipart_version_citation_covers_only_its_part():
 def test_sealed_candidate_requires_snapshot_and_blind_adjudication(tmp_path, monkeypatch):
     arms = (*cli.ARMS, cli.CANDIDATE)
     chosen = "selection"
-    config = {"candidate_profile":{"changes":["routing","compact","catalog","stopping"], "start_space":chosen}}
+    config = {"candidate_profile":{"changes":["routing","compact","catalog","stopping"], "start_space":chosen},
+              "search_controls": {"mode": "text", "rerank": "off"}}
     monkeypatch.setenv("WEB_KB_C0_RELEASE","fixture-image")
     monkeypatch.setenv("WEB_KB_C0_CONFIG_SHA256", "f"*64)
     runner = types.SimpleNamespace(
@@ -297,6 +298,150 @@ def test_sealed_candidate_rejects_an_ablation(tmp_path, monkeypatch):
         cli.measured(tmp_path/"unused",[],tmp_path,1,(*cli.ARMS,cli.CANDIDATE))
 
 
+@pytest.fixture
+def sealed_cli(tmp_path, monkeypatch):
+    import web_kb_dataset
+    import web_kb_episode
+    import web_kb_snapshot
+
+    monkeypatch.setenv("WEB_KB_C0_RELEASE", "fixture-image")
+    monkeypatch.setenv("WEB_KB_C0_CONFIG_SHA256", "f" * 64)
+    monkeypatch.setenv("WEB_KB_START_SPACE", "5149db45-5633-4ca6-8c81-44bf03ae08da")
+    for key in ("WEB_KB_CANDIDATE_CHANGES", "WEB_KB_FALLBACK_SPACES", "WEB_KB_SEARCH_RERANK"):
+        monkeypatch.delenv(key, raising=False)
+
+    pack = tmp_path / "pack.json"
+    excluded = tmp_path / "excluded.json"
+    out = tmp_path / "run"
+    rows = questions(1)
+    cli.write(pack, rows)
+    cli.write(excluded, [])
+    # A reduced synthetic cohort keeps the report deterministic and fast.
+    monkeypatch.setattr(web_kb_dataset, "load_pack", cli.read)
+
+    async def snapshot():
+        return {"principal": "reader", "spaces": {"fixture": {"source_count": 1}}}
+
+    def episode(question, arm):
+        url = "https://example.net/fixture"
+        call = {"kind": "web", "name": "search_service_web_run", "success": True,
+                "arguments": {"open": [{"ref_id": url}]}, "evidence": f"Original ({url})\nfact"}
+        return {"status": "ok", "catalog_sha256": arm, "answer": "fact", "citations": [url],
+                "calls": [call], "seconds": 1, "usage": {"total_tokens": 10}}
+
+    monkeypatch.setattr(web_kb_episode, "run_preflight", smoke)
+    monkeypatch.setattr(web_kb_episode, "run_episode", episode)
+    monkeypatch.setattr(web_kb_snapshot, "snapshot", snapshot)
+
+    def command(action, *options, use_pack=True):
+        pack_args = ["--pack", str(pack)] if use_pack else []
+        monkeypatch.setattr(sys, "argv", ["web-vs-kb.py", action, "--candidate", *pack_args,
+                                         "--output", str(out), *options])
+        old_umask = os.umask(0o077)
+        try:
+            return cli.main()
+        finally:
+            os.umask(old_umask)
+
+    return command, out, excluded, rows
+
+
+@pytest.mark.parametrize("rerank", [None, "off", "filter", "rerank", "instance"])
+def test_sealed_cli_requires_text_search_with_reranking_off(sealed_cli, monkeypatch, rerank):
+    command, out, excluded, _ = sealed_cli
+    if rerank is not None:
+        monkeypatch.setenv("WEB_KB_SEARCH_RERANK", rerank)
+    if rerank in (None, "off"):
+        assert command("run", "--exclude-pack", str(excluded)) == 0
+        assert cli.read(out / "manifest.json")["settings"]["search_controls"] == {"mode": "text", "rerank": "off"}
+    else:
+        with pytest.raises(ValueError, match="text search with reranking off"):
+            command("run", "--exclude-pack", str(excluded))
+        assert not (out / "manifest.json").exists()
+        assert not list(out.glob("preflight-*.json"))
+
+
+def test_sealed_study_checks_policy_before_preparation(sealed_cli, monkeypatch):
+    import web_kb_episode
+
+    command, _, excluded, _ = sealed_cli
+    monkeypatch.setenv("WEB_KB_SEARCH_RERANK", "filter")
+
+    def unexpected_preflight(arms):
+        pytest.fail("Sealed study reached preflight with reranking enabled")
+
+    monkeypatch.setattr(web_kb_episode, "run_preflight", unexpected_preflight)
+    with pytest.raises(ValueError, match="text search with reranking off"):
+        command("study", "--exclude-pack", str(excluded), use_pack=False)
+
+
+@pytest.fixture
+def adjudicated_sealed_report(sealed_cli):
+    command, out, excluded, rows = sealed_cli
+    assert command("run", "--exclude-pack", str(excluded)) == 0
+    cards = cli.read(out / "blind-review.json")
+    for card in cards:
+        card["grade"].update(evidence_links=[{"fact": 0, "claim": "fact", "citation": 0, "call": 0, "quote": "fact"}],
+                             supported_facts=[True], citation_validity=[True], appropriate_clarification=False,
+                             unsupported_claims=False, version_error=False, source_changed=False, rationale="checked")
+    reviews, faq = out / "reviews.json", out / "faq.json"
+    cli.write(reviews, cards)
+    cli.write(faq, {arm: {q["id"]: [] for q in rows} for arm in (*cli.ARMS[1:], cli.CANDIDATE)})
+
+    def report():
+        return command("report", "--reviews", str(reviews), "--faq-attribution", str(faq),
+                       "--adjudicator", "independent", "--verified-c0-release", "fixture-image",
+                       "--verified-config-sha256", "f" * 64)
+
+    return report, out
+
+
+@pytest.mark.parametrize("controls,eligible", [
+    ({"mode": "text", "rerank": "off"}, True),
+    ({"mode": "text", "rerank": "filter"}, False),
+    ({"mode": "text", "rerank": "rerank"}, False),
+    ({"mode": "text", "rerank": None}, False),  # instance policy
+    ({"mode": "text", "rerank": "instance"}, False),
+    ({"mode": "text"}, False),
+    ({"mode": "vector", "rerank": "off"}, False),
+    ({"mode": "text", "rerank": "off", "policy": "filter"}, False),
+    (None, False),  # no frozen search controls
+])
+def test_sealed_cli_gates_depend_on_frozen_search_controls(adjudicated_sealed_report, monkeypatch, controls, eligible):
+    report_command, out = adjudicated_sealed_report
+    if not eligible:
+        manifest = cli.read(out / "manifest.json")
+        manifest["settings"].pop("search_controls")
+        if controls is not None:
+            manifest["settings"]["search_controls"] = controls
+        cli.write(out / "manifest.json", manifest)
+    monkeypatch.setenv("WEB_KB_SEARCH_RERANK", "filter" if eligible else "off")
+    assert report_command() == 0
+    report = cli.read(out / "report.json")
+    assert report["config_verified"]
+    for comparison in report["groups"]["overall"]["comparisons"].values():
+        for gate in ("quality_gate", "latency_target", "token_target"):
+            assert comparison[gate] is (False if eligible else None)
+
+
+@pytest.mark.parametrize("member,duplicated", [
+    ('"rerank": "off"', '"rerank": "filter", "rerank": "off"'),
+    ('"search_controls":', '"search_controls": {"mode": "text", "rerank": "filter"}, "search_controls":'),
+], ids=["nested-rerank", "search-controls"])
+def test_sealed_cli_rejects_duplicate_frozen_search_controls(adjudicated_sealed_report, member, duplicated):
+    report_command, out = adjudicated_sealed_report
+    manifest = out / "manifest.json"
+    original = manifest.read_text()
+    assert original.count(member) == 1
+    ambiguous = original.replace(member, duplicated)
+    assert json.loads(ambiguous) == json.loads(original)
+    manifest.write_text(ambiguous)
+
+    with pytest.raises(ValueError, match="Frozen manifest has duplicate JSON members"):
+        report_command()
+    assert not (out / "report.json").exists()
+
+
 def test_real_world_reference_forms_preserve_origin_and_version():
     from web_kb_report import matches_reference
     public = {"https://raw.githubusercontent.com/owner/Repo/main/build.sh"}
@@ -310,7 +455,8 @@ def test_real_world_reference_forms_preserve_origin_and_version():
     assert not matches_reference("c0://wrong/path/"+observed,{observed},None)
 
 
-def test_rerun_reuses_legacy_cohort_and_keeps_history_private(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rerank", [None, "off", "filter", "rerank", "instance"])
+def test_rerun_reuses_legacy_cohort_and_keeps_history_private(tmp_path, monkeypatch, rerank):
     import hashlib
     from web_kb_history import baseline
     import web_kb_dataset
@@ -351,7 +497,7 @@ def test_rerun_reuses_legacy_cohort_and_keeps_history_private(tmp_path, monkeypa
     def measured(path, questions, out, seed, arms, *, development, fixed_order):
         assert questions == [{"id": "q1", "question": "question q1"}]
         assert arms == ("web-plus-kb",) and development and fixed_order == ["q1"]
-        assert os.environ["WEB_KB_SEARCH_RERANK"] == "instance"
+        assert os.environ["WEB_KB_SEARCH_RERANK"] == (rerank or "instance")
         (out / "episodes").mkdir()
         cli.write(out / "manifest.json", {**old, "order": [["q1", list(arms)]],
                                          "started_utc": "2026-11-28T10:00:00+00:00"})
@@ -359,8 +505,9 @@ def test_rerun_reuses_legacy_cohort_and_keeps_history_private(tmp_path, monkeypa
 
     monkeypatch.setattr(cli, "measured", measured)
     monkeypatch.setenv("WEB_KB_SEARCH_RERANK", "off")
+    options = ["--rerank", rerank] if rerank else []
     monkeypatch.setattr(sys, "argv", ["web-vs-kb.py", "rerun", "--history-root", str(root),
-                                     "--run-id", "new"])
+                                     "--run-id", "new", *options])
     old_umask = os.umask(0o077)
     try:
         assert cli.main() == 0
