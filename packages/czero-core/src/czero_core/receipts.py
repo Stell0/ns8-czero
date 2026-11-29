@@ -27,7 +27,8 @@ def snapshot(value):
     return json.loads(json.dumps(value, default=json_value, ensure_ascii=False, allow_nan=False))
 
 
-def mutate(database, authorize, actor, operation, payload, key, execute, *, conflict, lock_objects=False):
+def mutate(database, authorize, actor, operation, payload, key, execute, *, conflict, lock_objects=False,
+           authorize_replay=None):
     from .spaces import SpaceService, hold_authority
     if not isinstance(key, str) or not _KEY.fullmatch(key):
         raise ValueError('invalid_idempotency_key')
@@ -55,6 +56,8 @@ def mutate(database, authorize, actor, operation, payload, key, execute, *, conf
                 {'space': space, 'actor': current.user_id, 'key': key}).mappings().one_or_none()
             if receipt:
                 if receipt['fingerprint'] != scoped_fingerprint: raise conflict()
+                if authorize_replay is not None:
+                    authorize_replay(connection, current, receipt['result'])
                 from .current_content import replay_receipt, check_retired
                 if operation in ('source.ingest_text','source.reindex'):
                     check_retired(connection, space, 'source_version', receipt['result']['id'])
