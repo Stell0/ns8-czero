@@ -8,7 +8,8 @@ import sys
 import time
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.exc import DBAPIError
 
 from czero_core.jobs import Handler, Registry
 from czero_core.worker import JobTimedOut, Worker, WORKER_LOCK
@@ -132,6 +133,52 @@ def test_actual_process_death_rolls_back_and_recovers_attempt(effects):
     assert worker.tick()==1
     assert find_job(queue,owner,job)['state']=='succeeded'
     assert [r['state'] for r in queue.job_runs(owner,job['id'])]==['succeeded','failed']
+
+
+def test_database_session_loss_ends_tick_before_reconnect(effects):
+    queue, owner = effects
+    disconnected = False
+    replacement_checkouts = []
+
+    def disconnect_once(connection, payload):
+        nonlocal disconnected
+        result = write_effect(connection, payload)
+        if not disconnected:
+            disconnected = True
+            connection.connection.driver_connection.close()
+            connection.execute(text('SELECT 1'))
+        return result
+
+    def record_checkout(*args):
+        if disconnected:
+            replacement_checkouts.append(True)
+
+    queue.registry.register(Handler('disconnect_once', disconnect_once))
+    interrupted = queue.enqueue(owner, 'disconnect_once', {}, 'session-loss')
+    waiting = queue.enqueue(owner, 'health', {}, 'waiting-after-session-loss')
+    worker = Worker(queue.database, queue.registry)
+    event.listen(queue.database.engine, 'checkout', record_checkout)
+    try:
+        with pytest.raises(DBAPIError) as error:
+            worker.tick()
+        assert error.value.connection_invalidated
+    finally:
+        event.remove(queue.database.engine, 'checkout', record_checkout)
+
+    assert not replacement_checkouts
+    assert find_job(queue, owner, interrupted)['state'] == 'running'
+    assert queue.job_runs(owner, interrupted['id'])[0]['state'] == 'running'
+    assert find_job(queue, owner, waiting)['state'] == 'queued'
+    with queue.database.engine.connect() as connection:
+        assert connection.execute(text('SELECT count(*) FROM c0_worker_effects')).scalar_one() == 0
+
+    assert worker.tick(max_jobs=1) == 1
+    assert find_job(queue, owner, interrupted)['error_code'] == 'interrupted'
+    assert queue.job_runs(owner, interrupted['id'])[0]['state'] == 'failed'
+    assert find_job(queue, owner, waiting)['state'] == 'succeeded'
+    force_due(queue, interrupted)
+    assert worker.tick() == 1
+    assert find_job(queue, owner, interrupted)['state'] == 'succeeded'
 
 
 def test_concurrent_real_processes_do_not_execute_same_job(effects):

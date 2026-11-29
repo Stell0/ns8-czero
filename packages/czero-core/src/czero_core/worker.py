@@ -112,6 +112,9 @@ class Worker:
                         finished_at = :now WHERE job_id = :id AND attempt = :attempt"""),
                         {"id":job["id"],"attempt":job["attempts"],"now":now})
         except (Exception,JobTimedOut) as error:
+            # The advisory lock belonged to the lost database session.
+            if connection.invalidated:
+                raise
             code = "timeout" if isinstance(error,JobTimedOut) else "handler_failed"
             with connection.begin():
                 self._fail(connection,job,code,datetime.now(timezone.utc))
@@ -149,7 +152,7 @@ class Worker:
                     processed += 1
                 return processed
             finally:
-                if locked:
+                if locked and not connection.invalidated:
                     try:
                         connection.rollback()
                         connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key":WORKER_LOCK})
