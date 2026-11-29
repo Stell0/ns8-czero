@@ -43,6 +43,15 @@ def record_payload(namespace,record):
                         'classification':record['classification'],'source_bindings':record['evidence']}}
 
 
+def _verification_annotation(namespace, record, page):
+    target = {'kind': 'wiki_revision', 'target_id': page['content']['id'],
+              'content_revision': page['revision'], 'namespace': 'verification'}
+    chunk_ids = dict.fromkeys(evidence['chunk_id'] for evidence in record['evidence'])
+    refs = [{'kind': 'chunk', 'id': chunk_id} for chunk_id in chunk_ids]
+    value = {'status': 'unverified', 'source_references': refs, 'extensions': {'managed_by': namespace}}
+    return target, value
+
+
 async def maintain(call,space,corpus,plan,state_path,*,apply=False,max_operations=30,forbidden=()):
     """call(name, args) executes supported MCP operations and raises on errors."""
     plan_hash=validate_plan(plan,corpus,forbidden)
@@ -91,11 +100,8 @@ async def maintain(call,space,corpus,plan,state_path,*,apply=False,max_operation
             atomic(path,state)
         # Verification remains unverified. Its source links become stale on
         # retirement; exact source citation reads still enforce current access.
-        target={'kind':'wiki_revision','target_id':current['content']['id'],
-                'content_revision':current['revision'],'namespace':'verification'}
+        target,value=_verification_annotation(plan['namespace'],record,current)
         annotation=await invoke('knowledge_annotations_get',target)
-        refs=[{'kind':'chunk','id':chunk_id} for chunk_id in dict.fromkeys(e['chunk_id'] for e in record['evidence'])]
-        value={'status':'unverified','source_references':refs,'extensions':{'managed_by':plan['namespace']}}
         if annotation['value']!=value:
             if annotation['revision']!=0:
                 raise RuntimeError('authored_or_concurrent_annotation_edit')
@@ -108,17 +114,53 @@ async def maintain(call,space,corpus,plan,state_path,*,apply=False,max_operation
     return {'applied':apply,'operations':operations,'plan_hash':plan_hash,'records':report}
 
 
-async def verify(call,space,corpus,plan,state_path):
-    validate_plan(plan,corpus)
-    state=json.loads(Path(state_path).read_text())
-    for r in plan['records']:
-        saved=state['records'][r['key']]
-        page=await call('wiki_pages_get',{'page_id':saved['id'],'space_id':space})
-        if (body_hash(page['content']['body'])!=saved['body_hash'] or page['content']['body']!=record_payload(plan['namespace'],r)['body']
-            or page['revision']!=saved['revision']):raise RuntimeError('layer_modified')
-        for e in r['evidence']:
-            c=await call('citations_get',{'chunk_id':e['chunk_id'],'space_id':space})
-            expected=next(c for d in corpus for c in d['chunks'] if c['chunk_id']==e['chunk_id'])
-            if e['quote'] not in c['body'] or any(c.get(k)!=expected[k] for k in ('source_id','version_id','document_id','content_hash','source_hash','body')):
+async def verify(call, space, corpus, plan, state_path):
+    plan_hash = validate_plan(plan, corpus)
+    namespace = plan['namespace']
+    try:
+        state = json.loads(Path(state_path).read_text())
+    except FileNotFoundError:
+        raise RuntimeError('layer_apply_incomplete') from None
+    if (state['space'], state['namespace']) != (space, namespace):
+        raise ValueError('managed_target_changed')
+    if state['pending'] is not None:
+        raise RuntimeError('uncertain_write_requires_apply_reconciliation')
+    if not state.get('plan_hash'):
+        raise RuntimeError('layer_apply_incomplete')
+    if state['plan_hash'] != plan_hash:
+        raise RuntimeError('layer_plan_not_applied')
+
+    docs = {document['id']: document for document in corpus}
+    citation_fields = ('chunk_id', 'source_id', 'version_id', 'document_id', 'content_hash',
+                       'source_hash', 'start_offset', 'end_offset', 'body')
+    for record in plan['records']:
+        saved = state['records'].get(record['key'])
+        if saved is None:
+            raise RuntimeError('layer_apply_incomplete')
+        data = record_payload(namespace, record)
+        page = await call('wiki_pages_get', {'page_id': saved['id'], 'space_id': space})
+        content = page['content']
+        title = data['title'].strip()  # Wiki stores the normalized title.
+        if (page['id'] != saved['id'] or page['deleted'] or page['slug'] != data['slug']
+                or page['title'] != title or content['title'] != title
+                or page['revision'] != saved['revision'] or content['metadata'] != data['metadata']
+                or content['body'] != data['body'] or body_hash(content['body']) != saved['body_hash']):
+            raise RuntimeError('layer_modified')
+
+        target, value = _verification_annotation(namespace, record, page)
+        annotation = await call('knowledge_annotations_get', {**target, 'space_id': space})
+        if annotation['revision'] == 0:
+            raise RuntimeError('layer_apply_incomplete')
+        # Preserve the exact citation error even when the annotation also changed.
+        for evidence in record['evidence']:
+            chunk_id = evidence['chunk_id']
+            expected = next(c for c in docs[evidence['document_id']]['chunks'] if c['chunk_id'] == chunk_id)
+            citation = await call('citations_get', {'chunk_id': chunk_id, 'space_id': space})
+            if (evidence['quote'] not in citation['body']
+                    or any(citation.get(field) != expected[field] for field in citation_fields)):
                 raise RuntimeError('layer_stale_or_unavailable')
-    return {'verified_current':len(plan['records']),'state_hash':digest(state)}
+        if annotation['value'] != value:
+            raise RuntimeError('authored_or_concurrent_annotation_edit')
+        if annotation['status'] != value['status']:
+            raise RuntimeError('layer_stale_or_unavailable')
+    return {'verified_current': len(plan['records']), 'state_hash': digest(state)}

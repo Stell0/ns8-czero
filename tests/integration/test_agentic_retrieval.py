@@ -16,6 +16,7 @@ sys.path[:0]=[str(ROOT/'scripts'),str(ROOT/'tests')]
 from agentic_retrieval.fixture import paired_fixture
 from agentic_retrieval.layer import maintain,verify,validate_plan
 from agentic_retrieval.runner import ReadBoundary
+from c0_ingest.client import C0
 from c0_ingest.errors import C0Error
 
 pytestmark=pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'),reason='disposable PostgreSQL required')
@@ -39,7 +40,13 @@ def test_paired_real_sources_readonly_semantics_idempotency_and_expired_support(
             assert again['records'][0]['action']=='unchanged'
             assert json.loads(state.read_text())==first
             assert await a.corpus()==await b.corpus()==corpus
-            await verify(b.api_call,b.space,corpus,plan,state)
+            state_before=state.read_bytes()
+            async with b.mcp('reader-denial') as client:
+                async def read(name,arguments):
+                    result=await client.call_tool(name,arguments)
+                    return C0.decode(name,result.model_dump(mode='json',by_alias=True,exclude_none=True))
+                assert (await verify(read,b.space,corpus,plan,state))['verified_current']==1
+            assert state.read_bytes()==state_before
             saved=first['records']['navigation']
             page=await b.api_call('wiki_pages_get',{'page_id':saved['id'],'space_id':b.space})
             target={'kind':'wiki_revision','target_id':page['content']['id'],
@@ -50,7 +57,9 @@ def test_paired_real_sources_readonly_semantics_idempotency_and_expired_support(
                 'expected_revision':annotation['revision'],'idempotency_key':'analyst-verification'}})
             with pytest.raises(RuntimeError,match='annotation_edit'):
                 await maintain(b.api_call,b.space,corpus,plan,state,apply=True)
-            assert await b.api_call('knowledge_annotations_get',target)==authored
+            with pytest.raises(RuntimeError,match='annotation_edit'):
+                await verify(b.api_call,b.space,corpus,plan,state)
+            assert state.read_bytes()==state_before and await b.api_call('knowledge_annotations_get',target)==authored
             async with b.mcp('reader-denial') as client:
                 tools=(await client.list_tools()).tools
                 assert all(t.annotations.read_only_hint for t in tools)
