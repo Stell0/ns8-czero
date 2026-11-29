@@ -39,13 +39,14 @@ def dataset_path(tmp_path):
 
 
 class Transport:
-    def __init__(self):
+    def __init__(self, *, with_support=False):
         self.sources = {}; self.versions = {}; self.documents = {}; self.chunks = {}; self.receipts = {}
         self.calls = []; self.write_calls = 0; self.fail_after_commit = False; self.fail_before_commit = False
         self.shared = False; self.role = 'editor'; self.account = 'account'; self.denied = False
         self.wiki = []; self.fallback = False; self.configured = True; self.coverage = True
         self.chunk_duplicates = True; self.queued = False; self.search_error = False; self.drift_on_search = False
         self.method = None
+        self.with_support = with_support
 
     def resource(self, uri):
         names = ('get_profile', 'spaces_get', 'sources_list', 'sources_get', 'wiki_pages_list',
@@ -61,6 +62,20 @@ class Transport:
         value = self.dispatch(name, args)
         return {'structuredContent': copy.deepcopy(value)}
 
+    def passage(self, source, chunk):
+        document = self.documents[chunk['document_id']]
+        version = self.versions[source]
+        body = chunk['body']
+        title = self.sources[source]['title']
+        fields = {key: chunk[key] for key in ('content_hash', 'start_offset', 'end_offset')}
+        return {'id': chunk['id'], 'kind': 'chunk', 'resource_id': source, 'revision': 1,
+                'title': title, 'excerpt': body, **fields, 'wiki': None, 'citation': {
+                    'chunk_id': chunk['id'], 'document_id': document['id'], 'source_id': source,
+                    'version_id': version['id'], 'version': 1, 'filename': 'original.txt',
+                    'media_type': 'text/plain', 'title': title, 'deleted': False, 'body': body,
+                    'locations': [], 'source_hash': version['content_hash'], 'text_hash': document['text_hash'],
+                    **fields}}
+
     def dispatch(self, name, args):
         if self.denied:
             raise C0Error('permission_denied')
@@ -71,10 +86,11 @@ class Transport:
         if name == 'sources_get': return self.sources[args['source_id']]
         if name == 'source_versions_list': return {'versions': [self.versions[args['source_id']]]}
         if name == 'documents_get': return next(d for d in self.documents.values() if d['version_id'] == args['version_id'])
-        if name == 'document_chunks_list': return {'chunks': [self.chunks[args['document_id']]]}
+        if name == 'document_chunks_list': return {'chunks': self.chunks[args['document_id']]}
         if name == 'knowledge_index_status':
             return {'configured': self.configured, 'profile_id': 'profile' if self.configured else None,
-                    'generation': 1, 'model': 'synthetic', 'indexed': len(self.chunks) if self.coverage else 0}
+                    'generation': 1, 'model': 'synthetic',
+                    'indexed': sum(len(chunks) for chunks in self.chunks.values()) if self.coverage else 0}
         if name == 'sources_ingest_text':
             self.write_calls += 1
             if self.fail_before_commit:
@@ -87,8 +103,13 @@ class Transport:
             self.versions[source] = {'id': version, 'source_id': source, 'content_hash': digest(request['body'].encode()),
                                      'state': 'queued' if self.queued else 'ready'}
             self.documents[doc] = {'id': doc, 'version_id': version, 'body': request['body'], 'text_hash': digest(request['body'].encode())}
-            self.chunks[doc] = {'id': 'chunk-' + source, 'document_id': doc, 'body': request['body'],
-                                'content_hash': digest(request['body'].encode()), 'start_offset': 0, 'end_offset': len(request['body'])}
+            body = request['body']
+            bounds = (0, body.index(' '), len(body)) if self.with_support and source == 'source-b' else (0, len(body))
+            self.chunks[doc] = [
+                {'id': 'chunk-' + source + suffix, 'document_id': doc, 'body': body[start:end],
+                 'content_hash': digest(body[start:end].encode()), 'start_offset': start, 'end_offset': end}
+                for suffix, start, end in zip(('', '-support'), bounds, bounds[1:])
+            ]
             self.receipts[key] = self.versions[source]
             if self.fail_after_commit:
                 self.fail_after_commit = False
@@ -101,9 +122,10 @@ class Transport:
             mode = args['options']['mode']; rerank = args['options']['rerank']
             hits = []
             for key in ('b', 'b', 'a') if self.chunk_duplicates else ('b', 'a'):
-                source = 'source-' + key; doc = self.documents['doc-' + source]; chunk = self.chunks[doc['id']]
-                hits.append({'id': chunk['id'], 'kind': 'chunk', 'score': .4, 'citation': {
-                    **chunk, 'chunk_id': chunk['id'], 'source_id': source, 'version_id': doc['version_id']}})
+                source = 'source-' + key
+                primary, *support = self.chunks['doc-' + source]
+                hits.append({**self.passage(source, primary), 'score': .4,
+                             'supporting_passages': [self.passage(source, chunk) for chunk in support]})
             if self.drift_on_search: self.sources['source-c']['revision'] += 1
             return {'hits': hits, 'retrieval_method': self.method or ('text' if self.fallback else mode + ('+' + rerank if rerank != 'off' else '')),
                     'fallback_reason': 'embedding_timeout' if self.fallback else None,
@@ -125,6 +147,15 @@ def prepared(dataset_path, tmp_path):
     path = tmp_path / 'manifest.json'
     manifest = ingest(api, dataset, path, attempts=1, seconds=0, index_attempts=1)
     return dataset, api, path, manifest
+
+
+@pytest.fixture
+def prepared_with_support(dataset_path, tmp_path):
+    dataset = load(dataset_path)
+    api = client(Transport(with_support=True))
+    manifest = ingest(api, dataset, tmp_path / 'manifest.json', attempts=1, seconds=0, index_attempts=1)
+    assert manifest['index']['coverage_ready']
+    return dataset, api, manifest
 
 
 def test_dataset_format_fingerprint_and_grades(dataset_path):
@@ -219,7 +250,7 @@ def test_corpus_drift_rejected(prepared, drift):
     if drift == 'changed': transport.documents['doc-source-a']['body'] = 'changed'
     if drift == 'unready': transport.versions['source-a']['state'] = 'queued'
     if drift == 'metadata': transport.sources['source-a']['metadata']['content_sha256'] = 'changed'
-    if drift == 'chunk': transport.chunks['doc-source-a']['id'] = 'changed'
+    if drift == 'chunk': transport.chunks['doc-source-a'][0]['id'] = 'changed'
     if drift == 'wiki': transport.wiki = [{'id': 'unrelated'}]
     if drift == 'revision': transport.sources['source-a']['revision'] += 1
     with pytest.raises(C0Error): check(api, dataset, manifest)
@@ -279,6 +310,47 @@ def test_drift_during_queries_invalidates_run(prepared, tmp_path):
     with pytest.raises(C0Error): evaluate(api, dataset, manifest, tmp_path / 'runs')
     result = read(next((tmp_path / 'runs/scifact').iterdir()) / 'summary.json')
     assert not result['comparison_valid'] and not result['corpus_valid']
+
+
+@pytest.mark.parametrize(('modes', 'boundary'), [
+    (['text'], 2), (['text'], 3), (['text', 'semantic'], 4),
+], ids=['before-text', 'after-text', 'before-unavailable-semantic'])
+def test_transient_index_drift_invalidates_all_scores(prepared, tmp_path, monkeypatch, modes, boundary):
+    dataset, api, _, manifest = prepared
+    original = api.transport.dispatch
+    corpus_checks = 0
+
+    def dispatch(name, args):
+        nonlocal corpus_checks
+        result = original(name, args)
+        # The initial full corpus check comes first; later checks bound search modes.
+        if name == 'wiki_pages_list':
+            corpus_checks += 1
+        if name == 'knowledge_index_status' and corpus_checks == boundary:
+            return {**result, 'indexed': 0}
+        return result
+
+    monkeypatch.setattr(api.transport, 'dispatch', dispatch)
+    with pytest.raises(C0Error, match='profile/coverage changed'):
+        evaluate(api, dataset, manifest, tmp_path / 'runs', modes=modes)
+    result = read(next((tmp_path / 'runs/scifact').iterdir()) / 'summary.json')
+    assert not result['comparison_valid'] and not result['corpus_valid']
+    assert result['issues'] and result['index_before']['coverage_ready']
+    assert set(result['modes']) == {f'{mode}+off' for mode in modes}
+    assert all(entry['status'] == 'invalid_run' and entry['metrics'] is None for entry in result['modes'].values())
+
+
+@pytest.mark.parametrize('configured', [True, False], ids=['incomplete', 'unconfigured'])
+def test_stable_unavailable_embeddings_preserve_ordinary_text(prepared, tmp_path, configured):
+    dataset, api, _, manifest = prepared
+    api.transport.configured = configured
+    api.transport.coverage = False
+    result = evaluate(api, dataset, manifest, tmp_path / 'runs', modes=['text', 'semantic'])
+    assert result['corpus_valid'] and not result['comparison_valid'] and not result['issues']
+    assert result['modes']['text+off']['status'] == 'valid'
+    assert result['modes']['text+off']['metrics']['recall_at_10'] == 1
+    assert result['modes']['semantic+off']['status'] == 'unavailable'
+    assert result['modes']['semantic+off']['metrics'] is None
 
 
 def test_metrics_exact_linear_graded_and_empty():
@@ -353,6 +425,45 @@ def test_citation_tampering_and_reranking(prepared, tmp_path):
         return result
     api.transport.dispatch = corrupt
     with pytest.raises(C0Error): evaluate(api, dataset, manifest, tmp_path / 'bad-citation', modes=['text'])
+
+
+def test_scores_verified_primary_and_supporting_citations(prepared_with_support, tmp_path):
+    dataset, api, manifest = prepared_with_support
+    result = evaluate(api, dataset, manifest, tmp_path / 'runs', modes=['text'])
+    assert result['comparison_valid']
+    assert result['modes']['text+off']['metrics']['recall_at_10'] == 1
+    output = next((tmp_path / 'runs/scifact').iterdir())
+    hits = json.loads((output / 'rankings.jsonl').read_text())['raw_hits']
+    primary = hits[0]['citation']
+    supporting = hits[0]['supporting_passages'][0]['citation']
+    assert (primary['body'], supporting['body']) == ('Second', ' original body')
+    assert primary['content_hash'] != supporting['content_hash']
+    assert primary['source_hash'] == supporting['source_hash'] == manifest['documents']['b']['content_hash']
+
+
+@pytest.mark.parametrize('field', ['content_hash', 'source_hash', 'text_hash', 'body'])
+@pytest.mark.parametrize('supporting', [False, True], ids=['primary', 'supporting'])
+def test_mismatched_citation_evidence_invalidates_all_scores(prepared_with_support, tmp_path, monkeypatch, supporting, field):
+    dataset, api, manifest = prepared_with_support
+    original = api.transport.dispatch
+
+    def dispatch(name, args):
+        result = original(name, args)
+        if name == 'knowledge_search' and args['options']['mode'] == 'semantic':
+            hit = result['hits'][0]
+            passage = hit['supporting_passages'][0] if supporting else hit
+            passage['citation'][field] = '0' * 64
+        return result
+
+    monkeypatch.setattr(api.transport, 'dispatch', dispatch)
+    with pytest.raises(C0Error, match='citation differs from verified chunk'):
+        evaluate(api, dataset, manifest, tmp_path / 'runs', modes=['text', 'semantic'])
+    output = next((tmp_path / 'runs/scifact').iterdir())
+    result = read(output / 'summary.json')
+    assert not result['comparison_valid'] and not result['corpus_valid']
+    assert set(result['modes']) == {'text+off', 'semantic+off'}
+    assert all(entry['status'] == 'invalid_run' and entry['metrics'] is None for entry in result['modes'].values())
+    assert json.loads((output / 'rankings.jsonl').read_text())['selection'] == 'text+off'
 
 
 def test_atomic_download_cache(dataset_path, tmp_path, monkeypatch):
