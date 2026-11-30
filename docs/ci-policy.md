@@ -135,6 +135,10 @@ destination. The two moving aliases share one queue, and each manual module
 version has its own queue. The publisher reads the current ref and existing
 version aliases after entering its queue. Git release tag names `main` and
 `latest` are reserved for the moving aliases. Validation runs independently.
+Drain runs that can still publish moving aliases under the previous workflow
+before relying on the queue. Reruns and manual tags on historical sources use
+their original workflow. Serialize historical publications for the same tag
+if those sources predate the queue.
 
 Release-relevant merges on the original C0 repository run full acceptance on
 `main`, even when the PR qualified for fast presentation checks. Reviewed

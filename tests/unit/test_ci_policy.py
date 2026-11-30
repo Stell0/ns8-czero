@@ -167,6 +167,7 @@ def test_completed_job_log_reader_allows_then_strips_terminal_escapes(monkeypatc
 
 @pytest.mark.parametrize('later_path,publication_state,reason', [
     ('README.md', 'not_published', None),
+    ('README.md', 'wrong_latest', None),
     ('README.md', 'published', 'main_aliases_advanced'),
     ('README.md', 'interrupted', 'main_aliases_advanced'),
     ('app.py', 'published', 'main_runtime_advanced'),
@@ -216,7 +217,10 @@ def test_main_publication_cannot_replace_a_newer_source(tmp_path, monkeypatch, l
             return json.dumps({'Tags': tags})
         if args[:2] == ['skopeo', 'inspect']:
             digest = registry[args[-1]]
-            return json.dumps({'Digest': digest, 'Labels': {'org.opencontainers.image.revision': revisions[digest]}})
+            revision = revisions[digest]
+            if publication_state == 'wrong_latest' and args[-1].endswith(':latest'):
+                revision = current
+            return json.dumps({'Digest': digest, 'Labels': {'org.opencontainers.image.revision': revision}})
         return actual_output(args, **kwargs)
     interrupt_later = publication_state == 'interrupted'
 
@@ -231,7 +235,7 @@ def test_main_publication_cannot_replace_a_newer_source(tmp_path, monkeypatch, l
         return actual_run(args, **kwargs)
     monkeypatch.setattr(subprocess,'check_output',output)
     monkeypatch.setattr(subprocess,'run',run)
-    if publication_state != 'not_published':
+    if publication_state in {'published', 'interrupted'}:
         select_candidate(source, current, 'd')
         if interrupt_later:
             with pytest.raises(subprocess.CalledProcessError):
@@ -252,6 +256,11 @@ def test_main_publication_cannot_replace_a_newer_source(tmp_path, monkeypatch, l
         assert publication['canonical_aliases_verified'] is False
         assert not copies
         assert registry == previous
+    elif publication_state == 'wrong_latest':
+        with pytest.raises(SystemExit, match='latest already points to a different image'):
+            runpy.run_path(str(root/'scripts/promote-ci-images.py'))
+        assert not Path('main-publication.json').exists()
+        return
     else:
         runpy.run_path(str(root/'scripts/promote-ci-images.py'))
         assert len(copies) == 6

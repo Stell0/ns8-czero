@@ -98,7 +98,7 @@ for image in images:
         if destination not in existing:
             subprocess.run(['skopeo', 'copy', '--all', '--preserve-digests',
                 repository + '@' + image['digest'], destination], check=True)
-    verify_alias(repository + ':' + (tag or 'main'), image)
+        verify_alias(destination, image)
 Path('main-publication.json').write_text(json.dumps({'source': proof['source'], 'images': candidate['images'],
     'publication_ref_commit': current, 'documentation_descendant': current != proof['source'],
     'aliases': [tag] if tag else ['main', 'latest'], 'canonical_aliases_verified': True}, indent=2)+'\n')
