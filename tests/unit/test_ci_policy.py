@@ -574,8 +574,20 @@ def test_native_ci_runs_rocky_browser_suite_without_screenshot_publishing(tmp_pa
     import yaml
 
     root = Path(__file__).parents[2]
-    jobs = yaml.safe_load((root / '.github/workflows/test-module.yml').read_text())['jobs']
-    assert all(job['with']['run_ui_tests'] is False for job in jobs.values())
+    workflow = yaml.load((root / '.github/workflows/test-module.yml').read_text(), Loader=yaml.BaseLoader)
+    validation = yaml.safe_load((root / '.github/workflows/validate.yml').read_text())['jobs']['native']
+    assert validation['with']['disable_screenshot_publishing'] is True
+    assert 'pull-requests' not in validation['permissions'] and 'pull-requests' not in workflow['permissions']
+    assert workflow['jobs']['debian']['with']['run_ui_tests'] == 'false'
+    assert 'disable_screenshot_publishing' not in workflow['on']['workflow_dispatch']['inputs']
+    assert workflow['on']['workflow_call']['inputs']['disable_screenshot_publishing']['default'] == 'false'
+    rocky = workflow['jobs']['rocky']
+    wrapper = root / 'tests/run-native-browser.sh'
+    assert rocky['with']['script'] == "${{ inputs.disable_screenshot_publishing && 'tests/run-native-browser.sh' || '' }}"
+    assert rocky['with']['run_ui_tests'] == '${{ !inputs.disable_screenshot_publishing }}'
+    runner_ref = rocky['uses'].rsplit('@', 1)[1]
+    assert rocky['with']['ci_actions_ref'] == runner_ref
+    assert runner_ref in wrapper.read_text()
     curl = tmp_path / 'curl'
     curl.write_text("""#!/bin/sh
 test "$1" = --output || exit 1
@@ -589,9 +601,8 @@ EOF
     monkeypatch.setenv('PATH', f"{tmp_path}:{os.environ['PATH']}")
     monkeypatch.setenv('RUN_UI_TESTS', 'false')
 
-    rocky = jobs['rocky']['with']
-    args = ['disposable.invalid', 'ghcr.io/example/czero:ci', *rocky['args'].split()]
-    result = subprocess.run(['bash', rocky['script'], *args], cwd=root, capture_output=True, text=True)
+    args = ['disposable.invalid', 'ghcr.io/example/czero:ci', *rocky['with']['args'].split()]
+    result = subprocess.run(['bash', str(wrapper), *args], cwd=root, capture_output=True, text=True)
     assert result.returncode == 23
     assert result.stdout.splitlines() == args
 
