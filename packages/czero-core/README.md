@@ -146,6 +146,46 @@ Schema0033 introduced six coordination tables; later migrations add current-publ
 
 Search remains read-only. The external `compilation_client.feedback_after_answer` helper can separately queue one bounded proposal when enabled feedback policy and actual Read+Write permit it; it never publishes. See the [LLM Wiki guide](../../docs/llm-wiki.md), [compiler contracts](../../docs/knowledge-compilation/CONTRACTS.md), [operations](../../docs/knowledge-compilation/OPERATIONS.md) and [quality results](../../docs/knowledge-compilation/RESULTS.md).
 
+### Compilation integrity upgrade preflight
+
+Before upgrading to `0050_compilation_integrity`, run this read-only check on
+a restored copy of the predecessor database. Both invalid counts must be zero.
+The upgrade converts in-range legacy counter strings to JSON integers with the
+same value. It rechecks the tables under lock and retains the predecessor revision
+and recorded spend if validation fails.
+
+```sql
+BEGIN READ ONLY;
+SELECT (
+    SELECT count(*) FROM c0_compilation_dependencies
+    WHERE NOT ((start_offset IS NULL AND end_offset IS NULL)
+        OR (start_offset IS NOT NULL AND end_offset IS NOT NULL
+            AND start_offset >= 0 AND end_offset > start_offset))
+) AS invalid_dependency_offsets,
+count(*) FILTER (WHERE counters.invalid) AS invalid_budget_rows,
+count(*) FILTER (WHERE counters.legacy_string AND NOT counters.invalid)
+    AS normalizable_budget_rows
+FROM c0_compilation_runs AS runs
+CROSS JOIN LATERAL (
+    SELECT bool_or(CASE
+        WHEN jsonb_typeof(runs.data->fields.name) IN ('number', 'string')
+            AND pg_input_is_valid(runs.data->>fields.name, 'bigint')
+        THEN (runs.data->>fields.name)::bigint NOT BETWEEN 0 AND fields.maximum
+        ELSE true END) AS invalid,
+        bool_or(jsonb_typeof(runs.data->fields.name) = 'string') AS legacy_string
+    FROM (VALUES ('requests', 1000000::bigint), ('charged_tokens', 1000000000000),
+        ('observed_tokens', 1000000000000), ('unknown_requests', 1000000))
+        AS fields(name, maximum)
+) AS counters
+WHERE runs.state = 'budget';
+COMMIT;
+```
+
+Recover a partial span only when the exact retained chunk and surviving offset
+establish the missing endpoint. Recover an unknown counter only from the
+authoritative reservation and reconciliation records for its budget window.
+Preserve the backup and resolve any ambiguous rows before retrying the upgrade.
+
 ## Private extraction units (0.37.0)
 
 Version 0.37.0 adds private extraction staging and schema 0030.
