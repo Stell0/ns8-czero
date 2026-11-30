@@ -14,22 +14,23 @@ from 149 review reports with independent validation and proposed 526 tasks.
 The consolidation audit covers M22–M28 at the earlier source
 `6892d4361d5b3ad372f3f271e415aa5332e97509`. Its findings and the
 distributed review have separate identifiers and acceptance evidence.
-[Consolidation audit](https://github.com/Stell0/ns8-czero/pull/183) ·
+[Consolidation audit](CONSOLIDATION_AUDIT.md) ·
 [Roadmap](PLAN.md#roadmap)
 
 The implementation and acceptance record belongs to the remediation ledger.
-Follow the individual remediation pull requests for exact source and check
-results. Their closure requires the protected gate on the reviewed source.
+Follow the remediation pull requests for source and check results. When a
+successor or bucket carries a fix, the original discussion links to its
+landing PR and protected gate.
 [CI artifact minimization](https://github.com/Stell0/ns8-czero/pull/185) ·
 [Compiler approval hold](https://github.com/Stell0/ns8-czero/pull/206) ·
 [Public GitHub collection](https://github.com/Stell0/ns8-czero/pull/192) ·
 [Git version checker](https://github.com/Stell0/ns8-czero/pull/215) ·
-[Compiler provider guidance](https://github.com/Stell0/ns8-czero/pull/189) ·
-[Source revision fencing](https://github.com/Stell0/ns8-czero/pull/190) ·
+[Compiler provider guidance](https://github.com/Stell0/ns8-czero/pull/230) ·
+[Source revision fencing](https://github.com/Stell0/ns8-czero/pull/235) ·
 [Drive authority](https://github.com/Stell0/ns8-czero/pull/214) ·
-[Worker session ownership](https://github.com/Stell0/ns8-czero/pull/193) ·
+[Worker session ownership](https://github.com/Stell0/ns8-czero/pull/237) ·
 [Project snapshot media](https://github.com/Stell0/ns8-czero/pull/194) ·
-[Due schedule isolation](https://github.com/Stell0/ns8-czero/pull/195) ·
+[Due schedule isolation](https://github.com/Stell0/ns8-czero/pull/243) ·
 [Native extraction settings](https://github.com/Stell0/ns8-czero/pull/196) ·
 [Canonical publication order](https://github.com/Stell0/ns8-czero/pull/197) ·
 [Drive configuration authority](https://github.com/Stell0/ns8-czero/pull/224) ·

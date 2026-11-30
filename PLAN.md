@@ -12,16 +12,18 @@ roadmap.
 
 ## Current baseline
 
+The table records the 29 November evidence cut.
+
 | Layer | Recorded state |
 | --- | --- |
 | Audited upstream | `6892d4361d5b3ad372f3f271e415aa5332e97509` (merge of #181) |
-| Main producer | Released Core 0.55.0, schema `0048_consent_flows`, source `a85dac044bc4b38e0bb581111cda4a04a104124a` |
-| Reference app | App 0.70.0 pins released Core 0.55.0. [PR #179 passed full released-consumer and native acceptance](https://github.com/Stell0/ns8-czero/actions/runs/46148996526). |
-| Current installed baseline | Two visible modules reported App 0.70.0 / Core 0.55.0 / schema `0048_consent_flows`. Their three installed digests matched [main run 46153946906](https://github.com/Stell0/ns8-czero/actions/runs/46153946906). |
-| Module release | [0.1.0-testing.1](https://github.com/Stell0/ns8-czero/releases/tag/0.1.0-testing.1) is an earlier numbered prerelease. The current immutable candidate has full native evidence. Stable module and public plugin release readiness remain open. |
+| Core release at audit | Core 0.55.0, schema `0048_consent_flows`, source `a85dac044bc4b38e0bb581111cda4a04a104124a` |
+| Reference app at audit | App 0.70.0 pinned released Core 0.55.0. [PR #179 passed full released-consumer and native acceptance](https://github.com/Stell0/ns8-czero/actions/runs/46148996526). |
+| Installed baseline at audit | Two visible modules reported App 0.70.0 / Core 0.55.0 / schema `0048_consent_flows`. Their three installed digests matched [main run 46153946906](https://github.com/Stell0/ns8-czero/actions/runs/46153946906). |
+| Module release | The audit recorded [0.1.0-testing.1](https://github.com/Stell0/ns8-czero/releases/tag/0.1.0-testing.1). The immutable candidate above has full native evidence. S02 tracks later numbered candidates. Stable module and public plugin release readiness remain open. |
 
 See the [installed digest and rollout record](CONSOLIDATION_AUDIT.md#current-read-only-inventory)
-for the four historical rollout receipts and current two-module inventory.
+for the four historical rollout receipts and the inventory observed on 29 November.
 The [0.53.0 monitoring deployment](https://github.com/Stell0/ns8-czero/blob/06896a2eb47e5c1aba0ef1016992983ef460a99e/PLAN.md#installed-monitoring-baseline)
 remains preserved as predecessor evidence.
 

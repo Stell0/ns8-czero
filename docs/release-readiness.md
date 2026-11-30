@@ -4,7 +4,8 @@
 
 C0 remains a development candidate: no stable NS8 module release or public OpenAI listing is claimed. Documentation, source/native acceptance, independent Core publication, released-consumer adoption, installed runtime, packaged-skill web use and unattended host execution are separate gates. Use [PLAN](../PLAN.md) for exact accepted sources and installed image identities.
 
-App 0.70.0 pins released Core 0.55.0 and schema `0048_consent_flows`.
+The 29 November audit recorded App 0.70.0 with released Core 0.55.0 and
+schema `0048_consent_flows`.
 See the [audited source and installed evidence](../CONSOLIDATION_AUDIT.md#source-publication-and-installation)
 and the [verified development image](installation-candidate.md). The earlier
 [0.1.0-testing.1 prerelease](https://github.com/Stell0/ns8-czero/releases/tag/0.1.0-testing.1)

@@ -2,7 +2,7 @@
 
 C0 has no stable NS8 module release. Select an immutable candidate whose actual full/native acceptance passes and whose features fit your use. Moving `main`/`latest` tags are development channels. Do not infer installed features from the newest source manifest or from a documentation merge.
 
-## Current verified candidate
+## Verified candidate from the 29 November audit
 
 [Main run 46153946906](https://github.com/Stell0/ns8-czero/actions/runs/46153946906)
 passed full Debian 13 upgrade, Rocky Linux 9 installation, artifact audit
