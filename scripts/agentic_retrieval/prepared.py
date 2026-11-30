@@ -5,6 +5,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
+from .audit import load_study_episodes
 from .protocol import digest,validate_corpus,validate_questions
 from .layer import validate_plan
 
@@ -76,7 +77,9 @@ def load_prepared(directory,corpus):
                 for e in alternatives:bind(e)
     for r in layer['records']:
         for e in r['evidence']:bind(e)
-    exposed=any(directory.glob('validation-*/runner.json')) or any(directory.glob('sealed-*/runner.json'))
+    # Interruption can leave a reservation even when the runner never saves its proof.
+    exposed = (any(key.startswith(('validation-', 'sealed-')) for key in load_study_episodes(directory))
+               or any(directory.glob('validation-*/runner.json')) or any(directory.glob('sealed-*/runner.json')))
     for q in rebound:
         if exposed:q['previously_exposed']=True;q['split']='development'
     validate_questions(rebound,corpus);validate_plan(layer,corpus)

@@ -12,6 +12,21 @@ def _ledger_object(pairs):
     return value
 
 
+def load_study_episodes(output):
+    path = output / 'ledger.json'
+    if not path.exists():
+        return {}
+    ledger = json.loads(path.read_text(), object_pairs_hook=_ledger_object)
+    if not isinstance(ledger, dict) or not isinstance(ledger.get('episodes'), dict):
+        raise ValueError('audit_invalid_study_ledger')
+    episodes = ledger['episodes']
+    for entry in episodes.values():
+        if (not isinstance(entry, dict)
+                or entry.get('status') not in ('measured', 'runner_failure', 'completed', 'builder_failure', 'started')):
+            raise ValueError('audit_invalid_study_ledger')
+    return episodes
+
+
 def answer_audit(output, reviews):
     output = Path(output)
     corpus = json.loads((output/'corpus.json').read_text())
@@ -29,18 +44,8 @@ def answer_audit(output, reviews):
     questions_by_id = {question['id']:question for question in questions}
     if len(questions_by_id) != len(questions):
         raise ValueError('audit_duplicate_frozen_question')
-    completed = {}
-    ledger_path = output/'ledger.json'
-    if ledger_path.exists():
-        ledger = json.loads(ledger_path.read_text(),object_pairs_hook=_ledger_object)
-        if not isinstance(ledger,dict) or not isinstance(ledger.get('episodes'),dict):
-            raise ValueError('audit_invalid_study_ledger')
-        for name, entry in ledger['episodes'].items():
-            status = entry.get('status') if isinstance(entry,dict) else None
-            if status in ('measured','runner_failure'):
-                completed[name] = status
-            elif status not in ('completed','builder_failure','started'):
-                raise ValueError('audit_invalid_study_ledger')
+    completed = {name: entry['status'] for name, entry in load_study_episodes(output).items()
+                 if entry['status'] in ('measured', 'runner_failure')}
     config = protocol['config']
     # Early version-one studies used the optimization loop with no exploratory mode.
     mode = config.get('mode','optimize')

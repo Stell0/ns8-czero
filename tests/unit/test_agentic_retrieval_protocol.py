@@ -423,7 +423,8 @@ def test_wiki_hits_without_original_citations_do_not_break_or_earn_evidence_cred
     assert grade(q,final,calls,corpus)['invalid_citations']==1
 
 
-def test_prepared_import_rebinds_only_exact_sources_and_preserves_sealed_partitions(tmp_path):
+@pytest.mark.parametrize('exposure', ['runner', 'validation', 'sealed', 'invalid-ledger'])
+def test_prepared_import_rebinds_only_exact_sources_and_preserves_sealed_partitions(tmp_path, exposure):
     from agentic_retrieval.prepared import load_prepared
     corpus,q,plan=fixture();q['split']='sealed'
     (tmp_path/'initial-layer-builder').mkdir()
@@ -438,9 +439,21 @@ def test_prepared_import_rebinds_only_exact_sources_and_preserves_sealed_partiti
     assert proof['only_identity_bindings_changed']
     changed[0]['version']='other'
     with pytest.raises(ValueError,match='metadata'):load_prepared(tmp_path,changed)
-    exposed=tmp_path/'sealed-0-raw-question-a-0';exposed.mkdir();(exposed/'runner.json').write_text('{}')
+    if exposure == 'invalid-ledger':
+        (tmp_path / 'ledger.json').write_text(json.dumps({'episodes': []}))
+        with pytest.raises(ValueError, match='invalid_study_ledger'):
+            load_prepared(tmp_path, corpus)
+        return
+    if exposure == 'runner':
+        exposed = tmp_path / 'sealed-0-raw-question-a-0'
+        exposed.mkdir()
+        (exposed / 'runner.json').write_text('{}')
+    else:
+        budget = Budget(tmp_path / 'ledger.json', {'sessions': 1, 'tokens': 1000, 'seconds': 10})
+        assert budget.reserve(f'{exposure}-0-raw-question-a-0')
     questions,_,proof=load_prepared(tmp_path,corpus)
-    assert questions[0]['split']=='development' and proof['previous_test_exposure']
+    assert questions[0]['split']=='development' and questions[0]['previously_exposed']
+    assert proof['previous_test_exposure']
 
 
 def test_standalone_audited_label_freeze_and_maintenance_status_need_no_model_or_credentials(tmp_path):
