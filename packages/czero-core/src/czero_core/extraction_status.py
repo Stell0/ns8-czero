@@ -16,7 +16,7 @@ def page(limit, offset):
 def progress(queue, actor, source_id):
     from .extraction_queue import RUN_SUMMARY_COLUMNS
 
-    with queue.database.engine.connect() as c:
+    with queue.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as c:
         current = queue._space_authorize(c, actor)
         row = c.execute(text(f'''SELECT s.id AS source_id, s.current_version_id,
             v.id AS source_version_id, v.generation, v.state AS version_state, v.error_code AS version_error,
@@ -56,7 +56,7 @@ def progress(queue, actor, source_id):
 def reconciliation(queue, actor, *, limit=50, offset=0):
     """Dry-run inspection of current publication and the most recent technical version."""
     page(limit, offset)
-    with queue.database.engine.connect() as c:
+    with queue.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as c:
         current = queue._space_authorize(c, actor)
         can_recover = current.role is not Role.READER and (
             current.delegated_scopes is None or 'c0:write' in current.delegated_scopes)
@@ -163,7 +163,7 @@ def units(queue, actor, run_id, *, limit=50, offset=0):
     from .extraction_queue import LIVE_RUNS, RUN_SUMMARY_COLUMNS
 
     page(limit,offset)
-    with queue.database.engine.connect() as c:
+    with queue.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as c:
         current=queue._space_authorize(c,actor,Role.ADMIN)
         rows = c.execute(text(f'''SELECT {RUN_SUMMARY_COLUMNS}, r.profile, v.source_id,
             statement_timestamp() AS checked_at, u.*
