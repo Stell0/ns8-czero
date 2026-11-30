@@ -170,6 +170,7 @@ jobs:
       source: ${{ needs.classify.outputs.source }}
       image_url: ${{ needs.classify.outputs.image_url }}
       image_tag: ${{ needs.classify.outputs.image_tag }}
+      disable_screenshot_publishing: true
   artifacts:
     needs: [classify, images, native]
     if: needs.classify.outputs.mode == 'full'
