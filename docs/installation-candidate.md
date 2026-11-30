@@ -2,26 +2,25 @@
 
 C0 has no stable NS8 module release. Select an immutable candidate whose actual full/native acceptance passes and whose features fit your use. Moving `main`/`latest` tags are development channels. Do not infer installed features from the newest source manifest or from a documentation merge.
 
-## Verified candidate from the 29 November audit
+## Verified numbered testing release
 
-[Main run 46153946906](https://github.com/Stell0/ns8-czero/actions/runs/46153946906)
-passed full Debian 13 upgrade, Rocky Linux 9 installation, artifact audit
-and canonical publication from `666dbbff98669aecf4bb348b66cea51030d94a08`.
-It selects App 0.70.0, released Core 0.55.0 and schema `0048_consent_flows`.
-The [audit](../CONSOLIDATION_AUDIT.md#current-read-only-inventory) records the
-three immutable installed image digests.
+[0.1.0-testing.10](https://github.com/Stell0/ns8-czero/releases/tag/0.1.0-testing.10)
+comes from `401cb7d5e0de24e0775a328347a202eec7c8e796`. Its
+[validation and publication run](https://github.com/Stell0/ns8-czero/actions/runs/46508168847)
+passed Debian 13 upgrade, Rocky Linux 9 installation, artifact audit and
+testing-release publication. The release receipt records the module digest.
 
 From the NS8 leader, replace `<node-id>` with your selected node:
 
 ```sh
-add-module ghcr.io/stell0/czero:ci-666dbbff98669aecf4bb348b66cea51030d94a08-46153946906-1 <node-id>
+add-module ghcr.io/stell0/czero:0.1.0-testing.10 <node-id>
 ```
 
 Follow [Administration](administration.md) for HTTPS, hostname, sign-in provider,
 user domain and owner setup. Existing instances need a supported backup and an
 authorized update. Keep module, app and database images from the same accepted
-set. The [earlier numbered prerelease](https://github.com/Stell0/ns8-czero/releases/tag/0.1.0-testing.1)
-has its own source and image set.
+set. The [29 November audit](../CONSOLIDATION_AUDIT.md#current-read-only-inventory)
+records the installed digests for an earlier App 0.70.0 image set.
 
 ## Released-consumer candidate
 

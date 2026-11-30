@@ -21,9 +21,9 @@ merged as `58efd7976157fff6e7b53caf10e5f9a2d8b2f76d`. The
 already points to `6892d4361d5b3ad372f3f271e415aa5332e97509` and cites
 [successful full source validation](https://github.com/Stell0/ns8-czero/actions/runs/46256256591).
 The [tag image validation](https://github.com/Stell0/ns8-czero/actions/runs/46261327669)
-was still running at the planning cut. Verify its completed artifacts and
-current registry aliases before selecting this pair. The lightweight tag is
-separate from acceptance of the new automatic publisher.
+subsequently passed. The automatic publisher also produced
+[0.1.0-testing.10](https://github.com/Stell0/ns8-czero/releases/tag/0.1.0-testing.10)
+from the [accepted hosted-app update source](https://github.com/Stell0/ns8-czero/actions/runs/46508168847).
 
 ## Dependencies and access
 
@@ -45,9 +45,9 @@ separate from acceptance of the new automatic publisher.
 
 - [ ] Resolve available testing tags to immutable commits. Compare each
   required behavior, released Core pin/schema, hosting contract and supported
-  predecessor against R1/R2. Assess `0.1.0-testing.2` first. Use the earlier
-  prerelease only for a justified narrower scope. Record the owner's approved
-  reuse or a bounded reason for a new tag.
+  predecessor against R1/R2. Assess the newest verified numbered candidate
+  that fits the required scope. Record the owner's approved reuse or a bounded
+  reason for a new tag.
 - [ ] For a new tag, freeze the exact merged C0 source and show the release
   owner its required native, scan, image and rollback evidence. Run
   `python scripts/verify-promotion.py --source <exact-source-sha> --full`
@@ -82,7 +82,10 @@ separate from acceptance of the new automatic publisher.
   the [Support plan](support-integration-plan.md#execution-order). Verify
   TLS, the dedicated test group and both hosted routes, and compare C0 and
   Support installed digests with the release records. Record supported backup
-  proof before change. Start paused and enable only approved fixture paths.
+  proof before change. Use the supported [hosted app pin](custom-applications.md#updates-and-recovery)
+  to keep the selected Support digest out of nightly replacement. Confirm the
+  pin and running digest before the journeys. Start paused and enable only
+  approved fixture paths.
 - [ ] **Exercise four real hosted journeys with synthetic inputs.** Seed the
   existing fixture records in two private spaces. Run both English and Italian
   positive and missing-evidence cases over the real Support SDK. The positives
@@ -101,6 +104,7 @@ separate from acceptance of the new automatic publisher.
   enrollment, renewal, revocation and safe re-enrollment for the lab provisioner.
   After the authorized paired lab restart, recheck readiness, roster freshness
   and one protected console/source read with the same installed identities.
+  Recheck the Support pin and running digest after the journeys and restart.
 - [ ] **Rehearse recovery.** Restore verified cold data and matched predecessor
   digests on a disconnected disposable target. Keep writers stopped, restore
   provisioner ownership state, reconcile it with the roster and current grants,
@@ -113,7 +117,8 @@ separate from acceptance of the new automatic publisher.
 The owner-held receipt identifies both exact sources, C0 tag validation and
 all four installed image digests, plus both reader roles, four simulated
 outcomes, console readback, write/rotation and recovery witnesses. Publish the
-sanitized evidence status and approved artifact references. A production route,
+sanitized evidence status and approved artifact references. Record whether
+the lab owner retained the pin or restored the nightly policy. A production route,
 unexpected real side effect, privilege leak, unverified backup or failed
 required journey stops the paired acceptance. Quarantine the fixture, preserve
 evidence and use the approved recovery route.
