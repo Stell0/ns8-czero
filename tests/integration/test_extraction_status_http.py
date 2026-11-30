@@ -138,8 +138,17 @@ def test_delegated_scopes_never_inherit_native_admin_authority(transport,source_
             http.headers['Authorization']='Bearer '+admin.access_token
             runs=await http.get('/api/v1/extraction-runs');assert runs.status_code==200
             run=runs.json()['runs'][0]
-            assert (await http.get('/api/v1/extraction-runs/'+run['id']+'/units')).status_code==200
+            units_path='/api/v1/extraction-runs/'+run['id']+'/units'
+            assert (await http.get(units_path)).status_code==200
+            empty=await http.get(units_path,params={'offset':10000})
+            assert empty.status_code==200 and empty.json()['units']==[]
+            assert empty.json()['run']['id']==run['id']
+            http.headers['Authorization']='Bearer '+read.access_token
+            diagnostics={'space_id':run['space_id']}
+            assert (await http.get('/api/v1/ingestion-diagnostics',params=diagnostics)).status_code==200
+            assert (await http.get(units_path)).status_code==403
             http.headers['Authorization']='Bearer '+write.access_token
+            assert (await http.get('/api/v1/ingestion-diagnostics',params=diagnostics)).status_code==403
             assert (await http.post(path,json=payload)).status_code==202
     asyncio.run(check())
 

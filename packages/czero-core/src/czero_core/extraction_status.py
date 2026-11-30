@@ -14,28 +14,41 @@ def page(limit, offset):
 
 
 def progress(queue, actor, source_id):
-    with queue.database.engine.connect().execution_options(isolation_level='REPEATABLE READ') as c:
+    from .extraction_queue import RUN_SUMMARY_COLUMNS
+
+    with queue.database.engine.connect() as c:
         current = queue._space_authorize(c, actor)
-        source = c.execute(text('SELECT id,current_version_id FROM c0_sources WHERE id=:id AND space_id=:space AND NOT deleted'),
-            {'id':UUID(str(source_id)), 'space':current.space_id}).mappings().one_or_none()
-        if source is None: raise SourceNotFound()
-        version = c.execute(text('''SELECT id,state,error_code,generation FROM c0_source_versions
-            WHERE source_id=:id ORDER BY number DESC LIMIT 1'''), {'id':source['id']}).mappings().one_or_none()
-        if version is None: raise SourceNotFound()
-        run = c.execute(text('SELECT * FROM c0_extraction_runs WHERE version_id=:id AND processing_generation=:generation'),
-            {'id':version['id'],'generation':version['generation']}).mappings().one_or_none()
-        result={'source_id':source['id'],'version_id':version['id'],'generation':version['generation'],
-            'state':version['state'],'error_code':version['error_code'],'current_available':source['current_version_id'] is not None,'run':None}
-        if run:
-            result['run']=queue._summary(run,c.execute(text('SELECT clock_timestamp()')).scalar_one())
-            counts=c.execute(text('''SELECT count(*) FILTER(WHERE state IN ('succeeded','published')) AS completed,
-                count(*) FILTER(WHERE state='retry_wait') AS retrying,
-                count(*) FILTER(WHERE state='failed') AS failed FROM c0_extraction_units WHERE run_id=:id'''),{'id':run['id']}).mappings().one()
+        row = c.execute(text(f'''SELECT s.id AS source_id, s.current_version_id,
+            v.id AS source_version_id, v.generation, v.state AS version_state, v.error_code AS version_error,
+            {RUN_SUMMARY_COLUMNS}, counts.completed, counts.retrying, counts.failed AS failed_units,
+            statement_timestamp() AS checked_at
+            FROM c0_sources s JOIN LATERAL (
+                SELECT id,generation,state,error_code FROM c0_source_versions
+                WHERE source_id=s.id AND space_id=s.space_id ORDER BY number DESC LIMIT 1
+            ) v ON true
+            LEFT JOIN c0_extraction_runs r ON r.version_id=v.id AND r.processing_generation=v.generation
+                AND r.space_id=s.space_id
+            LEFT JOIN LATERAL (
+                SELECT count(*) FILTER(WHERE state IN ('succeeded','published')) AS completed,
+                    count(*) FILTER(WHERE state='retry_wait') AS retrying,
+                    count(*) FILTER(WHERE state='failed') AS failed
+                FROM c0_extraction_units WHERE run_id=r.id
+            ) counts ON r.id IS NOT NULL
+            WHERE s.id=:id AND s.space_id=:space AND NOT s.deleted'''),
+            {'id': UUID(str(source_id)), 'space': current.space_id}).mappings().one_or_none()
+        if row is None:
+            raise SourceNotFound()
+        result = {'source_id': row['source_id'], 'version_id': row['source_version_id'], 'generation': row['generation'],
+                  'state': row['version_state'], 'error_code': row['version_error'],
+                  'current_available': row['current_version_id'] is not None, 'run': None}
+        if row['id'] is not None:
+            result['run'] = queue._summary(row, row['checked_at'])
+            counts = {'completed': row['completed'], 'retrying': row['retrying'], 'failed': row['failed_units']}
             result['run'].update(counts)
             state=result['run']['state']
             result['state']=('cancelled' if result['run']['error_code']=='cancelled' else
                 'failed' if state in ('failed','superseded') else 'ready' if state=='ready' else
-                'retrying' if counts['retrying'] else 'processing' if run['claimed'] else 'queued')
+                'retrying' if counts['retrying'] else 'processing' if row['claimed'] else 'queued')
             result['error_code']=result['run']['error_code']
         return result
 
@@ -43,7 +56,7 @@ def progress(queue, actor, source_id):
 def reconciliation(queue, actor, *, limit=50, offset=0):
     """Dry-run inspection of current publication and the most recent technical version."""
     page(limit, offset)
-    with queue.database.engine.connect().execution_options(isolation_level='REPEATABLE READ') as c:
+    with queue.database.engine.connect() as c:
         current = queue._space_authorize(c, actor)
         can_recover = current.role is not Role.READER and (
             current.delegated_scopes is None or 'c0:write' in current.delegated_scopes)
@@ -150,20 +163,28 @@ def units(queue, actor, run_id, *, limit=50, offset=0):
     from .extraction_queue import LIVE_RUNS, RUN_SUMMARY_COLUMNS
 
     page(limit,offset)
-    with queue.database.engine.connect().execution_options(isolation_level='REPEATABLE READ') as c:
+    with queue.database.engine.connect() as c:
         current=queue._space_authorize(c,actor,Role.ADMIN)
-        run=c.execute(text(f'''SELECT {RUN_SUMMARY_COLUMNS}, r.profile, v.source_id {LIVE_RUNS}
-            WHERE r.space_id=:space AND r.id=:id'''),
-            {'space':current.space_id,'id':UUID(str(run_id))}).mappings().one_or_none()
-        if run is None: raise SourceNotFound()
-        rows=c.execute(text('''SELECT ordinal,locator,state,attempts,lifetime_attempts,error_code,
-            available_at,started_at,finished_at,
-            CASE WHEN finished_at IS NOT NULL AND started_at IS NOT NULL THEN
-                GREATEST(0,floor(extract(epoch FROM finished_at-started_at)*1000))::bigint
-                ELSE NULL END AS duration_ms,reused FROM c0_extraction_units
-            WHERE run_id=:id ORDER BY ordinal LIMIT :limit OFFSET :offset'''),
-            {'id':run['id'],'limit':limit,'offset':offset}).mappings().all()
+        rows = c.execute(text(f'''SELECT {RUN_SUMMARY_COLUMNS}, r.profile, v.source_id,
+            statement_timestamp() AS checked_at, u.*
+            {LIVE_RUNS}
+            LEFT JOIN LATERAL (
+                SELECT ordinal, locator, state AS unit_state, attempts, lifetime_attempts, error_code AS unit_error,
+                    available_at, started_at, finished_at, CASE WHEN finished_at IS NOT NULL AND started_at IS NOT NULL
+                    THEN GREATEST(0,floor(extract(epoch FROM finished_at-started_at)*1000))::bigint
+                    ELSE NULL END AS duration_ms, reused
+                FROM c0_extraction_units WHERE run_id=r.id ORDER BY ordinal LIMIT :limit OFFSET :offset
+            ) u ON true
+            WHERE r.space_id=:space AND r.id=:id ORDER BY u.ordinal'''),
+            {'space': current.space_id, 'id': UUID(str(run_id)), 'limit': limit, 'offset': offset}).mappings().all()
+        if not rows:
+            raise SourceNotFound()
+        run = rows[0]
         profile=run['profile']
-        return {'run':queue._summary(run,c.execute(text('SELECT clock_timestamp()')).scalar_one()),
+        unit_fields = ('ordinal', 'locator', 'attempts', 'lifetime_attempts', 'available_at', 'started_at',
+                       'finished_at', 'duration_ms', 'reused')
+        items = [{**{key: row[key] for key in unit_fields}, 'state': row['unit_state'], 'error_code': row['unit_error']}
+                 for row in rows if row['ordinal'] is not None]
+        return {'run':queue._summary(run,run['checked_at']),
             'parser':{key:profile[key] for key in ('partitioner','normalization','pypdf','python_docx','chunking') if key in profile},
-            'source_id':run['source_id'],'units':[dict(row) for row in rows],'offset':offset,'limit':limit}
+            'source_id':run['source_id'],'units':items,'offset':offset,'limit':limit}
