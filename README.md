@@ -119,16 +119,17 @@ C0 is packaged as a **NethServer 8 application**. Prepare an NS8 node, a compati
 For a new installation, run this command on the NS8 cluster leader. Replace `1` with the numeric ID of the node where you want C0 to run.
 
 ```sh
-add-module ghcr.io/stell0/czero:ci-803914b372df6d777ccfba453e27efa2a4a41fa1-43926696627-1 1
+add-module ghcr.io/stell0/czero:0.1.0-testing.10 1
 ```
 
-The example uses an immutable development candidate. Check the [candidate selection record](docs/installation-candidate.md) when choosing an image tag. After installation, configure the hostname, sign-in provider, user domain and owner in Czero Settings. See [installation and administration](docs/administration.md) for details.
+The example uses a verified numbered testing release. Check the [candidate selection record](docs/installation-candidate.md) when choosing an image tag. After installation, configure the hostname, sign-in provider, user domain and owner in Czero Settings. See [installation and administration](docs/administration.md) for details.
 
 There is no stable NS8 module release tag. The source tree, released Core dependency and installed runtime can have different versions. A merge does not upgrade an instance. [PLAN](PLAN.md) retains exact acceptance and installed-image records.
 
 NS8 operators can also register trusted single-container applications using the
 [custom application hosting contract](docs/custom-applications.md). These share
-C0's Unix-account lifecycle and native backup; this candidate awaits native acceptance.
+C0's Unix-account lifecycle and native backup. The testing release includes
+the hosted application cases exercised in its native acceptance run.
 
 ## Connect your AI assistant
 

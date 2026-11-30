@@ -2,9 +2,29 @@
 
 C0 has no stable NS8 module release. Select an immutable candidate whose actual full/native acceptance passes and whose features fit your use. Moving `main`/`latest` tags are development channels. Do not infer installed features from the newest source manifest or from a documentation merge.
 
+## Verified numbered testing release
+
+[0.1.0-testing.10](https://github.com/Stell0/ns8-czero/releases/tag/0.1.0-testing.10)
+comes from `401cb7d5e0de24e0775a328347a202eec7c8e796`. Its
+[validation and publication run](https://github.com/Stell0/ns8-czero/actions/runs/46508168847)
+passed Debian 13 upgrade, Rocky Linux 9 installation, artifact audit and
+testing-release publication. The release receipt records the module digest.
+
+From the NS8 leader, replace `<node-id>` with your selected node:
+
+```sh
+add-module ghcr.io/stell0/czero:0.1.0-testing.10 <node-id>
+```
+
+Follow [Administration](administration.md) for HTTPS, hostname, sign-in provider,
+user domain and owner setup. Existing instances need a supported backup and an
+authorized update. Keep module, app and database images from the same accepted
+set. The [29 November audit](../CONSOLIDATION_AUDIT.md#current-read-only-inventory)
+records the installed digests for an earlier App 0.70.0 image set.
+
 ## Released-consumer candidate
 
-The accepted automatic-source consumer-main candidate in [PLAN](../PLAN.md#automatic-sources--accepted-source) selects released Core0.51.0/schema0042 with app0.69.0. Actual [full/native/publication43926696627](https://github.com/Stell0/ns8-czero/actions/runs/43926696627), independent artifact/image checks and exact-source promotion pass. The separately authorized backup/update/restart and preservation proof are in the [deployment closeout](../PLAN.md#automatic-sources-accepted-deployment).
+The historical automatic-source consumer-main candidate in [PLAN](../PLAN.md#automatic-sources--accepted-source) selects released Core0.51.0/schema0042 with app0.69.0. Actual [full/native/publication43926696627](https://github.com/Stell0/ns8-czero/actions/runs/43926696627), independent artifact/image checks and exact-source promotion pass. The separately authorized backup/update/restart and preservation proof are in the [deployment closeout](../PLAN.md#automatic-sources-accepted-deployment).
 
 | Item | Accepted identity |
 | --- | --- |
