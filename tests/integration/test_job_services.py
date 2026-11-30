@@ -7,8 +7,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from czero_core.jobs import JobConflict, JobService, default_registry, health_handler, maintenance_handler
+from sqlalchemy.exc import IntegrityError
+
+from czero_core.jobs import Handler, JobConflict, JobService, default_registry, health_handler, maintenance_handler
 from czero_core.identity import Actor, PermissionDenied, Role
+from czero_core.worker import Worker
 from test_access import access, identity, owner_actor, record_unadmitted, account_named
 
 pytestmark=pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'),reason='isolated PostgreSQL required')
@@ -88,6 +91,114 @@ def test_schedule_due_once_and_missed_intervals_coalesce(service):
     assert current['next_run_at']==due+timedelta(minutes=5)
     changed=queue.update_schedule(owner,task['id'],enabled=False,interval_seconds=120)
     assert changed['enabled'] is False and changed['interval_seconds']==120
+
+
+def mark_interrupted_attempt(connection, job_id, started_at):
+    connection.execute(text("UPDATE c0_jobs SET state='running', attempts=1 WHERE id=:id"), {'id': job_id})
+    connection.execute(text("""INSERT INTO c0_job_runs(id,job_id,attempt,state,started_at)
+        VALUES (:id,:job,1,'running',:started)"""), {'id': uuid4(), 'job': job_id, 'started': started_at})
+
+
+@pytest.mark.parametrize('drift', ['removed', 'payload_changed'])
+def test_stale_schedule_does_not_block_dispatch_or_recovery(service, caplog, drift):
+    queue, owner = service
+    queue.registry.register(Handler('legacy', health_handler, lambda payload: payload))
+    stale = queue.create_schedule(owner, name='test-stale', handler='legacy',
+                                  payload={'old_field': 'synthetic'}, interval_seconds=60)
+    healthy = queue.create_schedule(owner, name='test-healthy', handler='health', payload={}, interval_seconds=60)
+    ready = queue.enqueue(owner, 'health', {}, 'ready')
+    interrupted = queue.enqueue(owner, 'health', {}, 'interrupted')
+    due = datetime.now(timezone.utc) - timedelta(seconds=5)
+    with queue.database.engine.begin() as connection:
+        connection.execute(text("UPDATE c0_scheduled_tasks SET next_run_at=:due WHERE id=:id"),
+                           [{'due': due, 'id': stale['id']},
+                            {'due': due + timedelta(seconds=1), 'id': healthy['id']}])
+        mark_interrupted_attempt(connection, interrupted['id'], due)
+
+    def reject_legacy_payload(payload):
+        raise ValueError('private legacy payload detail')
+
+    registry = default_registry()
+    if drift == 'payload_changed':
+        registry.register(Handler('legacy', health_handler, reject_legacy_payload))
+    worker = Worker(queue.database, registry)
+
+    assert worker.tick(max_jobs=2) == 2
+    assert queue.get_job(owner, interrupted['id'])['state'] == 'queued'
+    attempts = queue.job_runs(owner, interrupted['id'])
+    assert [(attempt['state'], attempt['error_code']) for attempt in attempts] == [('failed', 'interrupted')]
+    with queue.database.engine.begin() as connection:
+        connection.execute(text('UPDATE c0_jobs SET available_at=now() WHERE id=:id'), {'id': interrupted['id']})
+    assert worker.tick() == 1
+    schedules = {row['id']: row for row in queue.list_schedules(owner)}
+    assert schedules[stale['id']]['enabled'] is False
+    assert schedules[stale['id']]['next_run_at'] == due
+    assert queue.task_runs(owner, stale['id']) == []
+    runs = queue.task_runs(owner, healthy['id'])
+    assert len(runs) == 1 and runs[0]['state'] == 'succeeded'
+    assert queue.get_job(owner, ready['id'])['state'] == 'succeeded'
+    assert queue.get_job(owner, interrupted['id'])['state'] == 'succeeded'
+    assert str(stale['id']) in caplog.text
+    assert 'private legacy payload detail' not in caplog.text
+
+
+@pytest.mark.parametrize(('failure', 'expected_error'), [
+    ('storage', IntegrityError), ('ownership', PermissionDenied),
+    ('fingerprint_conflict', JobConflict), ('space_conflict', JobConflict),
+])
+def test_due_batch_rolls_back_on_fatal_dispatch_failure(service, failure, expected_error):
+    queue, owner = service
+    queue.registry.register(Handler('legacy', health_handler))
+    queue.registry.register(Handler('blocked', health_handler))
+    stale = queue.create_schedule(owner, name='test-stale', handler='legacy', payload={}, interval_seconds=60)
+    healthy = queue.create_schedule(owner, name='test-healthy', handler='health', payload={}, interval_seconds=60)
+    faulty = queue.create_schedule(owner, name='test-faulty', handler='blocked', payload={}, interval_seconds=60)
+    interrupted = queue.enqueue(owner, 'health', {}, 'rollback-interrupted')
+    due = datetime.now(timezone.utc) - timedelta(seconds=5)
+    faulty_due = due + timedelta(seconds=2)
+    registry = default_registry()
+
+    def reject_ownership(payload):
+        raise PermissionDenied()
+
+    blocked = Handler('blocked', health_handler)
+    if failure == 'ownership':
+        blocked = Handler('blocked', health_handler, reject_ownership)
+    elif failure == 'fingerprint_conflict':
+        blocked = Handler('blocked', health_handler, lambda payload: {'format': 'current'})
+    registry.register(blocked)
+    with queue.database.engine.begin() as connection:
+        if expected_error is JobConflict:
+            # Persist one occurrence with the original handler before replaying its due time.
+            connection.execute(text('UPDATE c0_scheduled_tasks SET next_run_at=:due WHERE id=:id'),
+                               {'due': faulty_due, 'id': faulty['id']})
+            assert queue._enqueue_due(connection, faulty_due) == 1
+            if failure == 'space_conflict':
+                connection.execute(text("""UPDATE c0_jobs SET space_id=(SELECT id FROM c0_spaces WHERE shared)
+                    WHERE id=(SELECT job_id FROM c0_task_runs WHERE schedule_id=:id)"""), {'id': faulty['id']})
+        connection.execute(text("UPDATE c0_scheduled_tasks SET next_run_at=:due WHERE id=:id"),
+                           [{'due': due + timedelta(seconds=index), 'id': task['id']}
+                            for index, task in enumerate((stale, healthy, faulty))])
+        mark_interrupted_attempt(connection, interrupted['id'], due)
+        if failure == 'storage':
+            connection.execute(text("ALTER TABLE c0_jobs ADD CONSTRAINT test_dispatch_failure CHECK (handler <> 'blocked')"))
+    try:
+        original_jobs = queue.list_jobs(owner)
+        original_attempts = queue.job_runs(owner, interrupted['id'])
+        original_occurrences = queue.task_runs(owner, faulty['id'])
+        with pytest.raises(expected_error):
+            Worker(queue.database, registry).tick()
+        schedules = {row['id']: row for row in queue.list_schedules(owner)}
+        for index, task in enumerate((stale, healthy, faulty)):
+            assert schedules[task['id']]['enabled'] is True
+            assert schedules[task['id']]['next_run_at'] == due + timedelta(seconds=index)
+            assert queue.task_runs(owner, task['id']) == (original_occurrences if task == faulty else [])
+        assert queue.list_jobs(owner) == original_jobs
+        assert queue.job_runs(owner, interrupted['id']) == original_attempts
+    finally:
+        if failure == 'storage':
+            with queue.database.engine.begin() as connection:
+                connection.execute(text('ALTER TABLE c0_jobs DROP CONSTRAINT test_dispatch_failure'))
 
 
 def test_registered_payloads_intervals_and_unknown_ids_fail_without_writes(service):
