@@ -441,10 +441,16 @@ Verify hosted apps after the module upgrade
     Should Be Equal As Integers    ${rc}    0    msg=${output}
 
 Observe a hosted app update triggered by the user timer
-    ${output}    ${rc} =    Execute Command
+    ${output}    ${errors}    ${rc} =    Execute Command
     ...    runagent -m ${module_id} python3 /tmp/czero-custom-app-probe.py updates
-    ...    return_rc=True    timeout=240s
-    Should Be Equal As Integers    ${rc}    0    msg=${output}
+    ...    return_stderr=True    return_rc=True    timeout=240s
+    Should Be Equal As Integers    ${rc}    0    msg=${output} ${errors}
+    ${journal}    ${rc} =    Execute Command
+    ...    journalctl --no-pager --output=cat _UID=$(id -u ${module_id}) _SYSTEMD_USER_UNIT=czero-custom-app-updates.service
+    ...    return_rc=True
+    Should Be Equal As Integers    ${rc}    0
+    Should Contain    ${journal}    "id": "acceptance-timer"
+    Should Contain    ${journal}    "outcome": "updated"
 
 Verify protected Core spaces in the installed runtime
     [Timeout]    90 seconds

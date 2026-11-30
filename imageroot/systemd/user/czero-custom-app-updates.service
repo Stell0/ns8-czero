@@ -6,3 +6,4 @@ After=czero.service
 Type=oneshot
 ExecStart=/usr/local/bin/runagent czero-custom-app apply-updates
 StandardOutput=null
+StandardError=journal

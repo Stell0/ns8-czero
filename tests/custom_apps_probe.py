@@ -100,16 +100,22 @@ def exercise_updates():
 		deadline = time.monotonic() + 85
 		while time.monotonic() < deadline:
 			current = host.inspect(app)
-			if current['image'] == candidate and current['status'] == 'running' and current['ready'] and not hosting.active(UPDATES_SERVICE):
-				break
+			if current['image'] == candidate and current['status'] == 'running' and current['ready']:
+				state = hosting.run('systemctl', '--user', 'show', '--property=ActiveState', '--value', UPDATES_SERVICE).strip()
+				if state == b'inactive':
+					break
 			time.sleep(1)
 		else:
 			raise AssertionError('nightly timer did not replace the fixture')
 		triggered = hosting.run('systemctl', '--user', 'show', '--property=LastTriggerUSec', '--value', UPDATES_TIMER)
-		assert triggered != before and triggered.strip() not in {b'', b'n/a'}
-		assert hosting.run('podman', 'inspect', '--format', '{{.ImageDigest}}', host.name(app)).decode().strip() == candidate.split('@')[1]
-		assert hosting.run('podman', 'exec', host.name(app), 'printenv', 'PRIVATE_VALUE').strip() == b'synthetic-private-value'
-		assert hosting.run('systemctl', '--user', 'show', '--property=Result', '--value', UPDATES_SERVICE).strip() == b'success'
+		assert triggered != before and triggered.strip() not in {b'', b'n/a'}, 'timer trigger did not advance'
+		# Podman may report a different digest for the same locally stored image
+		# when it was previously pulled from another repository.
+		image_name, image_id = hosting.run('podman', 'container', 'inspect', '--format', '{{.ImageName}} {{.Image}}', host.name(app)).decode().split()
+		candidate_id = hosting.run('podman', 'image', 'inspect', '--format', '{{.Id}}', candidate).decode().strip()
+		assert image_name == candidate and image_id == candidate_id, 'container did not launch the selected repository digest'
+		assert hosting.run('podman', 'exec', host.name(app), 'printenv', 'PRIVATE_VALUE').strip() == b'synthetic-private-value', 'private environment was lost'
+		assert hosting.run('systemctl', '--user', 'show', '--property=Result', '--value', UPDATES_SERVICE).strip() == b'success', 'updater service did not succeed'
 		manifest_url = 'http://' + address + '/v2/acceptance/image/manifests/'
 		accept = ', '.join(('application/vnd.docker.distribution.manifest.v2+json', 'application/vnd.docker.distribution.manifest.list.v2+json',
 			'application/vnd.oci.image.manifest.v1+json', 'application/vnd.oci.image.index.v1+json'))
@@ -118,7 +124,8 @@ def exercise_updates():
 			media_type = response.headers['Content-Type']
 		with urllib.request.urlopen(urllib.request.Request(manifest_url + 'release', data=blob, headers={'Content-Type': media_type}, method='PUT'), timeout=10) as response:
 			assert response.headers['Docker-Content-Digest'] == candidate.split('@')[1]
-		assert preview()['channel'] == 'release' and preview()['outcome'] == 'unchanged'
+		promoted = preview()
+		assert promoted['channel'] == 'release' and promoted['outcome'] == 'unchanged', 'promotion changed the image identity'
 	finally:
 		try:
 			hosting.run('systemctl', '--user', 'stop', UPDATES_TIMER, UPDATES_SERVICE)
