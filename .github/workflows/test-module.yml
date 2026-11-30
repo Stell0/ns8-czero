@@ -25,9 +25,11 @@ on:
       image_tag:
         required: true
         type: string
+      disable_screenshot_publishing:
+        type: boolean
+        default: false
 permissions:
   contents: read
-  pull-requests: write
   statuses: write
 jobs:
   debian:
@@ -45,14 +47,16 @@ jobs:
       run_ui_tests: false
       timeout_minutes: 90
   rocky:
-    uses: NethServer/ns8-github-actions/.github/workflows/test-on-qemu.yml@v1
+    uses: NethServer/ns8-github-actions/.github/workflows/test-on-qemu.yml@ffd0c0cbcc4960a140d2999a8a89673530263197
     with:
       distro: rocky9
+      ci_actions_ref: ffd0c0cbcc4960a140d2999a8a89673530263197
       repo_ref: ${{ inputs.source }}
       image_url: ${{ inputs.image_url }}
       version_tag: ${{ inputs.image_tag }}
-      script: ''
+      script: ${{ inputs.disable_screenshot_publishing && 'tests/run-native-browser.sh' || '' }}
       args: '-v SCENARIO:install -v EXPECTED_SOURCE:${{ inputs.source }}'
       artifact_suffix: install
-      run_ui_tests: true
+      # The reusable workflow also uses this input to publish PR screenshots.
+      run_ui_tests: ${{ !inputs.disable_screenshot_publishing }}
       timeout_minutes: 90

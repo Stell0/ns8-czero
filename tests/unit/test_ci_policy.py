@@ -569,6 +569,44 @@ def test_fast_workflow_starts_no_database_or_browser_and_full_retains_them():
     assert policy()['FAST_TESTS']==['app/tests/test_app.py','app/tests/test_compiled_website.py','packages/czero-core/tests','tests/unit']
 
 
+def test_native_ci_runs_rocky_browser_suite_without_screenshot_publishing(tmp_path, monkeypatch):
+    import os
+    import yaml
+
+    root = Path(__file__).parents[2]
+    workflow = yaml.load((root / '.github/workflows/test-module.yml').read_text(), Loader=yaml.BaseLoader)
+    validation = yaml.safe_load((root / '.github/workflows/validate.yml').read_text())['jobs']['native']
+    assert validation['with']['disable_screenshot_publishing'] is True
+    assert 'pull-requests' not in validation['permissions'] and 'pull-requests' not in workflow['permissions']
+    assert workflow['jobs']['debian']['with']['run_ui_tests'] == 'false'
+    assert 'disable_screenshot_publishing' not in workflow['on']['workflow_dispatch']['inputs']
+    assert workflow['on']['workflow_call']['inputs']['disable_screenshot_publishing']['default'] == 'false'
+    rocky = workflow['jobs']['rocky']
+    wrapper = root / 'tests/run-native-browser.sh'
+    assert rocky['with']['script'] == "${{ inputs.disable_screenshot_publishing && 'tests/run-native-browser.sh' || '' }}"
+    assert rocky['with']['run_ui_tests'] == '${{ !inputs.disable_screenshot_publishing }}'
+    runner_ref = rocky['uses'].rsplit('@', 1)[1]
+    assert rocky['with']['ci_actions_ref'] == runner_ref
+    assert runner_ref in wrapper.read_text()
+    curl = tmp_path / 'curl'
+    curl.write_text("""#!/bin/sh
+test "$1" = --output || exit 1
+cat > "$2" <<'EOF'
+test "$RUN_UI_TESTS" = true || exit 2
+printf '%s\\n' "$@"
+exit 23
+EOF
+""")
+    curl.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setenv('RUN_UI_TESTS', 'false')
+
+    args = ['disposable.invalid', 'ghcr.io/example/czero:ci', *rocky['with']['args'].split()]
+    result = subprocess.run(['bash', str(wrapper), *args], cwd=root, capture_output=True, text=True)
+    assert result.returncode == 23
+    assert result.stdout.splitlines() == args
+
+
 def test_fast_runner_rejects_slow_or_incomplete_selection(tmp_path,monkeypatch):
     import json,sys
     root=Path(__file__).parents[2]

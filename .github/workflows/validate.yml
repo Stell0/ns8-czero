@@ -164,13 +164,13 @@ jobs:
     if: needs.classify.outputs.mode == 'full'
     permissions:
       contents: read
-      pull-requests: write
       statuses: write
     uses: ./.github/workflows/test-module.yml
     with:
       source: ${{ needs.classify.outputs.source }}
       image_url: ${{ needs.classify.outputs.image_url }}
       image_tag: ${{ needs.classify.outputs.image_tag }}
+      disable_screenshot_publishing: true
   artifacts:
     needs: [classify, images, native]
     if: needs.classify.outputs.mode == 'full'
