@@ -34,8 +34,12 @@ def mutate(database, authorize, actor, operation, payload, key, execute, *, conf
         raise ValueError('invalid_idempotency_key')
     encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
     fingerprint = hashlib.sha256((operation + '\n' + encoded).encode()).hexdigest()
+    engine = database.engine
+    if authorize_replay is not None:
+        # A replay check must see authority changes committed while it waited for locks.
+        engine = engine.execution_options(isolation_level='READ COMMITTED')
     try:
-        with database.engine.begin() as connection:
+        with engine.begin() as connection:
             authorize(connection, actor, Role.EDITOR)
             # Mixed-domain bundles use the same ordering as object batches.
             # Ordinary knowledge requests preserve their original lock path.
