@@ -1,4 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
+systemctl --user disable --now czero-custom-app-updates.timer
+systemctl --user stop czero-custom-app-updates.service
 exec czero-custom-app remove-all

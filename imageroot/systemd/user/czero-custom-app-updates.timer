@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for C0 custom application updates nightly
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=59min
+FixedRandomDelay=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

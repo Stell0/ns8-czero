@@ -45,6 +45,12 @@ jobs:
         with:
           path: ui/node_modules
           key: yarn-${{ runner.os }}-${{ hashFiles('ui/yarn.lock', 'ui/package.json', 'ui/.yarnrc.yml', 'build-images.sh') }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: tools/registry-digest/go.mod
+          cache-dependency-path: tools/registry-digest/go.sum
+      - name: Test the registry resolver
+        run: CGO_ENABLED=0 go -C tools/registry-digest test -mod=readonly ./...
       - id: build
         env:
           EXPECTED_SOURCE: ${{ inputs.source || github.sha }}

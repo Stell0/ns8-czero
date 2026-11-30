@@ -426,6 +426,15 @@ Do not add general-purpose model execution to Core or a duplicate scheduler.
 idempotency, survive restart/stop, and have independently verified results.
 Otherwise record a no-go decision; M32 is not a release prerequisite.
 
+## Nightly hosted app updates
+
+The candidate follows the [hosting update contract](docs/custom-applications.md#updates-and-recovery).
+It uses the same operator commands and deployment path for all C0 NS8 instances.
+Native acceptance covers install, upgrade with hosted apps, stopped restore,
+and replacement by a real user timer. Focused checks cover private registry
+failures, channel precedence, promotion, pin and stop races, and failed readiness.
+Production rollout follows exact-source native acceptance.
+
 ## How development proceeds
 
 Use [AGENTS.md](AGENTS.md), the relevant repository skill, the

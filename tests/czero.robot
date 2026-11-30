@@ -434,12 +434,19 @@ Exercise the native module update
     ...    return_rc=True    return_stdout=False
     Should Be Equal As Integers    ${rc}    0
 
-Verify protected Core spaces in the installed runtime
+Verify hosted apps after the module upgrade
     ${output}    ${rc} =    Execute Command
     ...    runagent -m ${module_id} python3 /tmp/czero-custom-app-probe.py verify
     ...    return_rc=True    timeout=180s
     Should Be Equal As Integers    ${rc}    0    msg=${output}
 
+Observe a hosted app update triggered by the user timer
+    ${output}    ${rc} =    Execute Command
+    ...    runagent -m ${module_id} python3 /tmp/czero-custom-app-probe.py updates
+    ...    return_rc=True    timeout=240s
+    Should Be Equal As Integers    ${rc}    0    msg=${output}
+
+Verify protected Core spaces in the installed runtime
     [Timeout]    90 seconds
     # Owned trusted Core fixtures are separate from real SSO/SDK acceptance.
     Put File    ${CURDIR}/packaging/core_spaces_probe.py    /tmp/czero-core-spaces-probe.py    mode=0644

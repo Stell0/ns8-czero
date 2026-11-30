@@ -56,7 +56,9 @@ go run tests/check_schemas.go
 .venv/bin/python scripts/documentation.py
 ```
 
-Use the actual separately parsed shell and Robot commands in the [local workflow](../.github/workflows/test-local.yml). Build native administration UI with its immutable Yarn lock; run `corepack yarn install --immutable` and `NODE_OPTIONS=--openssl-legacy-provider corepack yarn build` from `ui` using the pinned CI Node version.
+Use the actual separately parsed shell and Robot commands in the [local workflow](../.github/workflows/test-local.yml). Build the NS8 registry resolver using the Go version in
+[`tools/registry-digest/go.mod`](../tools/registry-digest/go.mod). Build native
+administration UI with its immutable Yarn lock; run `corepack yarn install --immutable` and `NODE_OPTIONS=--openssl-legacy-provider corepack yarn build` from `ui` using the pinned CI Node version.
 
 Do not run tests concurrently against a shared mutable database. Use fresh uniquely named databases; retained failed evidence does not authorize changing runtime limits to make a test pass. The [evaluation guide](tool-evaluations.md) separately covers authorized model runs; normal CI requires no model credentials.
 

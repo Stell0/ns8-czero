@@ -1,0 +1,8 @@
+[Unit]
+Description=Apply C0 custom application updates
+After=czero.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/runagent czero-custom-app apply-updates
+StandardOutput=null
