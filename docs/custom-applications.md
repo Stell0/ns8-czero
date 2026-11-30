@@ -34,6 +34,9 @@ runagent -m czero1 czero-custom-app install /path/to/manifest.json --secrets-dir
 runagent -m czero1 czero-custom-app start support-bot
 runagent -m czero1 czero-custom-app inspect support-bot
 runagent -m czero1 czero-custom-app list
+runagent -m czero1 czero-custom-app check-updates
+runagent -m czero1 czero-custom-app pin support-bot
+runagent -m czero1 czero-custom-app unpin support-bot
 runagent -m czero1 czero-custom-app stop support-bot
 runagent -m czero1 czero-custom-app update /path/to/replacement.json --secrets-dir /path/to/private-files
 runagent -m czero1 czero-custom-app remove support-bot
@@ -119,6 +122,31 @@ registry configuration before starting the restore.
 
 ## Updates and recovery
 
+Each C0 instance checks its hosted apps nightly between 04:00 and 05:00
+node-local time. Existing and new registrations follow this policy when enabled and
+running. The publisher's `release` tag takes precedence over `ci` in the app's
+current repository. A successful tag listing must confirm that `release` is absent
+before C0 selects `ci`. Registry errors and missing tags leave the current image
+in place. Automatic lookup requires a fully qualified repository in the active manifest.
+C0 resolves the selected tag to a digest and skips deployment if it
+already matches, including when a running CI image is promoted to `release`.
+
+`check-updates` previews selection without pulling images or changing app state.
+`apply-updates` runs the same operation as the timer. The updater uses the module
+account's persistent OCI login when it has credentials for the selected
+repository, or falls back to the NS8 registry configuration. A custom `REGISTRY_AUTH_FILE` takes precedence. The systemd journal
+for `czero-custom-app-updates.service` records each outcome with the app, selected
+channel, current image and candidate digest when available.
+
+`pin` keeps the current digest out of nightly replacement. `unpin` restores the
+nightly policy. Pins survive manual deployment, backup and restore. Automatic
+replacement uses the active manifest and private environment, so original secret
+input files can be removed after install. A failed replacement suspends further
+automatic updates for that app and exposes its candidate through
+`inspect.update_failed_image`. After operator recovery, a successful explicit
+start or compatible-image update clears the suspension. A pin remains in effect
+until the operator unpins it.
+
 Custom image updates are independent from C0 upgrades. Install and update pull
 the manifest's pinned digest before starting or replacing the app. The pull can
 take up to ten minutes. An update completes the pull before stopping the old
@@ -193,7 +221,9 @@ update failure, cold export, failed recovery and stopped/checksummed restore.
 The existing native Debian/Rocky suite now installs two synthetic apps, updates
 one image, preserves both through C0 update and user-manager restart, injects an
 export failure, abandons a prepared backup, then restores a native encrypted
-backup into a clean module slot and verifies retained data/configuration.
+backup into a clean module slot and verifies retained data/configuration. The
+nightly update fixture uses a disposable registry and observes a real timer
+activation, running digest, health and private environment after replacement.
 Robot dry runs and mocked tests do not establish that native acceptance.
 
 ## Node Grafana dashboard

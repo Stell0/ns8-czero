@@ -9,6 +9,8 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.request
 
 sys.path.insert(0, str(Path(os.environ['AGENT_INSTALL_DIR']) / 'bin'))
 import czero_custom_apps as hosting
@@ -16,6 +18,9 @@ import czero_custom_apps as hosting
 OLD = 'docker.io/nginxinc/nginx-unprivileged@sha256:c97ff0bf7cbae369953c6da1232ec14ad9f971d66360c5698db0856a4cd657a0'
 NEW = 'docker.io/nginxinc/nginx-unprivileged@sha256:5aea7cc516b419e3526f47dd1531be31a56a046cfe44754d94f9383e13e2ee99'
 APPS = ('acceptance-one', 'acceptance-two')
+REGISTRY = 'docker.io/library/registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e'
+UPDATES_TIMER = 'czero-custom-app-updates.timer'
+UPDATES_SERVICE = 'czero-custom-app-updates.service'
 host = hosting.Host()
 
 
@@ -26,6 +31,9 @@ def verify(restored=False):
 	assert results[0]['ready'] == (not restored)
 	assert not results[1]['running']
 	if restored:
+		hosting.run('systemctl', '--user', 'is-enabled', UPDATES_TIMER)
+		hosting.run('systemctl', '--user', 'is-active', UPDATES_TIMER)
+		assert results[0]['pinned']
 		assert not any(result['enabled'] for result in results)
 		for app in APPS:
 			host.start(host.record(app))
@@ -39,7 +47,101 @@ def verify(restored=False):
 		host.start(host.record(APPS[0]))
 
 
+def exercise_updates():
+	app = 'acceptance-timer'
+	registry = 'c0-update-fixture-registry'
+	unit_directory = host.units / (UPDATES_TIMER + '.d')
+	timer_override = unit_directory / '90-acceptance.conf'
+	config_home = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+	registries = config_home / 'containers/registries.conf.d'
+	registries.mkdir(parents=True, exist_ok=True)
+	registry_override = registries / '90-c0-acceptance.conf'
+	assert not timer_override.exists() and not registry_override.exists()
+	hosting.run('systemctl', '--user', 'is-enabled', UPDATES_TIMER)
+	hosting.run('systemctl', '--user', 'is-active', UPDATES_TIMER)
+	hosting.run('czero-custom-app', 'pin', APPS[0])
+	hosting.run('podman', 'run', '--detach', '--rm', '--name', registry, '--publish=127.0.0.1::5000', REGISTRY)
+	try:
+		address = hosting.run('podman', 'port', registry, '5000/tcp').decode().strip()
+		hosting.run('curl', '--fail', '--silent', '--retry', '10', '--retry-connrefused', '--retry-delay', '1', 'http://' + address + '/v2/')
+		with registry_override.open('x') as file:
+			file.write(f'[[registry]]\nlocation = "{address}"\ninsecure = true\n')
+		repository = address + '/acceptance/image'
+		with tempfile.TemporaryDirectory(dir=host.state) as temporary:
+			directory = Path(temporary)
+			def push(image, channel):
+				path = directory / 'digest'
+				hosting.run('podman', 'push', '--digestfile', str(path), image, 'docker://' + repository + ':' + channel)
+				return repository + '@' + path.read_text().strip()
+
+			previous = push(OLD, 'base')
+			candidate = push(NEW, 'ci')
+			secret_path = directory / 'secret'
+			secret_path.write_text('synthetic-private-value\n')
+			secret_path.chmod(0o600)
+			manifest = {**host.manifest(host.record(APPS[0])), 'id': app, 'image': previous, 'secrets': {'PRIVATE_VALUE': 'secret'}}
+			manifest_path = directory / 'manifest.json'
+			hosting.save(manifest_path, manifest)
+			hosting.run('czero-custom-app', 'install', str(manifest_path), '--secrets-dir', str(directory), '--start')
+		# An operator's source secret files can be deleted immediately after install.
+		def preview():
+			result = json.loads(hosting.run('czero-custom-app', 'check-updates'))
+			return next(row for row in result['applications'] if row['id'] == app)
+
+		selected = preview()
+		assert selected['channel'] == 'ci' and selected['candidate_image'] == candidate
+		hosting.run('systemctl', '--user', 'stop', UPDATES_TIMER)
+		unit_directory.mkdir(exist_ok=True)
+		with timer_override.open('x') as file:
+			file.write('[Timer]\nOnCalendar=\nOnActiveSec=2s\nRandomizedDelaySec=0\n')
+		hosting.run('systemctl', '--user', 'daemon-reload')
+		before = hosting.run('systemctl', '--user', 'show', '--property=LastTriggerUSec', '--value', UPDATES_TIMER)
+		hosting.run('systemctl', '--user', 'start', UPDATES_TIMER)
+		deadline = time.monotonic() + 85
+		while time.monotonic() < deadline:
+			current = host.inspect(app)
+			if current['image'] == candidate and current['status'] == 'running' and current['ready']:
+				state = hosting.run('systemctl', '--user', 'show', '--property=ActiveState', '--value', UPDATES_SERVICE).strip()
+				if state == b'inactive':
+					break
+			time.sleep(1)
+		else:
+			raise AssertionError('nightly timer did not replace the fixture')
+		triggered = hosting.run('systemctl', '--user', 'show', '--property=LastTriggerUSec', '--value', UPDATES_TIMER)
+		assert triggered != before and triggered.strip() not in {b'', b'n/a'}, 'timer trigger did not advance'
+		# Podman may report a different digest for the same locally stored image
+		# when it was previously pulled from another repository.
+		image_name, image_id = hosting.run('podman', 'container', 'inspect', '--format', '{{.ImageName}} {{.Image}}', host.name(app)).decode().split()
+		candidate_id = hosting.run('podman', 'image', 'inspect', '--format', '{{.Id}}', candidate).decode().strip()
+		assert image_name == candidate and image_id == candidate_id, 'container did not launch the selected repository digest'
+		assert hosting.run('podman', 'exec', host.name(app), 'printenv', 'PRIVATE_VALUE').strip() == b'synthetic-private-value', 'private environment was lost'
+		assert hosting.run('systemctl', '--user', 'show', '--property=Result', '--value', UPDATES_SERVICE).strip() == b'success', 'updater service did not succeed'
+		manifest_url = 'http://' + address + '/v2/acceptance/image/manifests/'
+		accept = ', '.join(('application/vnd.docker.distribution.manifest.v2+json', 'application/vnd.docker.distribution.manifest.list.v2+json',
+			'application/vnd.oci.image.manifest.v1+json', 'application/vnd.oci.image.index.v1+json'))
+		with urllib.request.urlopen(urllib.request.Request(manifest_url + candidate.split('@')[1], headers={'Accept': accept}), timeout=10) as response:
+			blob = response.read()
+			media_type = response.headers['Content-Type']
+		with urllib.request.urlopen(urllib.request.Request(manifest_url + 'release', data=blob, headers={'Content-Type': media_type}, method='PUT'), timeout=10) as response:
+			assert response.headers['Docker-Content-Digest'] == candidate.split('@')[1]
+		promoted = preview()
+		assert promoted['channel'] == 'release' and promoted['outcome'] == 'unchanged', 'promotion changed the image identity'
+		return candidate
+	finally:
+		try:
+			hosting.run('systemctl', '--user', 'stop', UPDATES_TIMER, UPDATES_SERVICE)
+			if (host.root / app / 'record.json').exists():
+				hosting.run('czero-custom-app', 'remove', app)
+		finally:
+			timer_override.unlink(missing_ok=True)
+			registry_override.unlink(missing_ok=True)
+			hosting.run('podman', 'rm', '--force', '--ignore', registry)
+			hosting.run('systemctl', '--user', 'daemon-reload')
+			hosting.run('systemctl', '--user', 'start', UPDATES_TIMER)
+
+
 phase = sys.argv[1]
+result = {'phase': phase, 'verified': True}
 try:
 	if phase == 'seed':
 		with host.locked():
@@ -58,6 +160,8 @@ try:
 	elif phase == 'verify':
 		with host.locked():
 			verify()
+	elif phase == 'updates':
+		result['candidate_image'] = exercise_updates()
 	elif phase == 'restored':
 		with host.locked():
 			verify(restored=True)
@@ -86,7 +190,7 @@ try:
 		assert not any(host.inspect(app)['running'] for app in APPS)
 	else:
 		raise ValueError('unknown fixture phase')
-	print(json.dumps({'phase': phase, 'verified': True}))
+	print(json.dumps(result))
 except Exception as error:
 	print(json.dumps({"phase": phase, "error": str(error) if isinstance(error, hosting.HostingError) else type(error).__name__}))
 	raise

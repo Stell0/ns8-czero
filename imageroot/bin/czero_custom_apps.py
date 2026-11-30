@@ -10,6 +10,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -240,25 +241,31 @@ class Host:
 				record['dashboard_pending'] = pending
 				self.write(record)
 
-	def stage(self, manifest, secrets_dir):
+	def stage(self, manifest, secrets_dir, *, private_environment=None):
 		manifest = validate(manifest)
 		generation = uuid.uuid4().hex
 		require(not (self.root / manifest['id']).is_symlink(), 'symlink_rejected')
 		directory = self.root / manifest['id'] / generation
 		directory.mkdir(parents=True, mode=0o700)
-		environment = dict(manifest.get('environment', {}))
 		try:
-			for key, filename in manifest.get('secrets', {}).items():
-				require(secrets_dir is not None, 'secret_directory_required')
-				path = Path(secrets_dir) / filename
-				require(not path.is_symlink() and path.is_file() and path.stat().st_mode & 0o077 == 0 and path.stat().st_size <= 65536, 'private_secret_file_required')
-				value = path.read_text().rstrip('\n')
-				require(value and not any(c in value for c in '\r\n\0'), 'invalid_secret_value')
-				environment[key] = value
 			save(directory / 'manifest.json', manifest)
-			with (directory / 'environment').open('x') as output:
+			with (directory / 'environment').open('xb') as output:
 				os.chmod(output.name, 0o600)
-				output.write(''.join(key + '=' + value + '\n' for key, value in sorted(environment.items())))
+				if private_environment is not None:
+					mode = private_environment.lstat().st_mode
+					require(stat.S_ISREG(mode) and mode & 0o077 == 0, 'private_environment_required')
+					with private_environment.open('rb') as source:
+						shutil.copyfileobj(source, output)
+				else:
+					environment = dict(manifest.get('environment', {}))
+					for key, filename in manifest.get('secrets', {}).items():
+						require(secrets_dir is not None, 'secret_directory_required')
+						path = Path(secrets_dir) / filename
+						require(not path.is_symlink() and path.is_file() and path.stat().st_mode & 0o077 == 0 and path.stat().st_size <= 65536, 'private_secret_file_required')
+						value = path.read_text().rstrip('\n')
+						require(value and not any(c in value for c in '\r\n\0'), 'invalid_secret_value')
+						environment[key] = value
+					output.write(''.join(key + '=' + value + '\n' for key, value in sorted(environment.items())).encode())
 				output.flush()
 				os.fsync(output.fileno())
 		except BaseException:
@@ -266,7 +273,7 @@ class Host:
 			raise
 		return generation
 
-	def deploy(self, manifest, secrets_dir=None, update=False, start=False):
+	def deploy(self, manifest, secrets_dir=None, update=False, start=False, *, unattended=False):
 		manifest = validate(manifest)
 		app = manifest['id']
 		path = self.root / app / 'record.json'
@@ -278,8 +285,10 @@ class Host:
 			require(len(self.records()) < CONTRACT['max_apps'], 'application_capacity_exceeded')
 		exists = subprocess.run(['podman', 'volume', 'exists', self.name(app) + '-data'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
 		require(exists == (0 if previous else 1), 'registered_volume_unavailable' if previous else 'unregistered_volume_exists')
-		generation = self.stage(manifest, secrets_dir)
-		run('podman', 'pull', manifest['image'])
+		private_environment = self.root / app / previous['generation'] / 'environment' if unattended else None
+		generation = self.stage(manifest, secrets_dir, private_environment=private_environment)
+		if not unattended:
+			run('podman', 'pull', manifest['image'])
 		if not previous:
 			run('podman', 'volume', 'create', self.name(app) + '-data')
 		if previous:
@@ -290,11 +299,20 @@ class Host:
 		if previous:
 			save(self.root / app / previous['generation'] / 'deployment.json', previous)
 		record = {'id': app, 'generation': generation, 'port': port, 'enabled': previous['enabled'] if update else start, 'status': 'deploying', 'previous_generation': previous['generation'] if previous else None}
+		for key in ('pinned', 'update_failed_image'):
+			if previous and key in previous:
+				record[key] = previous[key]
+		if unattended:
+			# Persist suspension before the new image can migrate its data volume.
+			record['update_failed_image'] = manifest['image']
 		if 'grafana_dashboard' in manifest or (previous and previous.get('dashboard_managed')):
 			record['dashboard_managed'] = True
 			record['dashboard_pending'] = True
 		# Stop the old image before changing the generation that launches on restart.
 		if previous:
+			if unattended and not active(self.unit(app)):
+				shutil.rmtree(self.root / app / generation)
+				return None
 			run('systemctl', '--user', 'stop', self.unit(app))
 		self.write(record)
 		try:
@@ -337,6 +355,7 @@ class Host:
 			raise HostingError('application_not_ready')
 		run('systemctl', '--user', 'enable', self.unit(record['id']))
 		record.update(enabled=True, status='running')
+		record.pop('update_failed_image', None)
 		self.write(record)
 		if record.get('dashboard_pending'):
 			self.sync_dashboards([record])
@@ -365,7 +384,95 @@ class Host:
 		record = self.record(app)
 		manifest = self.manifest(record)
 		running = active(self.unit(app))
-		return {'id': app, 'image': manifest['image'], 'status': record['status'], 'enabled': record['enabled'], 'running': running, 'ready': running and self.ready(record, seconds=0), 'port': record['port'], 'recovery_required': self.recovery.exists()}
+		return {'id': app, 'image': manifest['image'], 'status': record['status'], 'enabled': record['enabled'], 'running': running, 'ready': running and self.ready(record, seconds=0), 'port': record['port'], 'recovery_required': self.recovery.exists(),
+			'pinned': record.get('pinned', False), 'update_failed_image': record.get('update_failed_image')}
+
+	def set_pin(self, app, pinned):
+		record = self.record(app)
+		require(record['status'] != 'removed', 'application_removed')
+		record['pinned'] = pinned
+		self.write(record)
+
+	def update_skip_reason(self, record):
+		if record['status'] == 'removed':
+			return 'removed'
+		if record.get('pinned'):
+			return 'pinned'
+		if record.get('update_failed_image'):
+			return 'suspended'
+		unit = self.unit(record['id'])
+		if not record['enabled'] or record['status'] != 'running' or not active(unit):
+			return 'stopped'
+		if subprocess.run(['systemctl', '--user', 'is-enabled', '--quiet', unit], capture_output=True).returncode != 0:
+			return 'disabled'
+		return None
+
+	def hosted_updates(self, *, apply):
+		require(not self.root.is_symlink(), 'symlink_rejected')
+		env = os.environ.copy()
+		helper = Path(__file__).with_name('czero-registry-digest')
+		results = []
+		for path in sorted(self.root.glob('*/record.json')):
+			if self.recovery.exists():
+				break
+			result = dict(id=path.parent.name, old_image=None, channel=None, candidate_image=None)
+			try:
+				record = self.record(path.parent.name)
+				manifest = self.manifest(record)
+				result['old_image'] = old_image = manifest['image']
+				skip = self.update_skip_reason(record)
+				if skip:
+					result['outcome'] = skip
+				else:
+					repository = old_image.split('@', 1)[0]
+					lookup = subprocess.run([str(helper), repository], capture_output=True, env=env, timeout=35)
+					selected = json.loads(lookup.stdout)
+					channel = selected['channel']
+					require(channel in ('', 'release', 'ci'), 'invalid_registry_channel')
+					result['channel'] = channel or None
+					require(lookup.returncode == 0, 'registry_lookup_failed')
+					if channel:
+						candidate = repository + '@' + selected['digest']
+						require(IMAGE.fullmatch(candidate), 'invalid_registry_digest')
+						result['candidate_image'] = candidate
+						if candidate == old_image:
+							result['outcome'] = 'unchanged'
+						elif apply:
+							auth = selected.get('auth_file')
+							pull_env = {**env, 'REGISTRY_AUTH_FILE': auth} if auth else env
+							result['outcome'] = self.apply_hosted_update(record, manifest, candidate, pull_env)
+						else:
+							result['outcome'] = 'update_available'
+					else:
+						result['outcome'] = 'tags_absent'
+			except BlockingIOError:
+				result.update(outcome='deferred', reason='hosting_lock_busy')
+			except (HostingError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+				result.update(outcome='error', reason=str(error) if isinstance(error, HostingError) else type(error).__name__)
+			results.append(result)
+			if apply:
+				print(json.dumps(result, sort_keys=True), file=sys.stderr, flush=True)
+		if self.recovery.exists() or any(result['outcome'] == 'maintenance_deferred' for result in results):
+			if apply:
+				print('maintenance_recovery_required', file=sys.stderr)
+			return {'outcome': 'deferred', 'reason': 'maintenance_recovery_required', 'applications': results}
+		return {'outcome': 'complete', 'applications': results}
+
+	def apply_hosted_update(self, record, manifest, candidate, env):
+		# Pull without the hosting lock so operators can still pin or stop an app.
+		if self.recovery.exists():
+			return 'maintenance_deferred'
+		run('podman', 'pull', candidate, env=env)
+		with self.locked(recovery=True):
+			if self.recovery.exists():
+				return 'maintenance_deferred'
+			current = self.record(record['id'])
+			if current['generation'] != record['generation']:
+				return 'registration_changed'
+			skip = self.update_skip_reason(current)
+			if skip:
+				return skip
+			return 'updated' if self.deploy({**manifest, 'image': candidate}, update=True, unattended=True) else 'stopped'
 
 	def quiesce(self, kind):
 		require(not self.recovery.exists(), 'maintenance_recovery_required')
@@ -503,7 +610,7 @@ def digest(path):
 def main():
 	parser = argparse.ArgumentParser(description=__doc__)
 	commands = parser.add_subparsers(dest='command', required=True)
-	for name in ('contract', 'list', 'regenerate', 'restore', 'maintenance-begin', 'maintenance-end', 'remove-all'):
+	for name in ('contract', 'list', 'regenerate', 'restore', 'maintenance-begin', 'maintenance-end', 'remove-all', 'check-updates', 'apply-updates'):
 		commands.add_parser(name)
 	commands.add_parser('recover').add_argument('--automatic', action='store_true')
 	for name in ('install', 'update'):
@@ -512,7 +619,7 @@ def main():
 		command.add_argument('--secrets-dir', type=Path)
 		if name == 'install':
 			command.add_argument('--start', action='store_true')
-	for name in ('start', 'stop', 'inspect', 'remove', 'launch'):
+	for name in ('start', 'stop', 'inspect', 'remove', 'launch', 'pin', 'unpin'):
 		commands.add_parser(name).add_argument('id', type=identifier)
 	args = parser.parse_args()
 	if args.command == 'contract':
@@ -521,6 +628,9 @@ def main():
 	host = Host()
 	if args.command == 'launch':
 		host.launch(args.id)
+		return
+	if args.command in {'check-updates', 'apply-updates'}:
+		print(json.dumps(host.hosted_updates(apply=args.command == 'apply-updates'), sort_keys=True))
 		return
 	with host.locked(recovery=args.command in {'recover', 'maintenance-end', 'inspect', 'list'}):
 		result = None
@@ -532,6 +642,9 @@ def main():
 			result = host.inspect(args.id)
 		elif args.command in {'start', 'stop', 'remove'}:
 			getattr(host, args.command)(host.record(args.id))
+			result = host.inspect(args.id)
+		elif args.command in {'pin', 'unpin'}:
+			host.set_pin(args.id, args.command == 'pin')
 			result = host.inspect(args.id)
 		elif args.command == 'recover':
 			recovering = host.recovery.exists()

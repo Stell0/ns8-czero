@@ -160,6 +160,8 @@ def platform(monkeypatch, tmp_path):
 			return SimpleNamespace(returncode=1, stdout=b'private-error', stderr=b'secret')
 		if command[:3] == ['systemctl', '--user', 'is-active']:
 			return SimpleNamespace(returncode=0 if command[-1] in running else 3)
+		if command[:3] == ['systemctl', '--user', 'is-enabled']:
+			return SimpleNamespace(returncode=0 if command[-1] in enabled else 1)
 		if command[:3] == ['systemctl', '--user', 'show']:
 			state = b'activating' if command[-1] in activating else b'active' if command[-1] in running else b'inactive'
 			return SimpleNamespace(returncode=0, stdout=state + b'\n')
@@ -505,3 +507,156 @@ def test_update_never_recreates_missing_registered_data(platform):
 	assert p.host.record('first') == before
 	assert not p.volumes
 	assert not any(c[:3] in (['podman', 'volume', 'create'], ['systemctl', '--user', 'stop']) for c in p.calls)
+
+
+@pytest.fixture
+def update_cli(platform, monkeypatch, capsys):
+	lookup = {'channel': 'ci', 'digest': 'sha256:' + 'b' * 64}
+	original = subprocess.run
+
+	def run(command, **options):
+		if Path(command[0]).name == 'czero-registry-digest':
+			platform.calls.append(command)
+			return SimpleNamespace(returncode=lookup.get('error', 0), stdout=json.dumps(lookup).encode())
+		return original(command, **options)
+
+	monkeypatch.setattr(subprocess, 'run', run)
+	monkeypatch.setattr(hosting, 'Host', lambda: platform.host)
+
+	def cli(*args):
+		monkeypatch.setattr(sys, 'argv', ['czero-custom-app', *args])
+		hosting.main()
+		output = capsys.readouterr()
+		return json.loads(output.out), output.err
+
+	return cli, lookup
+
+
+def test_hosted_update_preview_preserves_private_configuration(platform, update_cli, tmp_path):
+	host = platform.host
+	cli, lookup = update_cli
+	secret = tmp_path / 'key'
+	secret.write_text('synthetic-private-value\n')
+	secret.chmod(0o600)
+	original = manifest(secrets={'TOKEN': 'key'}, environment={'MODE': 'test'})
+	host.deploy(original, tmp_path, start=True)
+	previous = host.record('first')
+	secret.unlink()
+	platform.calls.clear()
+
+	preview, journal = cli('check-updates')
+	selected, = preview['applications']
+	assert selected['channel'] == 'ci' and selected['outcome'] == 'update_available'
+	assert host.record('first') == previous
+	assert not any(call[:2] == ['podman', 'pull'] for call in platform.calls)
+	assert not journal
+
+	result, journal = cli('apply-updates')
+	assert result['applications'] == [{**selected, 'outcome': 'updated'}]
+	assert json.loads(journal) == result['applications'][0]
+	assert 'synthetic-private-value' not in journal
+	current = host.record('first')
+	assert host.manifest(current) == {**original, 'image': selected['candidate_image']}
+	assert platform.running == {host.unit('first')}
+	new_env = host.root / 'first' / current['generation'] / 'environment'
+	old_env = host.root / 'first' / previous['generation'] / 'environment'
+	assert new_env.read_bytes() == old_env.read_bytes() == b'MODE=test\nTOKEN=synthetic-private-value\n'
+	assert new_env.stat().st_mode & 0o777 == 0o600
+
+	lookup['channel'] = 'release'
+	platform.calls.clear()
+	result, _ = cli('apply-updates')
+	assert result['applications'][0]['outcome'] == 'unchanged'
+	assert result['applications'][0]['channel'] == 'release'
+	assert host.record('first') == current
+	assert not any(call[:3] == ['systemctl', '--user', 'stop'] for call in platform.calls)
+
+
+@pytest.mark.parametrize('command,expected', [('pin', 'pinned'), ('stop', 'stopped'), ('maintenance-begin', 'maintenance_deferred')])
+def test_hosted_update_rechecks_registration_after_pull(platform, update_cli, monkeypatch, command, expected):
+	host = platform.host
+	cli, _ = update_cli
+	host.deploy(manifest(), start=True)
+	generation = host.record('first')['generation']
+	original = subprocess.run
+
+	def run(args, **options):
+		if args[:2] == ['podman', 'pull']:
+			with host.locked():
+				if command == 'pin':
+					host.set_pin('first', True)
+				elif command == 'stop':
+					host.stop(host.record('first'))
+				else:
+					host.quiesce('update')
+		return original(args, **options)
+
+	monkeypatch.setattr(subprocess, 'run', run)
+	result, _ = cli('apply-updates')
+	assert result['applications'][0]['outcome'] == expected
+	assert host.record('first')['generation'] == generation
+	if command == 'pin':
+		assert cli('unpin', 'first')[0]['pinned'] is False
+	elif command == 'maintenance-begin':
+		assert cli('apply-updates')[0] == {'outcome': 'deferred', 'reason': 'maintenance_recovery_required', 'applications': []}
+
+
+def test_hosted_update_failure_suspends_only_one_app(platform, update_cli, monkeypatch):
+	host = platform.host
+	cli, _ = update_cli
+	for app in ('first', 'second'):
+		host.deploy(manifest(app), start=True)
+	previous_ready = host.ready
+	monkeypatch.setattr(host, 'ready', lambda record, seconds=60: record['id'] == 'second' and previous_ready(record, seconds))
+
+	result, _ = cli('apply-updates')
+	first, second = result['applications']
+	assert first['outcome'] == 'error' and first['reason'] == 'application_not_ready'
+	assert second['outcome'] == 'updated'
+	assert host.inspect('first')['update_failed_image'] == first['candidate_image']
+	assert host.inspect('second')['update_failed_image'] is None
+	result, _ = cli('apply-updates')
+	assert [item['outcome'] for item in result['applications']] == ['suspended', 'unchanged']
+
+	host.quiesce('backup')
+	host.export()
+	host.recovery.unlink()
+	platform.volumes.clear()
+	host.restore()
+	assert host.inspect('first')['update_failed_image'] == first['candidate_image']
+	assert not host.inspect('first')['running']
+
+	monkeypatch.setattr(host, 'ready', previous_ready)
+	assert cli('start', 'first')[0]['update_failed_image'] is None
+
+
+@pytest.mark.parametrize('lookup,expected', [({'channel': '', 'digest': ''}, 'tags_absent'),
+	({'channel': 'release', 'digest': '', 'error': 1}, 'error')])
+def test_hosted_update_fail_closed(platform, update_cli, lookup, expected):
+	host = platform.host
+	cli, selected = update_cli
+	selected.update(lookup)
+	host.deploy(manifest(), start=True)
+	previous = host.record('first')
+	platform.calls.clear()
+	result, _ = cli('apply-updates')
+	assert result['applications'][0]['outcome'] == expected
+	assert not any(call[:2] == ['podman', 'pull'] for call in platform.calls)
+	assert host.record('first') == previous
+
+
+def test_hosted_update_pin_survives_manual_replacement_and_restore(platform, update_cli):
+	host = platform.host
+	cli, _ = update_cli
+	app = manifest()
+	host.deploy(app, start=True)
+	assert cli('pin', 'first')[0]['pinned']
+	assert host.deploy({**app, 'image': app['image'].replace('a' * 64, 'c' * 64)}, update=True)['pinned']
+	host.quiesce('backup')
+	host.export()
+	host.recovery.unlink()
+	platform.volumes.clear()
+	host.restore()
+	restored = host.inspect('first')
+	assert restored['pinned'] and not restored['enabled'] and not restored['running']
+	assert cli('check-updates')[0]['applications'][0]['outcome'] == 'pinned'

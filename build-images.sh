@@ -66,6 +66,10 @@ buildah run \
 
 # Add imageroot directory to the container image
 buildah add "${container}" imageroot /imageroot
+registry_digest=$(mktemp -d)
+trap 'rm -rf "$registry_digest"' EXIT
+CGO_ENABLED=0 go -C tools/registry-digest build -mod=readonly -trimpath -o "$registry_digest/czero-registry-digest" .
+buildah add "${container}" "$registry_digest/czero-registry-digest" /imageroot/bin/czero-registry-digest
 buildah add "${container}" ui/dist /ui
 # Setup the entrypoint, ask to reserve one TCP port with the label and set a rootless container
 buildah config --entrypoint=/ \

@@ -1114,6 +1114,41 @@
       "sha256": null
     },
     {
+      "path": "imageroot/systemd/user/czero-custom-app-updates.service",
+      "mode": null,
+      "sha256": null
+    },
+    {
+      "path": "imageroot/systemd/user/czero-custom-app-updates.timer",
+      "mode": null,
+      "sha256": null
+    },
+    {
+      "path": "tools/registry-digest/go.mod",
+      "mode": null,
+      "sha256": null
+    },
+    {
+      "path": "tools/registry-digest/go.sum",
+      "mode": null,
+      "sha256": null
+    },
+    {
+      "path": "tools/registry-digest/main.go",
+      "mode": null,
+      "sha256": null
+    },
+    {
+      "path": "tools/registry-digest/main_test.go",
+      "mode": null,
+      "sha256": null
+    },
+    {
+      "path": "tests/czero.robot",
+      "mode": null,
+      "sha256": null
+    },
+    {
       "path": "imageroot/update-module.d/05custom-apps",
       "mode": null,
       "sha256": null

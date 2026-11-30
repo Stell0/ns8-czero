@@ -434,12 +434,27 @@ Exercise the native module update
     ...    return_rc=True    return_stdout=False
     Should Be Equal As Integers    ${rc}    0
 
-Verify protected Core spaces in the installed runtime
+Verify hosted apps after the module upgrade
     ${output}    ${rc} =    Execute Command
     ...    runagent -m ${module_id} python3 /tmp/czero-custom-app-probe.py verify
     ...    return_rc=True    timeout=180s
     Should Be Equal As Integers    ${rc}    0    msg=${output}
 
+Observe a hosted app update triggered by the user timer
+    ${since} =    Execute Command    date +%s
+    ${output}    ${errors}    ${rc} =    Execute Command
+    ...    runagent -m ${module_id} python3 /tmp/czero-custom-app-probe.py updates
+    ...    return_stderr=True    return_rc=True    timeout=240s
+    Should Be Equal As Integers    ${rc}    0    msg=${output} ${errors}
+    ${journal}    ${rc} =    Execute Command
+    ...    journalctl --no-pager --output=cat --since=@${since} _UID=$(id -u ${module_id}) _SYSTEMD_USER_UNIT=czero-custom-app-updates.service
+    ...    return_rc=True
+    Should Be Equal As Integers    ${rc}    0
+    ${result} =    Evaluate    json.loads($output)    modules=json
+    ${event} =    Evaluate    next(row for line in $journal.splitlines() if line.startswith('{') for row in [json.loads(line)] if row.get('id') == 'acceptance-timer' and row.get('outcome') == 'updated')    modules=json
+    Should Be Equal    ${event}[candidate_image]    ${result}[candidate_image]
+
+Verify protected Core spaces in the installed runtime
     [Timeout]    90 seconds
     # Owned trusted Core fixtures are separate from real SSO/SDK acceptance.
     Put File    ${CURDIR}/packaging/core_spaces_probe.py    /tmp/czero-core-spaces-probe.py    mode=0644
