@@ -126,6 +126,7 @@ def exercise_updates():
 			assert response.headers['Docker-Content-Digest'] == candidate.split('@')[1]
 		promoted = preview()
 		assert promoted['channel'] == 'release' and promoted['outcome'] == 'unchanged', 'promotion changed the image identity'
+		return candidate
 	finally:
 		try:
 			hosting.run('systemctl', '--user', 'stop', UPDATES_TIMER, UPDATES_SERVICE)
@@ -140,6 +141,7 @@ def exercise_updates():
 
 
 phase = sys.argv[1]
+result = {'phase': phase, 'verified': True}
 try:
 	if phase == 'seed':
 		with host.locked():
@@ -159,7 +161,7 @@ try:
 		with host.locked():
 			verify()
 	elif phase == 'updates':
-		exercise_updates()
+		result['candidate_image'] = exercise_updates()
 	elif phase == 'restored':
 		with host.locked():
 			verify(restored=True)
@@ -188,7 +190,7 @@ try:
 		assert not any(host.inspect(app)['running'] for app in APPS)
 	else:
 		raise ValueError('unknown fixture phase')
-	print(json.dumps({'phase': phase, 'verified': True}))
+	print(json.dumps(result))
 except Exception as error:
 	print(json.dumps({"phase": phase, "error": str(error) if isinstance(error, hosting.HostingError) else type(error).__name__}))
 	raise
