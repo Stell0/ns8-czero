@@ -6,15 +6,20 @@ from .state import digest
 
 
 def submit_text(client, *, body, title, metadata, external_key, media_type='text/plain', source=None):
+    """Submit a new source or replace the source at the caller's observed revision."""
     raw = body.encode('utf-8')
     if not raw or len(raw) > 131072:
         raise C0Error('Original text must contain 1–131072 UTF-8 bytes; split it with provenance before ingestion')
+    content_hash = digest(raw)
     request = {'body': body, 'title': title, 'metadata': metadata, 'media_type': media_type,
-               'idempotency_key': digest([client.space_id, external_key, digest(raw)])}
-    if source:
-        current = client.call('sources_get', source_id=source['id'])
-        request.update(source_id=source['id'], expected_revision=current['revision'])
-        request['idempotency_key']=digest([client.space_id,external_key,digest(raw),source['id'],current['revision'],title,metadata])
+               'idempotency_key': digest([client.space_id, external_key, content_hash])}
+    if source is not None:
+        source_id = source.get('id')
+        revision = source.get('revision')
+        if not source_id or type(revision) is not int or not 1 <= revision < 2147483647:
+            raise C0Error('Text replacement requires a source ID and observed revision')
+        request.update(source_id=source_id, expected_revision=revision)
+        request['idempotency_key'] = digest([client.space_id, external_key, content_hash, source_id, revision, title, metadata])
     return client.call('sources_ingest_text', data=request)
 
 
