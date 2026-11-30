@@ -284,7 +284,7 @@ class ExtractionQueue(SpaceBound):
         return result
 
     def status(self, actor, run_id):
-        with self.database.engine.connect() as c:
+        with self.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as c:
             current = self._space_authorize(c, actor)
             row = c.execute(text(f'SELECT {RUN_SUMMARY_COLUMNS} {LIVE_RUNS} WHERE r.space_id=:space AND r.id=:id'),
                 {'space':current.space_id,'id':UUID(str(run_id))}).mappings().one_or_none()
@@ -305,7 +305,7 @@ class ExtractionQueue(SpaceBound):
         return units(self,actor,run_id,limit=limit,offset=offset)
 
     def cancel(self, actor, run_id, *, expected_revision=None):
-        with self.database.engine.begin() as c:
+        with self.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as c, c.begin():
             content_lock(c); hold_authority(c)
             current = self._space_authorize(c, actor, Role.EDITOR)
             row = c.execute(text(f'''SELECT {RUN_SUMMARY_COLUMNS} {LIVE_RUNS}

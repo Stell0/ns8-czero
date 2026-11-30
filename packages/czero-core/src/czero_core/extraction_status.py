@@ -150,7 +150,7 @@ def runs(queue, actor, *, limit=50, offset=0):
     from .extraction_queue import LIVE_RUNS, RUN_SUMMARY_COLUMNS
 
     page(limit,offset)
-    with queue.database.engine.connect() as c:
+    with queue.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as c:
         current=queue._space_authorize(c,actor,Role.ADMIN)
         rows=c.execute(text(f'''SELECT {RUN_SUMMARY_COLUMNS} {LIVE_RUNS}
             WHERE r.space_id=:space ORDER BY r.created_at DESC,r.id LIMIT :limit OFFSET :offset'''),
