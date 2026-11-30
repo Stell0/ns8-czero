@@ -23,6 +23,7 @@ from c0_ingest.config import connection_settings
 from c0_ingest.errors import C0Error
 from c0_ingest.jobs import check_job
 from c0_ingest.state import atomic,read
+from c0_projects.adapters import SAVED_SCAN_ONLY
 from c0_projects.cli import load_scan,save_scan,state_directory
 from c0_projects.fetch import Fetcher
 from c0_projects.model import Batch,Item,load_config,now,public_url,sha
@@ -211,21 +212,27 @@ def scan(job,config_path,env_path,relative,*,resume=False,restart=False,maximum=
         raise C0Error('freshdesk_credentials_require_private_job_file')
     source=settings(env_path)
     if not 1<=maximum<=500:raise C0Error('invalid_freshdesk_budget')
-    identity=sha({k:v for k,v in source.items() if k!='api_key'}|{'binding':binding_hash,'extractor':EXTRACTOR})
     with locked(job/'job.lock'):
         for name in ('cache','scans','export','crawl.json','latest.json','inventory.json','scan-failure.json'):
             if (state/name).is_symlink():raise C0Error('unsafe_private_state_path')
         previous=read(state/'crawl.json',{})
         if previous and not previous['complete'] and not (resume or restart):raise C0Error('saved_freshdesk_scan_requires_resume')
-        if resume and (not previous or previous['selection_hash']!=identity):raise C0Error('freshdesk_resume_selection_changed')
+        if resume and not previous:raise C0Error('freshdesk_resume_selection_changed')
+        cycle=previous['cycle'] if resume else uuid4().hex
+        if not re.fullmatch(r'[0-9a-f]{32}',cycle):raise C0Error('invalid_freshdesk_scan_cycle')
+        # A cycle's cached responses belong to one credential. Store only its salted selection digest.
+        identity=sha(source|{'cycle':cycle,'binding':binding_hash,'extractor':EXTRACTOR})
+        if resume and previous['selection_hash']!=identity:raise C0Error('freshdesk_resume_selection_changed')
         failure=read(state/'scan-failure.json',{})
         if resume and failure.get('cycle')==previous['cycle'] and failure.get('retry_after') and datetime.fromisoformat(failure['retry_after'])>datetime.now(timezone.utc):
             raise C0Error('freshdesk_retry_deferred')
-        cycle=previous['cycle'] if resume else uuid4().hex
-        if not re.fullmatch(r'[0-9a-f]{32}',cycle):raise C0Error('invalid_freshdesk_scan_cycle')
         cache=state/'cache'/cycle
         directory=state/'scans'/cycle
-        if cache.is_symlink() or directory.is_symlink():raise C0Error('unsafe_private_state_path')
+        export_root=job/definition['root']
+        export=export_root/cycle
+        if cache.is_symlink() or directory.is_symlink() or export.is_symlink():raise C0Error('unsafe_private_state_path')
+        export_root.mkdir(parents=True,mode=0o700,exist_ok=True)
+        atomic(export_root/SAVED_SCAN_ONLY,b'')
         atomic(state/'crawl.json',{'cycle':cycle,'complete':False,'selection_hash':identity})
         api=API(source,cache,maximum=min(maximum,definition['max_requests']),seconds=seconds,
             max_pages=min(20,definition['max_pages']),max_bytes=min(2*1024*1024,definition['max_bytes']),
@@ -247,7 +254,7 @@ def scan(job,config_path,env_path,relative,*,resume=False,restart=False,maximum=
                     snapshot=Path(staging)/'snapshot'
                     manifest=save_scan(snapshot,[(definition,batch)])
                     os.rename(snapshot,directory)
-            export=job/definition['root'];export.mkdir(parents=True,mode=0o700,exist_ok=True)
+            export.mkdir(parents=True,mode=0o700,exist_ok=True)
             for item in batch.items:atomic(export/item.external_id,item.content)
             atomic(state/'inventory.json',inventory)
             atomic(state/'latest.json',{'directory':str(directory),'manifest_hash':sha(manifest),'freshdesk_binding_hash':binding_hash})

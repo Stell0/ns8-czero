@@ -145,6 +145,7 @@ def test_separate_state_does_not_alias_default_or_escape_private_data(tmp_path):
 def test_scan_resumes_after_saving_manifest_with_connector_bounds(tmp_path,monkeypatch):
     import c0_freshdesk as faq
     from c0_ingest.state import atomic,read
+    from c0_projects.adapters import local_files
 
     state=tmp_path/'data/faq'
     env=tmp_path/'freshdesk.env'
@@ -184,17 +185,30 @@ def test_scan_resumes_after_saving_manifest_with_connector_bounds(tmp_path,monke
     frozen=(state/'scans'/cycle/'manifest.json').read_bytes()
     assert faq.scan(tmp_path,None,env,'data/faq',resume=True)['status']=='scanned'
     assert (state/'scans'/cycle/'manifest.json').read_bytes()==frozen
+    assert sorted(p.name for p in (export/cycle).glob('*.md')) == ['1.md', '3.md', '4.md', '5.md']
+    with pytest.raises(C0Error,match='local_export_requires_saved_scan'):
+        local_files(definition,root=tmp_path)
     assert read(state/'latest.json')['freshdesk_binding_hash']=='expected-binding'
     assert read(state/'crawl.json')['complete']
 
     pending=read(state/'crawl.json')
     pending['complete']=False
     atomic(state/'crawl.json',pending)
+    original=env.read_text()
+    env.write_text(original.replace('synthetic-key', 'synthetic-rotated-key'))
+    with pytest.raises(C0Error,match='resume_selection_changed'):
+        faq.scan(tmp_path,None,env,'data/faq',resume=True)
+    assert read(state/'crawl.json')==pending
+    env.write_text(original)
     monkeypatch.setattr(faq,'binding',lambda *_:(definition,state,'new-binding'))
     with pytest.raises(C0Error,match='resume_selection_changed'):
         faq.scan(tmp_path,None,env,'data/faq',resume=True)
+    env.write_text(original.replace('=99\n','=99,5\n'))
     assert faq.scan(tmp_path,None,env,'data/faq',restart=True)['status']=='scanned'
-    assert read(state/'crawl.json')['cycle']!=cycle
+    new_cycle=read(state/'crawl.json')['cycle']
+    assert new_cycle!=cycle
+    assert sorted(p.name for p in (export/new_cycle).glob('*.md')) == ['1.md', '3.md', '4.md']
+    assert (export/cycle/'5.md').is_file()
     assert (state/'scans'/cycle/'manifest.json').read_bytes()==frozen
 
 

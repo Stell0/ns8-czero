@@ -54,9 +54,11 @@ Save the source definition as private `config/freshdesk-project.json`:
 }
 ```
 
-This is a local-export connector: collection writes private complete Markdown and
-a native saved source scan with canonical article URLs and provenance. It needs
-no new Core connector type. Select articles through Freshdesk category and article filters. Approve this exact definition and append its ID to
+This is a local-export connector. Collection writes private Markdown in a
+cycle-specific export directory and saves a source scan with canonical article URLs
+and provenance. Publish through the Freshdesk wrapper so it uses that saved scan.
+The wrapper uses the existing Core connector type. Select articles through
+Freshdesk category and article filters. Approve this exact definition and append its ID to
 the project's existing manifest using supported administrator operations. Preserve
 existing connector definitions, manifest fields and schedules. The routine worker
 cannot approve itself; a denial never falls back to Shared.
@@ -80,8 +82,9 @@ same frozen snapshot verifies the same identities and generations. Run a new sca
 for remote changes. Missing remote pages never delete current C0 documents.
 
 Interrupted collection retains its cycle-bound cache. Resume with
-`scan --continue-scan --env ...`; do not alter its selection. If you need to change an approved limit or selection,
-start a new cycle with `scan --restart-scan --env ...`. Previous scan evidence
+`scan --continue-scan --env ...` using the same credential and selection. Use
+`scan --restart-scan --env ...` after rotating the credential or changing an
+approved limit or selection. Previous scan evidence
 stays private in the job. HTTP errors,
 Retry-After, changed article identity, invalid conversion and
 resource limits are explicit failures. Never clear pending OAuth/write markers to
