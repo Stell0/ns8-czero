@@ -108,7 +108,7 @@ def test_restore_defers_certificate_until_explicit_configuration(
     run_step(monkeypatch, 'restore-module/50configure-route', agent, {'environment': original})
     run_step(monkeypatch, 'get-configuration/20read', agent)
     assert json.loads(capsys.readouterr().out)['lets_encrypt'] is False
-    assert routes == [{**route, 'lets_encrypt': False}]
+    assert routes == [{**route, 'lets_encrypt': False, 'lets_encrypt_cleanup': False}]
 
     dns_ready = True
     request = {'host': original['CZERO_HOST'], 'lets_encrypt': True}
@@ -130,12 +130,15 @@ def test_restore_route_preserves_path_and_owned_replay(monkeypatch, tmp_path, ow
     receipt.write_text(json.dumps(saved))
     routes = []
     agent = SimpleNamespace(set_route=routes.append, safe_open=lambda name: open(name, 'w'),
-                            http_route_in_use=lambda **_: pytest.fail('unexpected collision check'))
+                            http_route_in_use=lambda **_: owned,
+                            resolve_agent_id=lambda _: 'traefik1',
+                            tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': {
+                                'host': host, 'url': 'http://127.0.0.1:20007', 'path': None}}))
     run_step(monkeypatch, 'restore-module/50configure-route', agent,
              {'environment': {'CZERO_HOST': host}})
     assert routes == [{'instance': 'czero7', 'url': 'http://127.0.0.1:20007',
                        'host': host or None, 'path': None if owned else '/czero/czero7',
-                       'http2https': owned, 'lets_encrypt': False}]
+                       'http2https': owned, 'lets_encrypt': False, 'lets_encrypt_cleanup': False}]
     assert json.loads(receipt.read_text()) == saved
     assert receipt.stat().st_mode & 0o777 == 0o600
 

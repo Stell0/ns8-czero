@@ -86,13 +86,16 @@ def test_settings_retry_keeps_first_destination_hostname(restore_settings, tmp_p
     assert (tmp_path / 'restore-previous-host').read_text() == previous_host
 
 
-@pytest.mark.parametrize('existing_host,existing_url,receipt_module,owned', [
-    ('restored.test', 'http://127.0.0.1:22222', 'czero9', True),
-    ('restored.test', 'http://127.0.0.1:33333', 'czero9', False),
-    ('foreign.test', 'http://127.0.0.1:22222', 'czero9', False),
-    ('restored.test', 'http://127.0.0.1:22222', 'czero8', False),
+@pytest.mark.parametrize('existing_host,existing_url,existing_path,receipt_module,owned', [
+    ('restored.test', 'http://127.0.0.1:22222', None, 'czero9', True),
+    ('restored.test', 'http://127.0.0.1:33333', None, 'czero9', False),
+    ('foreign.test', 'http://127.0.0.1:22222', None, 'czero9', False),
+    ('restored.test', 'http://127.0.0.1:22222', None, 'czero8', False),
+    ('restored.test', 'http://127.0.0.1:22222', '/other', 'czero9', False),
 ])
-def test_named_restore_replay_checks_own_route(restore_settings, tmp_path, existing_host, existing_url, receipt_module, owned):
+def test_named_restore_replay_checks_own_route(
+    restore_settings, tmp_path, existing_host, existing_url, existing_path, receipt_module, owned,
+):
     agent, _, run = restore_settings
     (tmp_path / 'restore-previous-host').write_text('')
     receipt = tmp_path / 'restore-receipt.json'
@@ -104,13 +107,15 @@ def test_named_restore_replay_checks_own_route(restore_settings, tmp_path, exist
 
     def get_route(*, agent_id, action, data, extra):
         assert (agent_id, action, data) == ('traefik1', 'get-route', {'instance': 'czero9'})
-        return {'exit_code': 0, 'output': {'host': existing_host, 'url': existing_url}}
+        return {'exit_code': 0, 'output': {'host': existing_host, 'url': existing_url,
+                                           'path': existing_path, 'lets_encrypt': True}}
 
     agent.tasks = SimpleNamespace(run=get_route)
     if owned:
         run('50configure-route')
         assert [(route['instance'], route['host'], route['url']) for route in published] == [
             ('czero9', 'restored.test', 'http://127.0.0.1:22222')]
+        assert published[0]['lets_encrypt_cleanup'] is False
     else:
         original_receipt = receipt.read_bytes()
         with pytest.raises(SystemExit, match='1'):
@@ -745,6 +750,9 @@ def test_restore_recovery_keeps_only_the_verified_route_receipt(monkeypatch, tmp
     routes = []
     agent.set_route = routes.append
     agent.http_route_in_use = lambda **kwargs: True
+    agent.resolve_agent_id = {'traefik@node': 'traefik1'}.__getitem__
+    agent.tasks = SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': {
+        'host': host, 'url': 'http://127.0.0.1:22222', 'path': None}})
     monkeypatch.setattr(subprocess, 'run', lambda command, **kwargs: SimpleNamespace(
         returncode=0, stdout=f'{nonce}:{digest}\n',
     ))
