@@ -23,7 +23,7 @@ def marker(name, value):
     return f'C0 {name}: {json.dumps(value)}'
 
 
-def write_reports(directory, monkeypatch):
+def write_reports(directory, monkeypatch, *, missing_timer_case=False):
     monkeypatch.syspath_prepend(str(ROOT / 'tests'))
     audit = runpy.run_path(str(ROOT / 'scripts/audit-ci-artifacts.py'))
     offline = audit['validate_offline_provider'].__globals__['EXPECTED']
@@ -67,7 +67,9 @@ def write_reports(directory, monkeypatch):
 
         required = ['Verify exact installed candidate images', 'Verify protected Core spaces in the installed runtime',
             'Preserve admitted identities through update and clean restore',
-            'Verify the module ships its Grafana dashboard and exports instance statistics']
+            'Verify the module ships its Grafana dashboard and exports instance statistics',
+            'Verify hosted apps after the module upgrade',
+            'Fixture substitute' if missing_timer_case else 'Observe a hosted app update triggered by the user timer']
         skipped = ['Update an unconfigured instance without starting it',
             'Preserve a legacy prefix during native upgrade', 'Exercise the native module update']
         native_tests = required + skipped + [f'Fixture native case {n}' for n in range(15)]
@@ -90,9 +92,9 @@ def write_reports(directory, monkeypatch):
 
 
 @pytest.mark.parametrize('mode,failed_stage', [('pass', None), ('invalid_marker', 'native_reports'),
-    ('log_download_fails', 'native_log_download')])
+    ('log_download_fails', 'native_log_download'), ('missing_timer_case', 'native_reports')])
 def test_workflow_audit_artifact_omits_raw_native_logs(tmp_path, monkeypatch, mode, failed_stage):
-    expected_access = write_reports(tmp_path / 'native-reports', monkeypatch)
+    expected_access = write_reports(tmp_path / 'native-reports', monkeypatch, missing_timer_case=mode == 'missing_timer_case')
     (tmp_path / 'candidate-images.json').write_text(json.dumps({'source': SOURCE, 'images': IMAGES}))
     (tmp_path / 'tests').symlink_to(ROOT / 'tests', target_is_directory=True)
     for n in range(5):
