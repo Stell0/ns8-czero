@@ -19,7 +19,9 @@ def agent_fixture(monkeypatch):
     def safe_open(path, mode='w'):
         with open(path,mode) as f:
             yield f
-    monkeypatch.setitem(sys.modules,'agent',SimpleNamespace(safe_open=safe_open, unset_env=lambda key: None))
+    monkeypatch.setitem(sys.modules,'agent',SimpleNamespace(safe_open=safe_open, unset_env=lambda key: None,
+        resolve_agent_id={'traefik@node': 'traefik1'}.__getitem__,
+        tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': []})))
 
 
 @pytest.fixture
@@ -86,15 +88,15 @@ def test_settings_retry_keeps_first_destination_hostname(restore_settings, tmp_p
     assert (tmp_path / 'restore-previous-host').read_text() == previous_host
 
 
-@pytest.mark.parametrize('existing_host,existing_url,existing_path,receipt_module,owned', [
-    ('restored.test', 'http://127.0.0.1:22222', None, 'czero9', True),
-    ('restored.test', 'http://127.0.0.1:33333', None, 'czero9', False),
-    ('foreign.test', 'http://127.0.0.1:22222', None, 'czero9', False),
-    ('restored.test', 'http://127.0.0.1:22222', None, 'czero8', False),
-    ('restored.test', 'http://127.0.0.1:22222', '/other', 'czero9', False),
+@pytest.mark.parametrize('existing_instance,existing_url,existing_path,receipt_module,owned', [
+    ('czero9', 'http://127.0.0.1:22222', None, 'czero9', True),
+    ('czero9', 'http://127.0.0.1:33333', None, 'czero9', False),
+    ('foreign1', 'http://127.0.0.1:22222', None, 'czero9', False),
+    ('czero9', 'http://127.0.0.1:22222', None, 'czero8', False),
+    ('czero9', 'http://127.0.0.1:22222', '/other', 'czero9', False),
 ])
 def test_named_restore_replay_checks_own_route(
-    restore_settings, tmp_path, existing_host, existing_url, existing_path, receipt_module, owned,
+    restore_settings, tmp_path, existing_instance, existing_url, existing_path, receipt_module, owned,
 ):
     agent, _, run = restore_settings
     (tmp_path / 'restore-previous-host').write_text('')
@@ -102,15 +104,15 @@ def test_named_restore_replay_checks_own_route(
     receipt.write_text(json.dumps({'format': 1, 'module_id': receipt_module, 'host': 'restored.test'}))
     published = []
     agent.set_route = published.append
-    agent.http_route_in_use = lambda *, domain: domain == 'restored.test'
-    agent.resolve_agent_id = lambda name: 'traefik1' if name == 'traefik@node' else pytest.fail(name)
+    # A configured foreign backend may return HTTP 404 on HEAD /.
+    agent.http_route_in_use = lambda **_: False
 
-    def get_route(*, agent_id, action, data, extra):
-        assert (agent_id, action, data) == ('traefik1', 'get-route', {'instance': 'czero9'})
-        return {'exit_code': 0, 'output': {'host': existing_host, 'url': existing_url,
-                                           'path': existing_path, 'lets_encrypt': True}}
+    def list_routes(*, agent_id, action, data, extra):
+        assert (agent_id, action, data) == ('traefik1', 'list-routes', {'expand_list': True})
+        return {'exit_code': 0, 'output': [{'instance': existing_instance, 'host': 'restored.test',
+                                           'url': existing_url, 'path': existing_path, 'lets_encrypt': True}]}
 
-    agent.tasks = SimpleNamespace(run=get_route)
+    agent.tasks = SimpleNamespace(run=list_routes)
     if owned:
         run('50configure-route')
         assert [(route['instance'], route['host'], route['url']) for route in published] == [
@@ -145,15 +147,13 @@ def test_restore_retry_retains_staged_inputs_until_recovery_timer_starts(
     monkeypatch.setenv('PATH', f'{tmp_path}:{os.environ["PATH"]}')
     published = []
     agent.set_route = published.append
-    agent.http_route_in_use = lambda *, domain: any(route['host'] == domain for route in published)
-    agent.resolve_agent_id = {'traefik@node': 'traefik1'}.__getitem__
-    live_route = {'host': 'restored.test', 'url': 'http://127.0.0.1:33333'}
+    live_route = {'instance': 'czero9', 'host': 'restored.test', 'url': 'http://127.0.0.1:33333'}
 
-    def get_route(*, agent_id, action, data, extra):
-        assert (agent_id, action, data) == ('traefik1', 'get-route', {'instance': 'czero9'})
-        return {'exit_code': 0, 'output': live_route.copy()}
+    def list_routes(*, agent_id, action, data, extra):
+        assert (agent_id, action, data) == ('traefik1', 'list-routes', {'expand_list': True})
+        return {'exit_code': 0, 'output': [live_route.copy()] if published else []}
 
-    agent.tasks = SimpleNamespace(run=get_route)
+    agent.tasks = SimpleNamespace(run=list_routes)
     run('20persist-settings')
     staged = {
         name: (tmp_path / name).read_bytes()
@@ -751,8 +751,8 @@ def test_restore_recovery_keeps_only_the_verified_route_receipt(monkeypatch, tmp
     agent.set_route = routes.append
     agent.http_route_in_use = lambda **kwargs: True
     agent.resolve_agent_id = {'traefik@node': 'traefik1'}.__getitem__
-    agent.tasks = SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': {
-        'host': host, 'url': 'http://127.0.0.1:22222', 'path': None}})
+    agent.tasks = SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': [{
+        'instance': module_id, 'host': host, 'url': 'http://127.0.0.1:22222', 'path': None}]})
     monkeypatch.setattr(subprocess, 'run', lambda command, **kwargs: SimpleNamespace(
         returncode=0, stdout=f'{nonce}:{digest}\n',
     ))

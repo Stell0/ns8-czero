@@ -103,6 +103,8 @@ def test_restore_defers_certificate_until_explicit_configuration(
     agent = SimpleNamespace(read_envfile=lambda _: {}, safe_open=lambda name: open(name, 'w'),
                             mset_env=persist, unset_env=lambda _: None,
                             http_route_in_use=lambda **_: False, set_route=set_route,
+                            resolve_agent_id=lambda _: 'traefik1',
+                            tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': []}),
                             set_weight=lambda *_: None)
     run_step(monkeypatch, 'restore-module/20persist-settings', agent, {'environment': original})
     run_step(monkeypatch, 'restore-module/50configure-route', agent, {'environment': original})
@@ -132,8 +134,8 @@ def test_restore_route_preserves_path_and_owned_replay(monkeypatch, tmp_path, ow
     agent = SimpleNamespace(set_route=routes.append, safe_open=lambda name: open(name, 'w'),
                             http_route_in_use=lambda **_: owned,
                             resolve_agent_id=lambda _: 'traefik1',
-                            tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': {
-                                'host': host, 'url': 'http://127.0.0.1:20007', 'path': None}}))
+                            tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': [{
+                                'instance': 'czero7', 'host': host, 'url': 'http://127.0.0.1:20007', 'path': None}]}))
     run_step(monkeypatch, 'restore-module/50configure-route', agent,
              {'environment': {'CZERO_HOST': host}})
     assert routes == [{'instance': 'czero7', 'url': 'http://127.0.0.1:20007',
@@ -146,7 +148,9 @@ def test_restore_route_preserves_path_and_owned_replay(monkeypatch, tmp_path, ow
 def test_restore_refuses_foreign_hostname(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
     (tmp_path / 'restore-previous-host').write_text('')
-    agent = SimpleNamespace(http_route_in_use=lambda **_: True,
+    agent = SimpleNamespace(resolve_agent_id=lambda _: 'traefik1',
+                            tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': [{
+                                'instance': 'foreign1', 'host': 'c0.example.test'}]}),
                             set_route=lambda _: pytest.fail('foreign route must not change'))
     with pytest.raises(SystemExit) as error:
         run_step(monkeypatch, 'restore-module/50configure-route', agent,

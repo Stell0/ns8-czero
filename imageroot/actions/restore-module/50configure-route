@@ -16,18 +16,23 @@ receipt = json.loads(receipt_path.read_text()) if receipt_path.exists() else {}
 route = {'instance':module_id,'url':'http://127.0.0.1:'+os.environ['TCP_PORT'],
     'host':host or None,'path':None if host else '/czero/'+module_id,
     'http2https':bool(host),'lets_encrypt':False,'lets_encrypt_cleanup':False}
-matching_receipt = receipt.get('module_id') == module_id and receipt.get('host') == host
-if host and agent.http_route_in_use(domain=host):
-    own_route = False
-    if matching_receipt:
-        result = agent.tasks.run(agent_id=agent.resolve_agent_id('traefik@node'), action='get-route',
-            data={'instance': module_id}, extra={'isNotificationHidden': True})
-        current = result.get('output') or {}
-        own_route = result['exit_code'] == 0 and all(
-            current.get(key) == route[key] for key in ('host', 'url', 'path'))
-    if not own_route:
-        print('C0 restore hostname is in use; restore into a clean module slot', file=sys.stderr)
+if host:
+    # Backend HTTP errors do not establish that the hostname is unclaimed.
+    result = agent.tasks.run(agent_id=agent.resolve_agent_id('traefik@node'), action='list-routes',
+        data={'expand_list': True}, extra={'isNotificationHidden': True})
+    configured = result.get('output')
+    if result['exit_code'] != 0 or not isinstance(configured, list) or any(
+        not isinstance(current, dict) for current in configured
+    ):
+        print('Cannot check the C0 restore hostname against Traefik routes', file=sys.stderr)
         sys.exit(1)
+    matching_receipt = receipt.get('module_id') == module_id and receipt.get('host') == host
+    for current in configured:
+        if (current.get('host') or '').lower() != host:
+            continue
+        if not (matching_receipt and all(current.get(key) == route[key] for key in ('instance', 'url', 'path'))):
+            print('C0 restore hostname is in use; restore into a clean module slot', file=sys.stderr)
+            sys.exit(1)
 agent.set_route(route)
 
 receipt.update({'module_id':module_id,'host':host})
