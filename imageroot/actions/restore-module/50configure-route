@@ -22,7 +22,11 @@ if host:
         data={'expand_list': True}, extra={'isNotificationHidden': True})
     configured = result.get('output')
     if result['exit_code'] != 0 or not isinstance(configured, list) or any(
-        not isinstance(current, dict) for current in configured
+        not isinstance(current, dict)
+        or not isinstance(current.get('instance'), str)
+        or not current['instance']
+        or (current.get('host') is not None and not isinstance(current['host'], str))
+        for current in configured
     ):
         print('Cannot check the C0 restore hostname against Traefik routes', file=sys.stderr)
         sys.exit(1)

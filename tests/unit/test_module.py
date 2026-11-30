@@ -160,6 +160,18 @@ def test_restore_refuses_foreign_hostname(monkeypatch, tmp_path, capsys):
     assert not (tmp_path / 'restore-receipt.json').exists()
 
 
+def test_restore_refuses_an_incomplete_route_inventory(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    agent = SimpleNamespace(resolve_agent_id=lambda _: 'traefik1',
+                            tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': [{}]}),
+                            set_route=lambda _: pytest.fail('must verify the route inventory first'))
+    with pytest.raises(SystemExit) as error:
+        run_step(monkeypatch, 'restore-module/50configure-route', agent,
+                 {'environment': {'CZERO_HOST': 'C0.example.test'}})
+    assert error.value.code == 1
+    assert 'Cannot check the C0 restore hostname' in capsys.readouterr().err
+
+
 def test_settings_round_trip(monkeypatch, capsys, tmp_path):
     monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
     monkeypatch.setenv('AGENT_INSTALL_DIR', str(ROOT / 'imageroot'))
