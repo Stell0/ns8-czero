@@ -131,7 +131,8 @@ def test_restore_retry_retains_staged_inputs_until_recovery_timer_starts(
     systemctl = tmp_path / 'systemctl'
     systemctl.write_text(
         '#!/bin/sh\n'
-        'if [ "$*" = "--user enable --now czero-custom-app-recovery.timer" ]; then\n'
+        'if [ "$*" = "--user enable --now czero-custom-app-recovery.timer '
+        'czero-custom-app-updates.timer" ]; then\n'
         '    exit "${RESTORE_TIMER_EXIT:-0}"\n'
         'fi\n'
     )
