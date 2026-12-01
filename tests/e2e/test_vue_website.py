@@ -192,16 +192,25 @@ def test_vue_native_approval_waits_for_saved_metadata(live,vue_browser,request,m
 
 
 def test_vue_protected_denial_and_late_response(live,vue_browser):
-    page=vue_browser
-    version=live.upload('PRIVATE-LATE-BODY')
-    live.delay.id=version['source_id']
-    page.goto(live.origin+'/sources/'+version['source_id']+'?'+urlencode({'space_id':live.space}))
-    assert live.delay.captured.wait(10)
-    page.goto(live.origin+'/wiki?'+urlencode({'space_id':live.second}))
-    expect(page.get_by_text('You do not have access to this space. Ask a C0 administrator for access.',exact=True)).to_be_visible()
-    live.delay.release.set()
+    from test_document_explorer import hold_document_read
+
+    page = vue_browser
+    version = live.upload('PRIVATE-LATE-BODY')
+    denied_path = '/wiki?' + urlencode({'space_id': live.second})
+    denied = page.get_by_text('You do not have access to this space. Ask a C0 administrator for access.', exact=True)
+    page.goto(live.origin + denied_path)
+    expect(denied).to_be_visible()
+
+    with hold_document_read(page, live, version['source_id']) as pending:
+        page.evaluate('window.heldDocumentMarker = true')
+        assert pending()
+        page.evaluate("path => document.getElementById('app').__vue_app__.config.globalProperties.$router.push(path)",
+                      denied_path)
+        assert page.evaluate('window.heldDocumentMarker') is True
+        expect(denied).to_be_visible()
+    expect(denied).to_be_visible()
     expect(page.locator('main')).not_to_contain_text('PRIVATE-LATE-BODY')
-    expect(page.get_by_role('heading',name='Knowledge sections',exact=True)).to_have_count(0)
+    expect(page.get_by_role('heading', name='Knowledge sections', exact=True)).to_have_count(0)
 
 
 def test_vue_replacement_preserves_published_body_until_ready_and_retires_exact_evidence(live,vue_browser):
