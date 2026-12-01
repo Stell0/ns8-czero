@@ -27,14 +27,19 @@ def snapshot(value):
     return json.loads(json.dumps(value, default=json_value, ensure_ascii=False, allow_nan=False))
 
 
-def mutate(database, authorize, actor, operation, payload, key, execute, *, conflict, lock_objects=False):
+def mutate(database, authorize, actor, operation, payload, key, execute, *, conflict, lock_objects=False,
+           authorize_replay=None):
     from .spaces import SpaceService, hold_authority
     if not isinstance(key, str) or not _KEY.fullmatch(key):
         raise ValueError('invalid_idempotency_key')
     encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
     fingerprint = hashlib.sha256((operation + '\n' + encoded).encode()).hexdigest()
+    engine = database.engine
+    if authorize_replay is not None:
+        # A replay check must see authority changes committed while it waited for locks.
+        engine = engine.execution_options(isolation_level='READ COMMITTED')
     try:
-        with database.engine.begin() as connection:
+        with engine.begin() as connection:
             authorize(connection, actor, Role.EDITOR)
             # Mixed-domain bundles use the same ordering as object batches.
             # Ordinary knowledge requests preserve their original lock path.
@@ -55,6 +60,8 @@ def mutate(database, authorize, actor, operation, payload, key, execute, *, conf
                 {'space': space, 'actor': current.user_id, 'key': key}).mappings().one_or_none()
             if receipt:
                 if receipt['fingerprint'] != scoped_fingerprint: raise conflict()
+                if authorize_replay is not None:
+                    authorize_replay(connection, current, receipt['result'])
                 from .current_content import replay_receipt, check_retired
                 if operation in ('source.ingest_text','source.reindex'):
                     check_retired(connection, space, 'source_version', receipt['result']['id'])

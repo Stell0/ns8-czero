@@ -91,7 +91,7 @@ class ProjectService(ProjectExports, ProjectReleases, ProjectMaintenance, Projec
                 'expected_revision': previous['revision'], 'data': values}
         return self._objects()._write(connection, actor, operation)
 
-    def _mutate(self, actor, operation, data, key, execute, *, admin=False, lease=None):
+    def _mutate(self, actor, operation, data, key, execute, *, admin=False, lease=None, authorize_replay=None):
         bounded_json(data, maximum=262144)
         def source_binding(connection):
             if operation not in ('source_status','connector_status','source_snapshot'):return
@@ -107,7 +107,7 @@ class ProjectService(ProjectExports, ProjectReleases, ProjectMaintenance, Projec
             source_binding(connection)
             return current
         return mutate(self.database,authorize,actor,'project.'+operation,data,key,
-            execute,conflict=ProjectConflict,lock_objects=True)
+            execute,conflict=ProjectConflict,lock_objects=True,authorize_replay=authorize_replay)
 
     def _manifest(self, connection):
         return self._find(connection, 'manifest_v1', 'manifest')
@@ -251,13 +251,28 @@ class ProjectService(ProjectExports, ProjectReleases, ProjectMaintenance, Projec
                 'topic_id':topic['topic_id'],'version':saved['revision'],'topic':saved['data'],
                 'actor_id':str(current.user_id),'recorded_at':self.clock().isoformat(),'observation':'changed'})
             return saved
+
+        def authorize_replay(connection, current, result):
+            if topic['classification'] == 'user':
+                self._admin(connection, current)
+            elif expected_revision:
+                previous = self._find(connection, 'topic_history_v1', f"{topic['topic_id']}:{expected_revision}",
+                    required=False)
+                if previous is not None:
+                    requires_admin = previous['data']['topic']['classification'] == 'user'
+                else:
+                    # Old receipts have no predecessor snapshot. A user-anchor edit always recorded its approver.
+                    requires_admin = result.get('data', {}).get('authorized_by') != ''
+                if requires_admin:
+                    self._admin(connection, current)
+
         # Initial schema bootstrap is Admin-only. Thereafter Editors can assess adjacent topics.
         with self.database.engine.connect() as connection:
             self._authorize(connection, actor, Role.EDITOR)
             bootstrapped = connection.execute(text('SELECT 1 FROM c0_object_types WHERE name=:name'),
                 {'name': PREFIX + 'topic_v1'}).scalar_one_or_none()
         return self._mutate(actor, 'topic', {'topic': topic, 'expected_revision': expected_revision}, idempotency_key,
-            execute, admin=not bootstrapped)
+            execute, admin=not bootstrapped, authorize_replay=authorize_replay)
 
     def set_connector(self, actor, definition, *, expected_revision=0, authorization_ref, idempotency_key):
         definition = validate_record(SCHEMAS['connector_v1']['properties']['definition'], definition)
@@ -527,6 +542,7 @@ class ProjectService(ProjectExports, ProjectReleases, ProjectMaintenance, Projec
             generation=(previous['revision'] if previous else 0)+1
             total=0;digest=hashlib.sha256();immutable=[];versions=[];validated=[];part_sources=set()
             binary_original = None
+            text_media_type = None
             for number,receipt_id in enumerate(part_receipt_ids,1):
                 row=connection.execute(text('''SELECT o.data,v.id AS original_id,v.media_type,v.original_present,v.retain_original,
                     v.size_bytes,d.body,d.text_hash,v.source_id AS actual_source_id,v.content_hash AS actual_source_hash
@@ -551,7 +567,12 @@ class ProjectService(ProjectExports, ProjectReleases, ProjectMaintenance, Projec
                         or data['sync_status']!='verified' or data['extraction_status']!='ready'
                         or data['definition_hash']!=connector['data']['definition_hash']):
                     raise ValueError('source_part_identity_mismatch')
-                if row['media_type'] in ('text/plain','text/markdown'):
+                part_media_type = row['media_type']
+                if part_media_type in ('text/plain','text/markdown'):
+                    if text_media_type is None:
+                        text_media_type = part_media_type
+                    elif part_media_type != text_media_type:
+                        raise ValueError('source_part_media_type_mismatch')
                     content=row['body'].encode()
                     if hashlib.sha256(content).hexdigest()!=data['last_content_hash'] or len(content)!=data['end_byte']-total:
                         raise ValueError('source_part_content_mismatch')

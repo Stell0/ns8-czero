@@ -3,15 +3,18 @@
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
+import time
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
+from czero_core.api_keys import ApiKeyService
 from czero_core.identity import Actor, PermissionDenied, Role
 from czero_core.current_content import ContentSuperseded
 from czero_core.wiki import WikiService, KnowledgeConflict, KnowledgeNotFound
 from czero_core.migrate import migrate_database
+from czero_core.spaces import SpaceService
 from test_access import access, owner_actor, identity, record_unadmitted, account_named
 
 pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
@@ -72,6 +75,88 @@ def test_page_history_exact_markdown_hash_export_and_archive(wiki):
     assert [e['operation'] for e in service.changes(owner)] == ['create', 'update', 'delete']
 
 
+@pytest.mark.parametrize('entry_point', ['id', 'slug', 'json', 'markdown', 'revision'])
+@pytest.mark.parametrize('replacement_body', ['Original body', 'Replacement body'])
+def test_page_read_stays_consistent_during_publication(wiki, entry_point, replacement_body):
+    service, owner, *_ = wiki
+    initial = create_page(wiki, title='Original title', body='Original body', metadata={'source': 'original'})
+    page_id = initial['id']
+    read = {
+        'id': lambda: service.get_page(owner, page_id),
+        'slug': lambda: service.resolve_page(owner, initial['slug']),
+        'json': lambda: service.export_page(owner, page_id),
+        'markdown': lambda: service.export_page(owner, page_id, format='markdown'),
+        'revision': lambda: service.get_page(owner, page_id, revision=1),
+    }[entry_point]
+    published = False
+
+    def publish_after_header(connection, cursor, statement, parameters, context, executemany):
+        nonlocal published
+        if not published and statement.startswith('SELECT') and 'FROM c0_wiki_pages' in statement:
+            published = True
+            service.update_page(owner, page_id, 'Replacement title', replacement_body,
+                expected_revision=1, metadata={'source': 'replacement'}, idempotency_key='concurrent-publication')
+
+    engine = service.database.engine
+    event.listen(engine, 'after_cursor_execute', publish_after_header)
+    try:
+        result = read()
+    finally:
+        event.remove(engine, 'after_cursor_execute', publish_after_header)
+
+    assert published
+    assert result == ('Original body' if entry_point == 'markdown' else initial)
+    current = service.get_page(owner, page_id, revision=2)
+    assert current['revision'] == current['content']['number'] == 2
+    assert current['title'] == current['content']['title'] == 'Replacement title'
+    assert current['content']['body'] == replacement_body
+    assert current['content']['metadata'] == {'source': 'replacement'}
+    with pytest.raises(ContentSuperseded):
+        service.get_page(owner, page_id, revision=1)
+    with pytest.raises(KnowledgeNotFound):
+        service.get_page(owner, page_id, revision=3)
+
+
+@pytest.mark.parametrize('entry_point', ['id', 'slug'])
+def test_page_read_rechecks_key_after_waiting_for_revocation(wiki, monkeypatch, entry_point):
+    service, owner, *_ = wiki
+    initial = create_page(wiki)
+    keys = ApiKeyService(service.access, client_id='fixture', client_secret='synthetic', resource='https://example.test/mcp')
+    space = SpaceService(service.database, service.access).list(owner)['spaces'][0]['id']
+    key = keys.create(owner, name='Concurrent Wiki read', scopes={'c0:read'}, space_ids=[space])
+    actor = keys.verify(key['key'], resource=keys.resource).actor
+    read = (lambda: service.get_page(actor, initial['id'])) if entry_point == 'id' else (
+        lambda: service.resolve_page(actor, initial['slug']))
+    engine = service.database.engine.execution_options(isolation_level='REPEATABLE READ')
+    monkeypatch.setattr(service.database, 'engine', engine)
+    assert read() == initial
+    pending = None
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def read_before_revocation_commits(connection, cursor, statement, parameters, context, executemany):
+            nonlocal pending
+            if not statement.startswith('UPDATE c0_api_keys SET revoked_at='):
+                return
+            pending = pool.submit(read)
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if connection.execute(text('''SELECT EXISTS (
+                    SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objid=49382 AND NOT granted
+                        AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))''')).scalar_one():
+                    return
+                time.sleep(.01)
+            pytest.fail('Wiki read did not wait on the revocation transaction')
+
+        event.listen(engine, 'after_cursor_execute', read_before_revocation_commits)
+        try:
+            keys.revoke(owner, key['id'])
+        finally:
+            event.remove(engine, 'after_cursor_execute', read_before_revocation_commits)
+        assert pending is not None
+        with pytest.raises(PermissionDenied):
+            pending.result(timeout=3)
+
+
 def test_idempotent_replays_return_exact_snapshot_and_conflicting_keys_are_atomic(wiki):
     service, owner, *_ = wiki
     row = create_page(wiki, slug='replay-page', idempotency_key='create')
@@ -82,6 +167,49 @@ def test_idempotent_replays_return_exact_snapshot_and_conflicting_keys_are_atomi
     with pytest.raises(ContentSuperseded):service.update_page(owner,row['id'],'Changed','Changed',expected_revision=1,idempotency_key='update')
     assert service.get_page(owner, row['id'])['revision'] == 3
     assert len(service.list_pages(owner)) == 1
+
+
+@pytest.mark.parametrize('by_slug', [False, True], ids=['id-update', 'slug-upsert'])
+@pytest.mark.parametrize(('previous', 'replacement'), [(True, 1), (0, False)])
+def test_metadata_type_changes_advance_revision_with_same_body(wiki, by_slug, previous, replacement):
+    service, owner, *_ = wiki
+    row = create_page(wiki, metadata={'nested': [{'flag': previous}]})
+    title, body = row['title'], row['content']['body']
+    metadata = {'nested': [{'flag': replacement}]}
+    write = service.upsert_page if by_slug else service.update_page
+    identifier = row['slug'] if by_slug else row['id']
+    options = {'expected_revision': 1, 'metadata': metadata, 'idempotency_key': 'metadata-type-change'}
+
+    edited = write(owner, identifier, title, body, **options)
+    assert edited['revision'] == 2
+    assert edited['content']['number'] == 2
+    assert edited['content']['id'] == row['content']['id']
+    assert edited['content']['content_hash'] == row['content']['content_hash']
+    fresh = service.get_page(owner, row['id'])
+    replay = write(owner, identifier, title, body, **options)
+    for result in (edited, fresh, replay):
+        assert result == edited
+        flag = result['content']['metadata']['nested'][0]['flag']
+        assert type(flag) is type(replacement) and flag == replacement
+    assert [(event['operation'], event['revision']) for event in service.changes(owner)] == [
+        ('create', 1), ('update', 2),
+    ]
+
+
+def test_equivalent_slug_upsert_matches_replay_and_resolve(wiki):
+    service, owner, *_ = wiki
+    row = create_page(wiki, metadata={'number': 1, 'nested': {'first': False, 'second': 2}})
+    metadata = {'nested': {'second': 2.0, 'first': False}, 'number': 1.0}
+    options = {'expected_revision': 1, 'metadata': metadata, 'idempotency_key': 'metadata-noop'}
+    events = service.changes(owner)
+
+    first = service.upsert_page(owner, row['slug'], row['title'], row['content']['body'], **options)
+    replay = service.upsert_page(owner, row['slug'], row['title'], row['content']['body'], **options)
+    fresh = service.resolve_page(owner, row['slug'])
+    assert 'space_id' not in first
+    assert first == replay == fresh == row
+    assert type(fresh['content']['metadata']['number']) is int
+    assert service.changes(owner) == events
 
 
 def test_concurrent_expected_revision_allows_only_one_edit(wiki):

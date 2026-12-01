@@ -326,26 +326,32 @@ def test_open_original_remains_exact_and_identified_when_retired_during_delivery
     asyncio.run(check())
 
 
-@pytest.mark.parametrize('oversized',[False,True])
-def test_original_revalidates_bounded_bytes_before_delivery(source_http,monkeypatch,oversized):
+@pytest.mark.parametrize('replacement',['shorter','oversized','same_size'])
+def test_original_revalidates_bounded_bytes_before_delivery(source_http,monkeypatch,replacement):
     from czero_core.extraction import MAX_UPLOAD
     from czero_core.sources import SourceService
     fixture,created=source_http;app,owner,*_=fixture
     async def check():
         async with AsyncClient(transport=ASGITransport(app=app),base_url=ORIGIN,headers={'Authorization':'Bearer '+owner}) as http:
+            body=b'ORIGINAL-INTEGRITY-BODY'
             response=await http.post('/api/v1/sources/upload',data={'title':'Original integrity fixture','media_type':'text/plain','retain_original':'true'},
-                files={'file':('evidence.txt',b'ORIGINAL-INTEGRITY-BODY')})
+                files={'file':('evidence.txt',body)})
             assert response.status_code==202
             initial=response.json();created.append(initial['source_id']);Worker(fixture[4],app.state.jobs.registry).tick()
             original=SourceService.original
             def changed_after_check(service,*args,**kwargs):
                 path,version=original(service,*args,**kwargs)
-                path.write_bytes(b'x'*(MAX_UPLOAD+1) if oversized else b'CORRUPT-BYTES')
+                if replacement=='same_size':
+                    path.write_bytes(body.lower())
+                elif replacement=='oversized':
+                    path.write_bytes(b'x'*(MAX_UPLOAD+1))
+                else:
+                    path.write_bytes(b'CORRUPT-BYTES')
                 return path,version
             monkeypatch.setattr(SourceService,'original',changed_after_check)
             failed=await http.get('/api/v1/source-versions/'+initial['id']+'/original')
             assert failed.status_code==409 and failed.json()['detail']=='source_original_changed'
-            assert (await http.get('/api/v1/source-versions/'+initial['id']+'/document')).json()['body']=='ORIGINAL-INTEGRITY-BODY'
+            assert (await http.get('/api/v1/source-versions/'+initial['id']+'/document')).json()['body']==body.decode()
     asyncio.run(check())
 
 

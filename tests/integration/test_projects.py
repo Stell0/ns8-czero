@@ -9,8 +9,10 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import text
 
+from czero_core.api_keys import ApiKeyService
 from czero_core.identity import PermissionDenied, Role
 from czero_core.objects import ObjectService
+from czero_core.operations import ScopeDenied
 from czero_core.projects import ProjectService, ProjectConflict
 from czero_core.project_schema import PREFIX, normalize_manifest
 from czero_core.spaces import SpaceService
@@ -51,6 +53,20 @@ def topic(service, owner, identifier='anchor', **changes):
     values = {'topic_id': identifier, 'label': 'Same label', 'classification': 'user',
         'authorization_ref': 'synthetic-user-turn:track', **changes}
     return service.set_topic(owner, values, idempotency_key=uuid4().hex)
+
+
+@pytest.fixture
+def topic_manager(project):
+    service, manifest, owner, _ = project
+    accounts = service.access
+    key = uuid4()
+    record_unadmitted(accounts, key, 'topic-manager')
+    account = account_named(accounts, owner, 'topic-manager')
+    accounts.set_role(owner, account['id'], Role.ADMIN)
+    manager = accounts.resolve(identity(accounts, key, 'topic-manager'))
+    SpaceService(service.database, accounts).set_grant(owner, manifest['space_id'], manager.user_id,
+        Role.EDITOR, expected_revision=0, idempotency_key='editor-grant')
+    return manager
 
 
 def test_initialize_replay_and_configuration_history(project):
@@ -122,6 +138,81 @@ def test_topics_have_direct_anchors_terminal_expiry_and_history(project):
     archived = service.set_topic(owner, values, expected_revision=1, idempotency_key='archive')
     values['lifecycle'] = 'active'
     with pytest.raises(ValueError): service.set_topic(owner, values, expected_revision=archived['revision'], idempotency_key='reactivate')
+
+
+@pytest.mark.parametrize(('before', 'after'), [('adjacent', 'user'), ('user', 'adjacent')])
+def test_topic_transition_replay_requires_current_manage(project, topic_manager, before, after):
+    service, manifest, owner, _ = project
+    initialize(project)
+    topic(service, owner)
+    assessed = {'anchor_ids': ['anchor'], 'direct_contribution': 'Synthetic assessment',
+                'assessment_ref': 'fixture:assessment'}
+    first = topic(service, topic_manager, 'tracked-topic', classification=before, **assessed)
+    payload = {'topic_id': 'tracked-topic', 'label': 'Approved change', 'classification': after,
+               'authorization_ref': 'fixture:approval', **assessed}
+    request = {'expected_revision': first['revision'], 'idempotency_key': 'transition'}
+    saved = service.set_topic(topic_manager, payload, **request)
+    # A later revision cannot substitute for the exact predecessor of the receipt.
+    ordinary = {**payload, 'label': 'Ordinary assessment', 'classification': 'adjacent'}
+    ordinary_key = {'expected_revision': saved['revision'], 'idempotency_key': 'assessment'}
+    assessed_row = service.set_topic(topic_manager, ordinary, **ordinary_key)
+    assert service.set_topic(topic_manager, payload, **request) == saved
+
+    keys = ApiKeyService(service.access, client_id='project-fixture', client_secret='synthetic',
+                         resource='https://app.example.test/mcp')
+    key = keys.create(topic_manager, name='Write only', scopes={'c0:read', 'c0:write'},
+                      space_ids=[manifest['space_id']])
+    delegated = keys.verify(key['key'], resource=keys.resource).actor
+    try:
+        if after == 'adjacent':
+            assert service.set_topic(delegated, ordinary, **ordinary_key) == assessed_row
+        with pytest.raises(ScopeDenied) as denied:
+            service.set_topic(delegated, payload, **request)
+        assert denied.value.scope == 'c0:admin'
+    finally:
+        keys.revoke(topic_manager, key['id'])
+
+    service.access.set_role(owner, topic_manager.user_id, Role.EDITOR)
+    with pytest.raises(PermissionDenied):
+        service.set_topic(topic_manager, payload, **request)
+    with pytest.raises(ProjectConflict):
+        service.set_topic(topic_manager, {**payload, 'label': 'Different request'}, **request)
+    with pytest.raises(ProjectConflict):
+        service.set_topic(topic_manager, payload, expected_revision=first['revision'], idempotency_key='stale')
+    if after == 'adjacent':
+        assert service.set_topic(topic_manager, ordinary, **ordinary_key) == assessed_row
+
+
+@pytest.mark.parametrize('before', ['adjacent', 'user'])
+def test_legacy_topic_replay_without_predecessor_history(project, topic_manager, before):
+    service, manifest, owner, _ = project
+    initialize(project)
+    topic(service, owner)
+    assessed = {'anchor_ids': ['anchor'], 'direct_contribution': 'Synthetic assessment',
+                'assessment_ref': 'fixture:assessment'}
+    first = topic(service, topic_manager, 'legacy-topic', classification=before, **assessed)
+    payload = {'topic_id': 'legacy-topic', 'label': 'Historical change', 'classification': 'adjacent',
+               'authorization_ref': 'fixture:approval', **assessed}
+    request = {'expected_revision': first['revision'], 'idempotency_key': 'legacy-update'}
+    saved = service.set_topic(topic_manager, payload, **request)
+    # Versions predating topic history could retain the receipt without this snapshot.
+    history = next(row for row in service.list_records(owner, 'topic_history_v1')
+                   if row['data']['topic_id'] == 'legacy-topic' and row['data']['version'] == first['revision'])
+    params = {'space': manifest['space_id'], 'id': history['id']}
+    with service.database.engine.begin() as connection:
+        connection.execute(text('DELETE FROM c0_object_keys WHERE space_id=:space AND object_id=:id'), params)
+        connection.execute(text('DELETE FROM c0_objects WHERE space_id=:space AND id=:id'), params)
+    assert service.set_topic(topic_manager, payload, **request) == saved
+
+    service.access.set_role(owner, topic_manager.user_id, Role.EDITOR)
+    if before == 'user':
+        with pytest.raises(PermissionDenied):
+            service.set_topic(topic_manager, payload, **request)
+    else:
+        assert service.set_topic(topic_manager, payload, **request) == saved
+    ordinary = {**payload, 'topic_id': 'new-assessment'}
+    created = service.set_topic(topic_manager, ordinary, idempotency_key='editor-create')
+    assert service.set_topic(topic_manager, ordinary, idempotency_key='editor-create') == created
 
 
 def test_concurrent_configuration_has_one_winner(project):

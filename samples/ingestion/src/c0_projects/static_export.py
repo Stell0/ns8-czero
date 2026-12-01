@@ -5,27 +5,27 @@ from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
 from uuid import UUID
 from c0_ingest.errors import C0Error
-from .adapters import safe_read
-from .exporting import Artifacts,canonical,verify_export
+from .exporting import Artifacts, _read_verified_file, _verified_manifest, canonical
 from .formats import load_data
 from .legacy import envelope
-from .model import public_url,sha
+from .model import public_url
 
 
 def export_static(snapshot,selection,output):
-    verify_export(snapshot);root=Path(snapshot).absolute();output=Path(output).absolute()
+    root=Path(snapshot).absolute();output=Path(output).absolute()
+    manifest, _ = _verified_manifest(root)
     if output.resolve().is_relative_to(root.resolve()):raise C0Error('static_output_must_be_separate')
     if (type(selection) is not dict or set(selection)!={'schema_version','project_id','wiki_revisions','report_references'}
             or type(selection['schema_version']) is not int or selection['schema_version']!=1 or type(selection['wiki_revisions']) is not list
             or type(selection['report_references']) is not list or not 1<=len(selection['wiki_revisions'])+len(selection['report_references'])<=1000):
         raise C0Error('explicit_static_selection_required')
-    manifest=load_data(safe_read(root,'manifest.json',16*1024*1024).decode(),'json',maximum=16*1024*1024,max_nodes=2000000)
     if selection['project_id']!=manifest['project_id']:raise C0Error('static_project_binding_mismatch')
     instance=urlsplit(public_url(manifest['instance_url']));prefix=instance.path.rsplit('/',1)[0]
     pages={};revisions={};reports={};bodies={}
     for entry in manifest['files']:
         if entry['kind'] in ('wiki_pages','wiki_revisions','objects'):
-            value=load_data(safe_read(root,entry['path'],4*1024*1024).decode(),'json',maximum=4*1024*1024,max_nodes=200000)
+            raw = _read_verified_file(root, entry, 4*1024*1024)
+            value=load_data(raw.decode(),'json',maximum=4*1024*1024,max_nodes=200000)
             if entry['kind']=='wiki_pages':pages[value['id']]=value
             elif entry['kind']=='wiki_revisions':revisions[value['id']]=value
             elif value['type_name']=='c0_project_report_v1' and value['data']['saved_status']=='saved':reports[value['id']]=value
@@ -52,8 +52,9 @@ def export_static(snapshot,selection,output):
         for page_id,row in sorted(selected_pages.items()):
             entry=bodies.get(row['id'])
             if not entry:raise C0Error('static_body_missing')
-            body=safe_read(root,entry['path'],2*1024*1024).decode()
-            if sha(body.encode())!=row['content_hash'] or envelope(body):raise C0Error('static_body_integrity_or_envelope_error')
+            raw = _read_verified_file(root, entry, 2*1024*1024)
+            body = raw.decode()
+            if entry['sha256']!=row['content_hash'] or envelope(body):raise C0Error('static_body_integrity_or_envelope_error')
             current_path=paths[page_id];lines=[];omitted=0
             def target(identifier,number=None):
                 if identifier not in selected_pages or number is not None and selected_pages[identifier]['number']!=number:

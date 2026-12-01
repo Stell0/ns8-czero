@@ -279,7 +279,9 @@ def verify_snapshot(client,item,saved=None,*,timings=None):
     full=client.call('source_documents_get',logical_document_id=saved['id'])
     if full['state'] == 'incomplete' and full.get('error_code') in REPAIRABLE_MEMBERSHIP:
         raise C0Error('current_document_readback_mismatch', code=full['error_code'])
-    if full['state']!='ready' or (item.media_type in ('text/plain','text/markdown') and (full['body'].encode()!=item.content or full['text_hash']!=item.content_hash)):
+    if (full['state'] != 'ready' or full.get('content_hash') != item.content_hash
+            or (item.media_type in ('text/plain', 'text/markdown')
+                and (full['body'].encode() != item.content or full['text_hash'] != item.content_hash))):
         raise C0Error('current_document_readback_mismatch')
     if timings is not None:timings['readback_seconds']=timings.get('readback_seconds',0.)+perf_counter()-started
     return full

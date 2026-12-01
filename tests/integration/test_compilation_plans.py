@@ -376,6 +376,44 @@ def test_apply_is_denied_after_policy_change_and_role_or_scope_loss(compiler):
     with pytest.raises(CompilationDisabled): apply(compiler, data)
 
 
+@pytest.mark.parametrize('authority', ['application_role', 'space_grant'])
+def test_apply_rechecks_persisted_publisher_authority_after_preview(compiler, authority):
+    from czero_core.identity import PermissionDenied, Role
+    from test_access import account_named, identity, record_unadmitted
+
+    service, owner, *fixtures = compiler
+    access = service.access
+    spaces = SpaceService(service.database, access)
+    publisher_key = uuid4()
+    record_unadmitted(access, publisher_key, 'compilation-publisher')
+    account = account_named(access, owner, 'compilation-publisher')
+    access.set_role(owner, account['id'], Role.EDITOR)
+    publisher = access.resolve(identity(access, publisher_key, 'compilation-publisher'))
+    grant = spaces.set_grant(owner, service._space_id, publisher.user_id, Role.EDITOR,
+        expected_revision=0, idempotency_key='grant-publisher')
+    enable(compiler)
+    publisher_fixture = (service, publisher, *fixtures)
+    data, _ = candidate(publisher_fixture)
+    preview = service.validate_plan(publisher, data)
+    assert preview['outcome'] == 'needs_review' and preview['plan_hash'] == plan_hash(data['plan'])
+
+    if authority == 'application_role':
+        access.set_role(owner, publisher.user_id, Role.READER)
+    else:
+        spaces.set_grant(owner, service._space_id, publisher.user_id, None,
+            expected_revision=grant['revision'], idempotency_key='revoke-publisher')
+    task_id = data['plan']['task_id']
+    run_id = data['lease']['run_id']
+    task = service.get_task(owner, task_id)
+    status = service.status(owner, run_id=run_id)
+    before = counts(compiler)
+    with pytest.raises(PermissionDenied):
+        apply(publisher_fixture, data, request='apply-after-authority-loss')
+    assert service.get_task(owner, task_id) == task
+    assert service.status(owner, run_id=run_id) == status
+    assert counts(compiler) == before
+
+
 def test_lease_must_still_be_live_after_bundle_before_commit(compiler, monkeypatch):
     from czero_core.bundles import KnowledgeBundleService
     service, _, now, *_ = compiler

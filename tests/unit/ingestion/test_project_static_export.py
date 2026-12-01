@@ -1,8 +1,10 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
+import json
+import os
 from uuid import uuid4
 import pytest
 from c0_ingest.errors import C0Error
-from c0_projects.exporting import Artifacts,canonical
+from c0_projects.exporting import Artifacts, canonical, verify_export
 from c0_projects.model import sha
 from c0_projects.static_export import export_static
 
@@ -62,3 +64,46 @@ def test_large_unmatched_bracket_input_has_bounded_rejection(tmp_path):
     started=perf_counter()
     with pytest.raises(C0Error):export_static(root,selection,tmp_path/'static')
     assert perf_counter()-started<2
+
+
+def test_export_requires_complete_directory_inventory(tmp_path, monkeypatch):
+    root, selection, _ = snapshot(tmp_path, 'Verified text.\n')
+    extra = root / 'extra'
+    extra.mkdir()
+    assert verify_export(root)['status'] == 'VALIDATED'
+    (extra / 'notes.txt').write_text('Unlisted fixture.')
+    with pytest.raises(C0Error, match='export_extra_or_missing_files'):
+        verify_export(root)
+    (extra / 'notes.txt').unlink()
+
+    scandir = os.scandir
+
+    def unavailable_subtree(path):
+        if path == str(extra):
+            raise PermissionError('Synthetic directory read failure')
+        return scandir(path)
+
+    monkeypatch.setattr(os, 'scandir', unavailable_subtree)
+    with pytest.raises(C0Error, match='export_directory_inventory_failed'):
+        verify_export(root)
+    with pytest.raises(C0Error, match='export_directory_inventory_failed'):
+        export_static(root, selection, tmp_path / 'static')
+    assert not (tmp_path / 'static').exists()
+
+
+def test_static_uses_only_verified_revision_metadata(tmp_path, monkeypatch):
+    root, selection, _ = snapshot(tmp_path, 'Verified text.\n')
+    revision = root / 'revision.json'
+    edited = json.loads(revision.read_text())
+    edited['title'] = 'Retitled fixture'
+    walk = os.walk
+
+    def finish_inventory(directory, *args, **kwargs):
+        yield from walk(directory, *args, **kwargs)
+        if directory == root:
+            revision.write_bytes(canonical(edited))
+
+    monkeypatch.setattr(os, 'walk', finish_inventory)
+    with pytest.raises(C0Error, match='export_file_integrity_failed'):
+        export_static(root, selection, tmp_path / 'static')
+    assert not (tmp_path / 'static').exists()

@@ -14,7 +14,7 @@ from czero_core.database import Database
 from czero_core.extraction_queue import ExtractionQueue, ExtractionWorker, ExtractionPool
 from czero_core.identity import VerifiedIdentity
 from czero_core.jobs import default_registry
-from czero_core.sources import OriginalStore, SourceService, register_source_handlers
+from czero_core.sources import OriginalStore, SourceNotFound, SourceService, register_source_handlers
 from czero_core.extraction import extract_isolated
 
 database = Database(os.environ['CZERO_DATABASE_URL'])
@@ -39,7 +39,17 @@ with tempfile.TemporaryDirectory() as directory:
     assert queue.progress(actor,version['source_id'])['run']['completed']==1
     assert queue.units(actor,run['id'])['units'][0]['state']=='published'
     sources.delete(actor,version['source_id'],expected_revision=1)
-    assert queue.status(actor,run['id'])['state']=='superseded'
+    try:
+        queue.status(actor,run['id'])
+    except SourceNotFound:
+        pass
+    else:
+        raise AssertionError('Archived extraction status remained available')
+    with database.engine.connect() as connection:
+        assert connection.execute(text('SELECT state,error_code FROM c0_extraction_runs WHERE id=:id'),
+            {'id':run['id']}).one()==('superseded','source_deleted')
+        assert connection.execute(text('SELECT state,body,lease_token FROM c0_extraction_units WHERE run_id=:id'),
+            {'id':run['id']}).one()==('cancelled',None,None)
     from pypdf import PdfWriter
     from pypdf.generic import DecodedStreamObject,DictionaryObject,NameObject
     writer=PdfWriter(); page=writer.add_blank_page(width=612,height=792)

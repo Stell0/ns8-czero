@@ -139,11 +139,14 @@ When installed Core exposes these capabilities, browser REST provides
 `GET /sources/{source_id}/extraction` for selected-space Reader progress and
 `GET /extraction-runs`, `GET /extraction-runs/{run_id}/units` for Admin diagnostics.
 Lists accept limit 1–100 and offset 0–10000. Results contain metadata, never unit
-bodies or leases. The usual API base and explicit `space_id` apply.
+bodies or leases. Archive removes the source's runs from list pages and gives
+`404 source_not_found` for their unit details. The usual API base and explicit
+`space_id` apply.
 
 Editor writes use `POST /extraction-runs/{run_id}/retry` with expected_revision
-and idempotency_key, or `/cancel` with expected_revision. Full restart retains
-the existing `/source-versions/{version_id}/retry` expected_generation contract.
+and idempotency_key, or `/cancel` with expected_revision. Cancellation returns
+`404 source_not_found` for archived sources. Full restart retains the existing
+`/source-versions/{version_id}/retry` expected_generation contract.
 Explicit `POST /sources/{source_id}/reindex` requires expected_revision and
 idempotency_key plus a retained original; successful full publication expires
 previous exact citations. Managed source-sync publications use their own workflow.
@@ -233,7 +236,8 @@ technical source state and whether a separate current publication is readable.
 A retained original is checked for presence and size during inspection. Recovery
 verifies the content hash. Technical staging identifiers and generations in this
 view require effective Editor access and delegated Write when applicable.
-Possible duplicates are flagged within the current page by equal original bytes.
+Possible duplicates compare the original bytes of current publications within
+the page.
 
 Use `source_documents_list` for logical identities and multipart membership
 diagnostics. Use `source_versions_list` with the technical source ID for

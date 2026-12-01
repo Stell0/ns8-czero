@@ -7,6 +7,10 @@ from datetime import datetime
 from .annotations import KINDS, _literal, _utc
 
 
+def _effective_status(annotation, revision):
+    return f"CASE WHEN {annotation}.evidence_stale THEN 'stale' ELSE coalesce({revision}.value->>'status','unknown') END"
+
+
 @dataclass(frozen=True)
 class StructuredFilters:
     categories: tuple[str, ...] = ('source', 'wiki')
@@ -69,9 +73,9 @@ class StructuredFilters:
         for field in ('products', 'components', 'version_tags'):
             if getattr(self, field) is not None:
                 clauses.append("far.value->'" + field + "' ?| CAST(:filter_" + field + ' AS text[])')
-        for field, alias in (('statuses', 'far'), ('verification_statuses', 'fvr')):
+        for field, annotation, revision in (('statuses', 'fa', 'far'), ('verification_statuses', 'fv', 'fvr')):
             if getattr(self, field) is not None:
-                clauses.append("coalesce(" + alias + ".value->>'status','unknown')=ANY(CAST(:filter_" + field + ' AS text[]))')
+                clauses.append(f'{_effective_status(annotation, revision)}=ANY(CAST(:filter_{field} AS text[]))')
         for base, expression in (('created', created), ('observed', "CAST(far.value->>'observed_at' AS timestamptz)"),
                                  ('verified', "CAST(fvr.value->>'verified_at' AS timestamptz)")):
             for suffix, operator in (('from', '>='), ('to', '<=')):
@@ -82,13 +86,14 @@ class StructuredFilters:
 
     @staticmethod
     def _columns():
-        return '''coalesce(fa.revision,0) AS applicability_revision,far.value AS applicability_value,
-            coalesce(fv.revision,0) AS verification_revision,fvr.value AS verification_value'''
+        return f'''coalesce(fa.revision,0) AS applicability_revision,far.value AS applicability_value,
+            {_effective_status('fa', 'far')} AS applicability_status,
+            coalesce(fv.revision,0) AS verification_revision,fvr.value AS verification_value,
+            {_effective_status('fv', 'fvr')} AS verification_status'''
 
     @staticmethod
     def _summaries(row):
         def summary(namespace):
-            value = row[namespace + '_value']
-            return {'revision': row[namespace + '_revision'], 'value': value,
-                    'status': value.get('status', 'unknown') if value is not None else 'unknown'}
+            return {'revision': row[namespace + '_revision'], 'value': row[namespace + '_value'],
+                    'status': row[namespace + '_status']}
         return {'applicability': summary('applicability'), 'verification': summary('verification')}
