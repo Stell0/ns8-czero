@@ -11,11 +11,14 @@ Use the active dependency manifests and `app/uv.lock` for current versions. The 
 ## Website development
 
 The reference website lives in `app/frontend`, separately from NS8's `ui`.
-Use Node 24 and npm 11 with the committed lock:
+Use Node 24 and npm 11 with the committed lock. Install Chromium before running
+the browser suite. The command below also installs system dependencies on
+Playwright-supported Linux distributions.
 
 ```sh
 npm --prefix app/frontend ci --ignore-scripts
 npm --prefix app/frontend run check
+npm --prefix app/frontend exec -- playwright install --with-deps chromium
 npm --prefix app/frontend run test:e2e
 ```
 
@@ -48,6 +51,15 @@ python3 -m venv .venv
 ```
 
 Provide `CZERO_TEST_DATABASE_URL` privately for a **disposable** PostgreSQL/pgvector database. The test account must create/drop owned test databases for packaging and forced-index isolation. Do not use production data. Without that setting, database skips are not a pass.
+
+The full suite also uses native PDF extraction, OCR and fonts. On Debian or Ubuntu,
+install the same packages as the [local CI workflow](../.github/workflows/test-local.yml).
+
+```sh
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends poppler-utils \
+  tesseract-ocr tesseract-ocr-eng tesseract-ocr-ita fonts-dejavu-core
+```
 
 ```sh
 .venv/bin/python -m pytest -q app/tests packages/czero-core/tests tests/unit tests/integration tests/packaging
