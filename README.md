@@ -162,14 +162,16 @@ Read [development and contributing](docs/development.md), [AGENTS.md](AGENTS.md)
 
 ## Cross-space references
 
-App0.65 adopts released Core0.47 for guarded outgoing links between objects, Wiki pages,
-sources, entities and claims. REST/MCP list only current authorized summaries in
-explicitly selected target spaces; content reads remain independently authorized.
-There are no browser panels. [The contract](docs/cross-space-references-plan.md)
-separates producer validation, immutable release, consumer adoption and deployment.
-[Released-consumer full/native and publication acceptance](PLAN.md#released-core047-consumer-acceptance)
-passes. The accepted installation remains app0.64/Core0.46; live deployment
-remains separately authorized.
+App 0.65 adopted released Core 0.47 for guarded outgoing links between objects,
+Wiki pages, sources, entities and claims. REST and MCP list current authorized
+summaries in explicitly selected target spaces, with independent authorization
+for content reads. Browser panels were outside that milestone.
+[The contract](docs/cross-space-references-plan.md) separates producer
+validation, release, consumer adoption and deployment.
+
+The [App 0.65 released-consumer and publication checks](PLAN.md#released-core047-consumer-acceptance)
+passed while the installation still ran App 0.64 and Core 0.46. See the
+[recorded installed baseline](PLAN.md#current-baseline) for the later inventory.
 
 ## Roadmap and project status
 
