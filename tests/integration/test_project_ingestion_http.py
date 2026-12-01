@@ -51,7 +51,7 @@ def test_source_repeat_changed_and_lost_publication_reply_preserve_versions(samp
         monkeypatch.setattr(client,'call',fail_after_save)
         with pytest.raises(C0Error):sync_part(client,part,journal,definition_hash=sha(definition),attempts=4,seconds=0)
         first=sync_part(client,part,journal,definition_hash=sha(definition),attempts=4,seconds=0)
-        save_snapshot(client,item,[first])
+        first_snapshot = save_snapshot(client, item, [first])
         again=sync_part(client,part,journal,definition_hash=sha(definition),attempts=4,seconds=0)
         assert first==again and first['version_id']==lost[0]
         assert len(client.call('source_versions_list',source_id=first['source_id'])['versions'])==1
@@ -70,7 +70,9 @@ def test_source_repeat_changed_and_lost_publication_reply_preserve_versions(samp
         restored=save_snapshot(client,returned,[third])
         assert restored['id']==save_snapshot(client,returned,[third])['id']
         assert third['source_id']==first['source_id'] and third['version_id'] not in (first['version_id'],second['version_id'])
-        assert client.call('source_documents_get',logical_document_id=restored['id'])['body']==item.content.decode()
+        assert verify_snapshot(client, returned, restored)['body'] == item.content.decode()
+        with pytest.raises(C0Error, match='content_superseded'):
+            verify_snapshot(client, item, first_snapshot)
         assert len(client.call('source_versions_list',source_id=third['source_id'])['versions'])==1
     finally:client.close()
 
@@ -274,6 +276,17 @@ def test_binary_uses_actual_existing_rest_upload_and_immutable_citations(
         assert current_document['content_hash'] == changed.content_hash != item.content_hash
         with pytest.raises(C0Error, match='current_document_readback_mismatch'):
             verify_snapshot(client, item)
+
+        returned = Item('documents', filename, item.title, original, media_type)
+        restored = sync_part(client, next(parts(returned)), tmp_path/'binary.json',
+                             definition_hash=sha(definition), binary_publisher=binary, attempts=3, seconds=0)
+        latest = save_snapshot(client, returned, [restored])
+        assert latest['id'] == saved['id'] and latest['revision'] > saved['revision']
+        latest_document = verify_snapshot(client, returned, latest)
+        assert latest_document['content_hash'] == original_document['content_hash']
+        assert latest_document['revision_id'] != original_document['revision_id']
+        with pytest.raises(C0Error, match='content_superseded'):
+            verify_snapshot(client, item, saved)
     finally:client.close()
 
 

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import json
 from time import sleep,perf_counter
+from uuid import UUID, uuid5
 
 import httpx2
 from c0_ingest.auth import credentials
@@ -276,7 +277,9 @@ def verify_snapshot(client,item,saved=None,*,timings=None):
             where=json.dumps({'connector_id':item.connector_id,'external_id':item.external_id}),limit=2,offset=0)['objects']
         if len(rows)!=1:raise C0Error('current_snapshot_missing_or_ambiguous')
         saved=rows[0]
-    full=client.call('source_documents_get',logical_document_id=saved['id'])
+    # Core derives the logical document generation from the snapshot's object revision.
+    revision_id = str(uuid5(UUID(saved['id']), f"generation/{saved['revision']}"))
+    full = client.call('source_documents_get', logical_document_id=saved['id'], revision_id=revision_id)
     if full['state'] == 'incomplete' and full.get('error_code') in REPAIRABLE_MEMBERSHIP:
         raise C0Error('current_document_readback_mismatch', code=full['error_code'])
     if (full['state'] != 'ready' or full.get('content_hash') != item.content_hash
