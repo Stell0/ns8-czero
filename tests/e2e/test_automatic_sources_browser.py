@@ -94,7 +94,7 @@ def test_native_worker_collects_pinned_public_github_original(live,browser,tmp_p
         live.resume_worker()
 
 
-def test_browser_collects_and_reads_a_public_pdf(live, browser, tmp_path, monkeypatch):
+def test_browser_collects_and_reads_a_public_pdf(live, browser, tmp_path, monkeypatch, request):
     import hashlib
     import os
     from pathlib import Path
@@ -143,11 +143,14 @@ def test_browser_collects_and_reads_a_public_pdf(live, browser, tmp_path, monkey
             self.wfile.write(body)
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Publisher)
+    request.addfinalizer(server.server_close)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(certificate, key)
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    request.addfinalizer(lambda: thread.join(5))
+    request.addfinalizer(server.shutdown)
     resolve, connect = socket.getaddrinfo, socket.create_connection
     monkeypatch.setattr(socket, 'getaddrinfo', lambda host, port, *a, **k:
         [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('1.1.1.1', port))] if host == 'publisher.example.org'
@@ -155,8 +158,8 @@ def test_browser_collects_and_reads_a_public_pdf(live, browser, tmp_path, monkey
     monkeypatch.setattr(socket, 'create_connection', lambda addr, *a, **k:
         connect(('127.0.0.1', server.server_port) if addr == ('1.1.1.1', 443) else addr, *a, **k))
     monkeypatch.setenv('SSL_CERT_FILE', str(certificate))
+    request.addfinalizer(live.resume_worker)
     live.pause_worker()
-    database = None
     args = {'space_id': live.space}
     try:
         browser.context.clear_cookies()
@@ -186,6 +189,7 @@ def test_browser_collects_and_reads_a_public_pdf(live, browser, tmp_path, monkey
         from czero_core.jobs import default_registry
         from czero_core.sources import SourceService, register_source_handlers
         database = Database(os.environ['CZERO_TEST_DATABASE_URL'])
+        request.addfinalizer(database.close)
         owner = live.rest.get('/api/v1/me').json()['id']
         with database.engine.connect() as connection:
             identity = connection.execute(text('SELECT issuer,account_key FROM c0_accounts WHERE id=:id'),
@@ -224,9 +228,3 @@ def test_browser_collects_and_reads_a_public_pdf(live, browser, tmp_path, monkey
             assert live.rest.post('/api/v1/automatic-sources/' + definition['id'] + '/actions',
                 params=args, json={'action': 'remove', 'expected_revision': definition['revision'],
                                    'idempotency_key': 'remove-synthetic-website'}).status_code == 200
-        if database is not None:
-            database.close()
-        live.resume_worker()
-        server.shutdown()
-        server.server_close()
-        thread.join(5)

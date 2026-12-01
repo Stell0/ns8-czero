@@ -285,7 +285,9 @@ def renewable_live(browser_database,vue_candidate,monkeypatch,request,tmp_path):
     from fastapi import Request
     from fastapi.responses import RedirectResponse,HTMLResponse
     import test_session_renewal_http
-    sock=socket.socket();sock.bind(('127.0.0.1',0))
+    sock=socket.socket()
+    request.addfinalizer(sock.close)
+    sock.bind(('127.0.0.1',0))
     origin='https://localhost:'+str(sock.getsockname()[1])
     monkeypatch.setattr(test_session_renewal_http,'ORIGIN',origin)
     app,saved,clock,state=request.getfixturevalue('renewing_app')
@@ -308,20 +310,27 @@ def renewable_live(browser_database,vue_candidate,monkeypatch,request,tmp_path):
     name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,'localhost')]);now=datetime.now(timezone.utc)
     cert=x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(x509.random_serial_number()).not_valid_before(now-timedelta(minutes=1)).not_valid_after(now+timedelta(days=1)).add_extension(x509.SubjectAlternativeName([x509.DNSName('localhost')]),critical=False).sign(key,hashes.SHA256())
     key_path=tmp_path/'renewable-key.pem';cert_path=tmp_path/'renewable-cert.pem'
+    request.addfinalizer(lambda: key_path.unlink(missing_ok=True))
     key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()));key_path.chmod(0o600)
+    request.addfinalizer(lambda: cert_path.unlink(missing_ok=True))
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     ready=threading.Event()
     class Server(uvicorn.Server):
         async def startup(self,*args,**kwargs):
             await super().startup(*args,**kwargs);ready.set()
     server=Server(uvicorn.Config(app,log_level='critical',access_log=False,ssl_keyfile=str(key_path),ssl_certfile=str(cert_path)))
-    thread=threading.Thread(target=server.run,kwargs={'sockets':[sock]},daemon=True);thread.start()
+    thread=threading.Thread(target=server.run,kwargs={'sockets':[sock]},daemon=True)
+
+    def join_server():
+        if thread.ident is not None:
+            thread.join(15)
+            assert not thread.is_alive()
+
+    request.addfinalizer(join_server)
+    request.addfinalizer(lambda: setattr(server,'should_exit',True))
+    thread.start()
     assert ready.wait(15)
-    try:yield SimpleNamespace(origin=origin,saved=saved,clock=clock,state=state)
-    finally:
-        server.should_exit=True;thread.join(15);sock.close()
-        key_path.unlink(missing_ok=True);cert_path.unlink(missing_ok=True)
-        assert not thread.is_alive()
+    return SimpleNamespace(origin=origin,saved=saved,clock=clock,state=state)
 
 
 def test_vue_signed_offline_login_oauth_consent_disconnect_and_logout(renewable_live):
