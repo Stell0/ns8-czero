@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from unittest import TestCase
 from uuid import uuid4
 import zipfile
 
@@ -48,7 +49,8 @@ def test_installed_cli_checks_space_key_disabled_policy_and_revocation(live,brow
     env['SSL_CERT_FILE']=str(bundle)
     def command(args,expected=0):
         result=subprocess.run([str(x) for x in args],cwd=job,env=env,capture_output=True,text=True,timeout=240)
-        assert key['key'] not in result.stdout+result.stderr
+        if key['key'] in result.stdout+result.stderr:
+            raise AssertionError('Compiler command disclosed the fixture key')
         assert result.returncode==expected,(result.returncode,result.stdout,result.stderr)
         return result.stdout
     dist=tmp_path/'dist'
@@ -96,9 +98,11 @@ def test_installed_cli_checks_space_key_disabled_policy_and_revocation(live,brow
             'authorization_ref':'synthetic:disposable-host-acceptance','idempotency_key':'host-policy'})
         assert enabled.status_code==200
         now=datetime.now(timezone.utc);past=now-timedelta(minutes=1)
-        config.update(daily_local_time=past.strftime('%H:%M'),weekly_local_time=past.strftime('%H:%M'),
-            weekly_day=now.strftime('%A').lower(),timeout_seconds=60,c0_key_file='credential:c0-key')
-        path.write_text(json.dumps(config));path.chmod(0o600)
+        # A timer's journal is bound to its service credential and schedule.
+        timer_config=dict(config,daily_local_time=past.strftime('%H:%M'),weekly_local_time=past.strftime('%H:%M'),
+            weekly_day=now.strftime('%A').lower(),timeout_seconds=60,c0_key_file='credential:c0-key',
+            state_dir=str(job/'timer-state'))
+        timer_path=job/'timer-config.json';timer_path.write_text(json.dumps(timer_config));timer_path.chmod(0o600)
         def due_run(kind):
             unit='c0-m5-disposable-'+uuid4().hex
             try:
@@ -106,7 +110,7 @@ def test_installed_cli_checks_space_key_disabled_policy_and_revocation(live,brow
                     '--timer-property=AccuracySec=100ms','--property=LoadCredential=c0-key:'+str(job/'c0.key'),
                     '--setenv=SSL_CERT_FILE='+str(bundle),
                     '--setenv=PYTHONPATH=','--setenv=PATH='+os.environ['PATH'],
-                    binary,kind,'--config',path,'--apply','--tick'])
+                    binary,kind,'--config',timer_path,'--apply','--tick'])
                 stop=time.monotonic()+210
                 while time.monotonic()<stop:
                     result=subprocess.run(['journalctl','--user','-u',unit+'.service','-o','cat','--no-pager'],
@@ -115,7 +119,8 @@ def test_installed_cli_checks_space_key_disabled_policy_and_revocation(live,brow
                         try: value=json.loads(line)
                         except ValueError: continue
                         if type(value) is dict and 'outcome' in value:
-                            assert key['key'] not in line
+                            if key['key'] in line:
+                                raise AssertionError('Timer journal disclosed the fixture key')
                             return {'unit':unit,'result':value}
                     time.sleep(.5)
                 raise AssertionError('Transient due runner did not produce a verifiable result')
@@ -139,7 +144,13 @@ def test_installed_cli_checks_space_key_disabled_policy_and_revocation(live,brow
         browser.context.clear_cookies();browser.goto(live.origin+'/auth/login')
         me=browser.request.get(live.origin+'/api/v1/me').json()
         headers={'Origin':live.origin,'X-C0-CSRF':me['csrf_token']}
+    probe=[binary,'dry-run','--config',path]
+    authorized=json.loads(command(probe))
+    assert authorized['outcome']=='dry_run' and authorized['space_id']==space['id']
     revoked=browser.request.delete(live.origin+'/api/v1/api-keys/'+key['id'],headers=headers)
     assert revoked.status==204
-    denied=json.loads(command([binary,'dry-run','--config',path],1))
+    with TestCase().assertLogs('uvicorn.error.czero.requests',level='INFO') as observed:
+        denied=json.loads(command(probe,1))
     assert denied['outcome']=='blocked_or_uncertain'
+    assert any(record.getMessage().startswith('auth route=/mcp status=401 reason=credential_rejected ')
+               for record in observed.records)
