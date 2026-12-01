@@ -37,6 +37,11 @@ after those outcomes. Missing access/model support blocks real results, not the
 deterministic preparation. Publish sanitized aggregates only. No production corpus,
 provider, scheduler, deployment or merge change is authorized by this workflow.
 
+The compiler benchmark and `answer-audit` require a complete producer checkout.
+If working in a generated fork, use the upstream commit that supplied its
+benchmark runner. Set up the environment using that checkout's Local verification
+section in `docs/development.md`, then run both commands from its root.
+
 For production-compiler acceptance, use `loop --publisher compiler` with the same
 owned paired fixture and the exact source-plan review in
 [the M6 operational guide](https://github.com/Stell0/ns8-czero/blob/main/docs/knowledge-compilation/OPERATIONS.md).
