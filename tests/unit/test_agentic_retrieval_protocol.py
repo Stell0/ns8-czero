@@ -1,6 +1,7 @@
 # Copyright (C) 2026 C0 contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 import asyncio
+from contextlib import contextmanager
 from copy import deepcopy
 import importlib.util
 import json
@@ -59,6 +60,63 @@ def test_sealed_partition_projection_has_no_gold_or_other_questions():
 def call(citation):
     return {'name':'sources_search','arguments':{'space_id':'space','query':'Orion'},
             'result':{'structuredContent':{'citations':[citation]}}}
+
+
+def mcp_result(value, encoding, *, is_error=False):
+    return CallToolResult(
+        content=[TextContent(type='text', text=json.dumps(value))] if encoding == 'json-text' else [],
+        structured_content=value if encoding == 'structured' else None,
+        is_error=is_error,
+    ).model_dump(mode='json', by_alias=True, exclude_none=True)
+
+
+@pytest.mark.parametrize('encoding', ['structured', 'json-text'])
+@pytest.mark.parametrize('tool', ['sources_search', 'knowledge_search', 'knowledge_search_compact',
+                                  'knowledge_search_structured'])
+def test_search_ranking_metrics_use_both_mcp_encodings(encoding, tool):
+    corpus, question, _ = fixture()
+    citation = corpus[0]['chunks'][0]
+    value = ({'citations': [citation]} if tool == 'sources_search' else {
+        'hits': [{'citation': None, 'supporting_passages': [{'citation': citation}]}],
+    })
+    final = {'outcome': 'completed', 'citations': [{k: v for k, v in citation.items() if k != 'body'}]}
+    result = grade(question, final, [{'name': tool, 'result': mcp_result(value, encoding)}], corpus)
+    assert result['citation_validity'] == 1.0
+    assert result['original_chunks'] == ['c']
+    assert result['rankings']['hit_at_1'] == 1
+    assert result['rankings']['recall_at_5'] == 1.0
+    assert result['rankings']['mrr_at_10'] == 1.0
+
+
+@pytest.mark.parametrize('encoding', ['structured', 'json-text'])
+@pytest.mark.parametrize('case', ['no-hit', 'tool-error', 'untyped-path', 'foreign-citation',
+                                  'wrong-source-hash', 'id-only', 'wrong-body'])
+def test_search_ranking_metrics_exclude_uncredited_results_in_both_mcp_encodings(encoding, case):
+    corpus, question, _ = fixture()
+    citation = corpus[0]['chunks'][0]
+    final = {'outcome': 'completed', 'citations': [{k: v for k, v in citation.items() if k != 'body'}]}
+    wrong_source = {**citation, 'source_hash': 'different-original'}
+    value = {
+        'no-hit': {'citations': []},
+        'tool-error': {'citations': [citation]},
+        'untyped-path': {'citations': [], 'metadata': {'citations': [citation]}},
+        'foreign-citation': {'citations': [wrong_source]},
+        'wrong-source-hash': {'citations': [wrong_source]},
+        'id-only': {'citations': [{'chunk_id': citation['chunk_id']}]},
+        'wrong-body': {'citations': [{**citation, 'body': 'Different text'}]},
+    }[case]
+    calls = [{'name': 'sources_search', 'result': mcp_result(value, encoding, is_error=case == 'tool-error')}]
+    independently_observed = case not in ('no-hit', 'foreign-citation')
+    if independently_observed:
+        calls.append({'name': 'citations_get', 'result': mcp_result(citation, encoding)})
+
+    result = grade(question, final, calls, corpus)
+    assert result['observed_original_chunks'] == (['c'] if independently_observed else [])
+    assert result['citation_validity'] == float(independently_observed)
+    assert result['original_chunks'] == []
+    assert result['rankings']['hit_at_1'] == 0
+    assert result['rankings']['recall_at_5'] == 0.0
+    assert result['rankings']['mrr_at_10'] == 0.0
 
 
 def test_hand_computable_multi_document_metrics_duplicates_and_missing_results():
@@ -122,19 +180,30 @@ def test_benchmark_material_and_unknown_profile_fields_rejected():
 
 
 class LayerAPI:
-    def __init__(self):self.pages={};self.annotations={};self.writes=0;self.lose=False;self.receipts={}
+    def __init__(self,corpus=None):
+        self.pages={};self.annotations={};self.writes=0;self.lose=False;self.receipts={}
+        self.lose_annotation=False
+        self.citation=(corpus or fixture()[0])[0]['chunks'][0]
     async def __call__(self,name,args):
+        return self.call(name,args)
+    def call(self,name,args):
         if name=='wiki_pages_upsert':
             self.writes+=1;data=args['data'];key=data['idempotency_key']
             if key in self.receipts:return self.receipts[key]
-            page={'id':'page','revision':len(self.pages)+1,'content':{'id':'revision',**data}}
+            page={'id':'page','revision':len(self.pages)+1,'slug':data['slug'],
+                  'title':data['title'],'deleted':False,'content':{'id':'revision',**data}}
             self.pages['page']=page;self.receipts[key]=deepcopy(page)
             if self.lose:self.lose=False;raise ConnectionError('committed reply lost')
             return page
         if name=='wiki_pages_get':return self.pages[args['page_id']]
-        if name=='knowledge_annotations_get':return {'revision':int(bool(self.annotations)),'value':self.annotations or None}
-        if name=='knowledge_annotations_update':self.writes+=1;self.annotations=args['data']['value'];return {}
-        if name=='citations_get':return fixture()[0][0]['chunks'][0]
+        if name=='knowledge_annotations_get':
+            return {'revision':int(bool(self.annotations)),'value':self.annotations or None,
+                    'status':self.annotations.get('status','unknown')}
+        if name=='knowledge_annotations_update':
+            self.writes+=1;self.annotations=args['data']['value']
+            if self.lose_annotation:self.lose_annotation=False;raise ConnectionError('committed annotation reply lost')
+            return {}
+        if name=='citations_get':return self.citation
         raise AssertionError(name)
 
 
@@ -165,6 +234,10 @@ def test_managed_rerun_preserves_authored_verification(tmp_path):
         with pytest.raises(RuntimeError,match='annotation_edit'):
             await maintain(api,'space',corpus,plan,state,apply=True)
         assert api.annotations==authored and api.writes==writes
+        before=state.read_bytes()
+        with pytest.raises(RuntimeError,match='annotation_edit'):
+            await verify(api,'space',corpus,plan,state)
+        assert api.annotations==authored and api.writes==writes and state.read_bytes()==before
     asyncio.run(check())
 
 
@@ -183,7 +256,7 @@ def test_managed_rerun_with_multiple_quotes_from_one_chunk(tmp_path):
                 args['data']['value']=annotation_value('verification',args['data']['value'])
             return await super().__call__(name,args)
 
-    api=CanonicalAPI()
+    api=CanonicalAPI(corpus)
     async def check():
         await maintain(api,'space',corpus,plan,state,apply=True)
         before=deepcopy(api.pages);writes=api.writes
@@ -191,8 +264,96 @@ def test_managed_rerun_with_multiple_quotes_from_one_chunk(tmp_path):
         assert api.annotations['source_references']==[{'kind':'chunk','id':chunk_id}]
         result=await maintain(api,'space',corpus,plan,state,apply=True)
         assert result['records'][0]['action']=='unchanged'
+        assert (await verify(api,'space',corpus,plan,state))['verified_current']==1
         assert api.writes==writes and api.pages==before
     asyncio.run(check())
+
+
+@pytest.mark.parametrize('scenario,error',[
+    ('page_receipt','layer_apply_incomplete'),
+    ('annotation_reply_lost','uncertain_write_requires_apply_reconciliation'),
+    ('title','layer_plan_not_applied'),
+    ('namespace','managed_target_changed'),
+    ('space','managed_target_changed'),
+    ('complete',None),
+])
+def test_maintain_verify_cli_requires_completed_matching_apply(tmp_path,monkeypatch,capsys,scenario,error):
+    spec=importlib.util.spec_from_file_location('evaluation_cli',ROOT/'scripts/evaluate-agentic-retrieval.py')
+    cli=importlib.util.module_from_spec(spec);spec.loader.exec_module(cli)
+    corpus,_,plan=fixture();state=tmp_path/'state.json';api=LayerAPI(corpus)
+    def apply(**kwargs):
+        return asyncio.run(maintain(api,'space',corpus,plan,state,apply=True,**kwargs))
+    if scenario=='page_receipt':
+        with pytest.raises(RuntimeError,match='layer_operation_budget'):
+            apply(max_operations=1)
+        assert api.pages and not api.annotations
+        assert json.loads(state.read_text())['pending'] is None
+    elif scenario=='annotation_reply_lost':
+        api.lose_annotation=True
+        with pytest.raises(ConnectionError,match='committed annotation'):
+            apply()
+        assert api.annotations and json.loads(state.read_text())['pending']['name']=='knowledge_annotations_update'
+    else:
+        apply()
+    if scenario=='title':plan['records'][0]['title']='Updated connection title'
+    if scenario=='namespace':plan['namespace']='different-layer'
+    space_id='different-space' if scenario=='space' else 'space'
+    for name,value in [('corpus',corpus),('plan',plan)]:
+        (tmp_path/f'{name}.json').write_text(json.dumps(value))
+
+    def read(name,**arguments):
+        assert name in {'wiki_pages_get','knowledge_annotations_get','citations_get'}
+        assert arguments['space_id']==space_id
+        if name=='knowledge_annotations_get':
+            assert arguments=={'kind':'wiki_revision','target_id':'revision',
+                               'content_revision':1,'namespace':'verification','space_id':space_id}
+        return api.call(name,arguments)
+
+    @contextmanager
+    def job_client(path,writable):
+        assert path==tmp_path and writable is False
+        yield SimpleNamespace(space_id=space_id,call=read)
+
+    monkeypatch.setattr(cli,'job_client',job_client)
+    monkeypatch.setattr(cli,'corpus_snapshot',lambda client:corpus)
+    monkeypatch.setattr(sys,'argv',['evaluate-agentic-retrieval.py','maintain','verify',
+        '--job',str(tmp_path),'--corpus',str(tmp_path/'corpus.json'),
+        '--plan',str(tmp_path/'plan.json'),'--state',str(state)])
+    before=state.read_bytes()
+    if error:
+        with pytest.raises((RuntimeError,ValueError),match=error):cli.main()
+        assert not capsys.readouterr().out
+        assert state.read_bytes()==before
+    if scenario in ('page_receipt','annotation_reply_lost'):
+        apply()
+        before=state.read_bytes()
+    if error is None or scenario in ('page_receipt','annotation_reply_lost'):
+        assert cli.main()==0
+        assert json.loads(capsys.readouterr().out)=={'verified_current':1,'state_hash':digest(json.loads(before))}
+    assert state.read_bytes()==before
+
+
+@pytest.mark.parametrize('field,error',[
+    ('slug','layer_modified'),('title','layer_modified'),('metadata','layer_modified'),
+    ('missing_annotation','layer_apply_incomplete'),
+    ('managed_marker','annotation_edit'),('references','annotation_edit'),
+    ('citation_offset','layer_stale_or_unavailable'),
+])
+def test_verify_checks_live_artifacts_for_a_matching_plan(tmp_path,field,error):
+    corpus,_,plan=fixture();state=tmp_path/'state.json';api=LayerAPI(deepcopy(corpus))
+    asyncio.run(maintain(api,'space',corpus,plan,state,apply=True))
+    page=api.pages['page']
+    if field=='slug':page['slug']='another-page'
+    if field=='title':page['content']['title']='Another title'
+    if field=='metadata':page['content']['metadata']={'managed_by':plan['namespace']}
+    if field=='missing_annotation':api.annotations={}
+    if field=='managed_marker':api.annotations['extensions']={'managed_by':'other-layer'}
+    if field=='references':api.annotations['source_references']=[]
+    if field=='citation_offset':api.citation['end_offset']-=1
+    before=state.read_bytes();writes=api.writes
+    with pytest.raises(RuntimeError,match=error):
+        asyncio.run(verify(api,'space',corpus,plan,state))
+    assert state.read_bytes()==before and api.writes==writes
 
 
 @pytest.mark.parametrize('limit,kwargs,match',[
@@ -262,7 +423,8 @@ def test_wiki_hits_without_original_citations_do_not_break_or_earn_evidence_cred
     assert grade(q,final,calls,corpus)['invalid_citations']==1
 
 
-def test_prepared_import_rebinds_only_exact_sources_and_preserves_sealed_partitions(tmp_path):
+@pytest.mark.parametrize('exposure', ['runner', 'validation', 'sealed', 'invalid-ledger'])
+def test_prepared_import_rebinds_only_exact_sources_and_preserves_sealed_partitions(tmp_path, exposure):
     from agentic_retrieval.prepared import load_prepared
     corpus,q,plan=fixture();q['split']='sealed'
     (tmp_path/'initial-layer-builder').mkdir()
@@ -277,9 +439,21 @@ def test_prepared_import_rebinds_only_exact_sources_and_preserves_sealed_partiti
     assert proof['only_identity_bindings_changed']
     changed[0]['version']='other'
     with pytest.raises(ValueError,match='metadata'):load_prepared(tmp_path,changed)
-    exposed=tmp_path/'sealed-0-raw-question-a-0';exposed.mkdir();(exposed/'runner.json').write_text('{}')
+    if exposure == 'invalid-ledger':
+        (tmp_path / 'ledger.json').write_text(json.dumps({'episodes': []}))
+        with pytest.raises(ValueError, match='invalid_study_ledger'):
+            load_prepared(tmp_path, corpus)
+        return
+    if exposure == 'runner':
+        exposed = tmp_path / 'sealed-0-raw-question-a-0'
+        exposed.mkdir()
+        (exposed / 'runner.json').write_text('{}')
+    else:
+        budget = Budget(tmp_path / 'ledger.json', {'sessions': 1, 'tokens': 1000, 'seconds': 10})
+        assert budget.reserve(f'{exposure}-0-raw-question-a-0')
     questions,_,proof=load_prepared(tmp_path,corpus)
-    assert questions[0]['split']=='development' and proof['previous_test_exposure']
+    assert questions[0]['split']=='development' and questions[0]['previously_exposed']
+    assert proof['previous_test_exposure']
 
 
 def test_standalone_audited_label_freeze_and_maintenance_status_need_no_model_or_credentials(tmp_path):
@@ -482,3 +656,122 @@ def test_question_only_label_freeze_does_not_require_a_semantic_layer(tmp_path):
     for name in ('corpus','proposed','reviewed','audit'):command+=['--'+name,str(tmp_path/(name+'.json'))]
     subprocess.run([*command,'--output',str(tmp_path/'frozen')],check=True,capture_output=True)
     assert json.loads((tmp_path/'frozen/freeze.json').read_text())['plan']==digest(None)
+
+
+@pytest.fixture
+def prepared_multipart_rebinding(tmp_path):
+    corpus,question,plan=fixture()
+    document=corpus[0]
+    part_chunks=(('Orion 2 uses port 7443.',' Admin requests are logged.'),(' Clients use TLS.',))
+    body=''.join(text for chunks in part_chunks for text in chunks)
+    document.update(body=body,content_hash=body_hash(body),title='Orion',parts=[],chunks=[])
+    start=0
+    for number,chunk_bodies in enumerate(part_chunks,1):
+        part_body=''.join(chunk_bodies)
+        identity={key:f'{key}-{number}' for key in ('source_id','version_id','document_id')}
+        document['parts'].append(dict(identity,start_byte=start,end_byte=start+len(part_body),
+            start_offset=start,end_offset=start+len(part_body),content_hash=body_hash(part_body),
+            text_hash=body_hash(part_body)))
+        start+=len(part_body)
+        offset=0
+        for chunk_number,text in enumerate(chunk_bodies,1):
+            document['chunks'].append(dict(identity,chunk_id=f'chunk-{number}-{chunk_number}',
+                source_hash=body_hash(part_body),content_hash=body_hash(text),body=text,
+                start_offset=offset,end_offset=offset+len(text)))
+            offset+=len(text)
+    question['split']='sealed'
+    question['evidence_sets'][0][0][0].update(content_hash=document['content_hash'],chunk_id='chunk-1-1')
+    plan['records'][0]['evidence'][0].update(content_hash=document['content_hash'],chunk_id='chunk-1-1')
+    frozen={'corpus':digest(corpus),'questions':digest([question]),'plan':digest(plan)}
+    (tmp_path/'initial-layer-builder').mkdir()
+    for name,data in [('corpus.json',corpus),('questions.json',[question]),
+        ('initial-layer-builder/validated.json',plan),('freeze.json',frozen),
+        ('protocol.json',{'source':'original-builder-source'})]:
+        (tmp_path/name).write_text(json.dumps(data))
+    candidate=deepcopy(corpus)
+    candidate[0].update(id='new-logical',generation='new-generation',title=' Orion ',key='imported-alias')
+    for item in candidate[0]['parts']+candidate[0]['chunks']:
+        for key in ('source_id','version_id','document_id','chunk_id'):
+            if key in item:item[key]='new-'+item[key]
+    return candidate,question,plan,frozen
+
+
+@pytest.mark.parametrize(('change','reason'),[
+    ('title','metadata'),
+    ('extra-chunk','chunk_layout'),
+    ('missing-chunk','chunk_layout'),
+    ('chunk-order','chunk_layout'),
+    ('chunk-boundary','chunk_layout'),
+    ('part-order','part_layout'),
+    ('part-boundary','part_layout'),
+    ('missing-part','part_layout'),
+    ('chunk-part','chunk_layout'),
+    ('duplicate-chunk-id','chunk_layout'),
+    ('duplicate-frozen-chunk-id','chunk_layout'),
+])
+def test_prepared_rebinding_rejects_corpus_drift(tmp_path,prepared_multipart_rebinding,change,reason):
+    from agentic_retrieval.prepared import load_prepared
+
+    candidate,_,_,_=prepared_multipart_rebinding
+    document=candidate[0]
+    document['title']='Orion'
+    chunks=document['chunks']
+    parts=document['parts']
+    if change=='title':
+        document['title']='Unrelated manual'
+    elif change=='extra-chunk':
+        text='Admin'
+        start=document['body'].index(text)
+        chunks.insert(2,dict(chunks[1],chunk_id='extra',body=text,content_hash=body_hash(text),
+            start_offset=start,end_offset=start+len(text)))
+    elif change=='missing-chunk':
+        chunks.pop()
+    elif change=='chunk-order':
+        chunks[0],chunks[1]=chunks[1],chunks[0]
+    elif change=='chunk-boundary':
+        chunks[1]['start_offset']+=1
+    elif change=='part-order':
+        parts.reverse()
+    elif change=='part-boundary':
+        parts[0]['end_byte']+=1
+        parts[1]['start_byte']+=1
+    elif change=='missing-part':
+        parts.pop()
+    elif change=='chunk-part':
+        chunks[1].update({key:parts[1][key] for key in ('source_id','version_id','document_id')})
+    elif change=='duplicate-chunk-id':
+        chunks[2]['chunk_id']=chunks[1]['chunk_id']
+    elif change=='duplicate-frozen-chunk-id':
+        corpus_path=tmp_path/'corpus.json'
+        frozen_path=tmp_path/'freeze.json'
+        old=json.loads(corpus_path.read_text())
+        old_chunks=old[0]['chunks']
+        old_chunks[2]['chunk_id']=old_chunks[1]['chunk_id']
+        corpus_path.write_text(json.dumps(old))
+        frozen_path.write_text(json.dumps(dict(json.loads(frozen_path.read_text()),corpus=digest(old))))
+
+    with pytest.raises(ValueError,match=reason):
+        load_prepared(tmp_path,candidate)
+
+
+def test_prepared_rebinding_keeps_partitions_and_provenance_with_regenerated_ids(
+        tmp_path,prepared_multipart_rebinding):
+    from agentic_retrieval.prepared import load_prepared
+
+    candidate,question,plan,frozen=prepared_multipart_rebinding
+    questions,layer,proof=load_prepared(tmp_path,candidate)
+    identity={'document_id':'new-logical','generation':'new-generation','chunk_id':'new-chunk-1-1'}
+    expected_question=deepcopy(question)
+    expected_question['evidence_sets'][0][0][0].update(identity)
+    expected_layer=deepcopy(plan)
+    expected_layer['records'][0]['evidence'][0].update(identity)
+    assert questions==[expected_question]
+    assert layer==expected_layer
+    assert proof['only_identity_bindings_changed'] is True
+    assert proof['partitions']=={'question-a':'sealed'}
+    assert proof['previous_test_exposure'] is False
+    assert proof['builder_source']=='original-builder-source'
+    assert proof['source_freeze_hash']==digest(frozen)
+    assert proof['source_builder_hash']==frozen['plan']
+    assert proof['original_questions_hash']==frozen['questions']
+    assert proof['rebound_questions_hash']==digest([expected_question])

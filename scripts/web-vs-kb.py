@@ -21,6 +21,9 @@ from web_kb_report import ARMS, CANDIDATE, check_grade, observed_passages, summa
 from web_kb_history import baseline, history_report, private_root
 
 
+SEALED_SEARCH_CONTROLS = {"mode": "text", "rerank": "off"}
+
+
 def read(path):
     return json.loads(path.read_text())
 
@@ -67,6 +70,11 @@ def schedule(questions, seed, arms=ARMS):
     return order
 
 
+def require_sealed_search_controls(controls):
+    if controls != SEALED_SEARCH_CONTROLS:
+        raise ValueError("Sealed comparison requires text search with reranking off (WEB_KB_SEARCH_RERANK=off)")
+
+
 def measured(pack, questions, out, seed, arms=ARMS, *, development=False, exclusions=(), fixed_order=None):
     from web_kb_episode import run_episode, run_preflight, settings
     configuration = settings()
@@ -81,6 +89,7 @@ def measured(pack, questions, out, seed, arms=ARMS, *, development=False, exclus
         profile = configuration["candidate_profile"]
         if set(profile["changes"]) != {"compact", "routing", "stopping", "catalog"} or not profile["start_space"]:
             raise ValueError("Sealed acceptance requires all four changes and an explicitly selected starting space")
+        require_sealed_search_controls(configuration.get("search_controls"))
     manifest = {
         "arms": list(arms), "development": development, "excluded_pack_sha256": sorted(exclusions), "pack_sha256": digest(pack), "seed": seed, "settings": configuration,
         "protocol_sha256": protocol_hashes(),
@@ -193,19 +202,31 @@ def review_material(questions, results, out, arms=ARMS):
     write(out / "blind-review.json", cards)
 
 
+def unique_manifest_members(pairs):
+    members = dict(pairs)
+    if len(members) != len(pairs):
+        raise ValueError("Frozen manifest has duplicate JSON members")
+    return members
+
+
 def report(questions, results, out, reviews, faq, arms=ARMS, *, adjudicator=None, provisional=False, verified_release=None, verified_config=None):
-    frozen = read(out / "manifest.json")
-    if CANDIDATE in arms and not frozen["development"] and adjudicator:
-        if not verified_release or verified_release != frozen["settings"]["operator_c0_release"]:
+    manifest_path = out / "manifest.json"
+    frozen = json.loads(manifest_path.read_text(),
+                        object_pairs_hook=unique_manifest_members if CANDIDATE in arms else None)
+    development = frozen["development"]
+    settings = frozen["settings"]
+    sealed_candidate = CANDIDATE in arms and not development
+    if sealed_candidate and adjudicator:
+        if not verified_release or verified_release != settings["operator_c0_release"]:
             raise ValueError("Confirm the same operator-verified C0 release after the sealed run")
-    pinned_config = frozen["settings"].get("operator_c0_config_sha256")
+    pinned_config = settings.get("operator_c0_config_sha256")
     config_verified = bool(pinned_config and pinned_config == verified_config)
     if verified_config and not config_verified:
         raise ValueError("Verified retrieval configuration differs from frozen configuration")
     current_protocol = protocol_hashes()
-    if not frozen["development"] and current_protocol != frozen["protocol_sha256"]:
+    if not development and current_protocol != frozen["protocol_sha256"]:
         raise ValueError("Grading or measurement protocol differs from frozen study")
-    if CANDIDATE in arms and not frozen["development"] and read(out / "corpus-before.json") != read(out / "corpus-after.json"):
+    if sealed_candidate and read(out / "corpus-before.json") != read(out / "corpus-after.json"):
         raise ValueError("Corpus verification failed")
     catalogs = read(out / "catalogs.json")
     for (_, arm), row in results.items():
@@ -251,16 +272,17 @@ def report(questions, results, out, reviews, faq, arms=ARMS, *, adjudicator=None
             groups[value] = [q for q in questions if q[field] == value]
     groups["stable_sources"] = [q for q in questions if not any(
         grades[q["id"], arm]["source_changed"] for arm in arms)]
-    development = read(out / "manifest.json")["development"]
+    acceptance = (bool(adjudicator) and config_verified and not development
+                  and (not sealed_candidate or settings.get("search_controls") == SEALED_SEARCH_CONTROLS))
     filename = "provisional-report.json" if provisional else "report.json"
     write(out / filename, {
         "config_verified": config_verified, "verified_config_after": verified_config,
         "verified_release_after": verified_release, "report_protocol_sha256": current_protocol, "adjudicator": adjudicator, "provisional": adjudicator is None,
-        "manifest_sha256": digest(out / "manifest.json"),
+        "manifest_sha256": digest(manifest_path),
         "reviews_sha256": digest(reviews), "faq_attribution_sha256": digest(faq),
         "development": development,
         "groups": {k: summarize(g, results, grades, faq_ids, arms,
-                                acceptance=bool(adjudicator) and config_verified and not development and k=="overall") for k, g in groups.items()},
+                                acceptance=acceptance and k == "overall") for k, g in groups.items()},
     })
 
 
@@ -348,7 +370,9 @@ def main():
                 parser.error("For sealed candidate measurement supply --exclude-pack for the exposed pilot/development packs")
         if args.action == "study" and args.candidate and not args.pack:
             # Check the installed candidate before generating and exposing a fresh question set.
-            from web_kb_episode import run_preflight
+            from web_kb_episode import run_preflight, search_pins
+            if not args.dev_per_stratum:
+                require_sealed_search_controls(search_pins())
             probe = run_preflight(arms)
             write(out / ("preparation-preflight-" + uuid.uuid4().hex + ".json"), probe)
             if probe["status"] != "ok":

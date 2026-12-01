@@ -10,6 +10,12 @@ KINDS = ("people", "repositories", "contributions", "documents")
 TYPES = dict(zip(KINDS, ("github_person", "github_repository", "github_contribution_snapshot", "github_document")))
 
 
+def contribution_key(github_id, repo_id, window):
+    if any(type(value) is not int or value < 1 for value in (github_id, repo_id)):
+        raise ValueError("numeric GitHub identity required")
+    return f"contribution:{github_id}:{repo_id}:{digest(window)[:16]}"
+
+
 def github_url(value):
     if not isinstance(value, str):
         raise ValueError("GitHub URL required")
@@ -51,9 +57,10 @@ def validate(snapshot):
                 raise ValueError("missing provenance/coverage")
             for evidence in item["provenance"]:
                 github_url(evidence.split("#")[0])
-            id_field = "github_id" if kind in ("people", "contributions") else "repo_id"
-            if type(item[id_field]) is not int or item[id_field] < 1:
-                raise ValueError("numeric GitHub identity required")
+            if kind != "contributions":
+                id_field = "github_id" if kind == "people" else "repo_id"
+                if type(item[id_field]) is not int or item[id_field] < 1:
+                    raise ValueError("numeric GitHub identity required")
             if kind == "people" and key != f"person:{item['github_id']}":
                 raise ValueError("person identity key mismatch")
             if kind == "repositories" and key != f"repo:{item['repo_id']}":
@@ -61,6 +68,8 @@ def validate(snapshot):
             if kind == "contributions":
                 if item["window"] != w:
                     raise ValueError("contribution window mismatch")
+                if key != contribution_key(item["github_id"], item["repo_id"], item["window"]):
+                    raise ValueError("contribution identity key mismatch")
                 for name, value in item["counts"].items():
                     if value is not None and (type(value) is not int or value < 0):
                         raise ValueError("invalid metric count")

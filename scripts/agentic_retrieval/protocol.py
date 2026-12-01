@@ -129,7 +129,7 @@ def payload(call):
 def original_citations(calls,corpus):
     # Reuse the established typed-response grader; arbitrary retrieved metadata
     # cannot impersonate an original citation. Truth comes from frozen API reads.
-    from evaluation.grader import observed_citations
+    from evaluation.grader import CITATION_FIELDS, content, observed_citations
     truth={c['chunk_id']:{**c,'parent':d} for d in corpus for c in d['chunks']}
     tables={'c0_sources':{},'c0_source_versions':{},'c0_documents':{},'c0_chunks':{}}
     for c in truth.values():
@@ -141,7 +141,9 @@ def original_citations(calls,corpus):
     seen={c['chunk_id']:truth[c['chunk_id']] for c in observed_citations(calls,snapshot)}
     ranked=[];ranked_ids=set()
     for call in calls:
-        value=payload(call)
+        result = call.get('result', {})
+        if result.get('isError'):continue
+        value = content(result)
         if not isinstance(value,dict):continue
         if call['name']=='sources_search':citations=value.get('citations',[])
         elif call['name'] in ('knowledge_search','knowledge_search_compact','knowledge_search_structured'):
@@ -149,9 +151,19 @@ def original_citations(calls,corpus):
                        for p in [h,*h.get('supporting_passages',[])]]
         else:continue
         for citation in citations:
-            if not isinstance(citation,dict):continue
-            key=citation.get('chunk_id')
-            if key in seen and key not in ranked_ids:ranked.append(seen[key]);ranked_ids.add(key)
+            if not isinstance(citation, dict):
+                continue
+            key = citation.get('chunk_id')
+            if not isinstance(key, str):
+                continue
+            canonical = seen.get(key)
+            if canonical is None or any(
+                citation.get(field) != canonical[field] for field in (*CITATION_FIELDS, 'body')
+            ):
+                continue
+            if key not in ranked_ids:
+                ranked.append(canonical)
+                ranked_ids.add(key)
     return seen,ranked
 
 

@@ -47,6 +47,24 @@ def snapshot(client):
             if key in sources:raise C0Error('benchmark_ambiguous_source_parent')
             sources[key]={**row,'version_id':part['version_id']}
         row['lexical_contexts']=contexts;documents.append(row)
+    unmapped = physical.keys() - sources.keys()
+    if unmapped:
+        revisions = {row['id']: row['revision_id'] for row in documents}
+        for source_id in sorted(unmapped):
+            # A retired part can still resolve its shortened parent by stable ID.
+            try:
+                parent = client.call('source_documents_get', logical_document_id=source_id)
+            except C0Error as exc:
+                if exc.code != 'source_not_found':
+                    raise
+                raise C0Error('benchmark_unmapped_source') from None
+            parent_id = parent['id']
+            if (parent_id == source_id or parent_id not in revisions
+                    or parent['revision_id'] != revisions[parent_id]
+                    or not parent['multipart'] or parent['deleted']
+                    or parent['state'] != 'ready' or parent['body'] is None
+                    or any(part['source_id'] == source_id for part in parent['parts'])):
+                raise C0Error('benchmark_unmapped_source')
     documents.sort(key=lambda d:d['id'])
     return {'documents':documents,'hash':sha(documents)},bodies,sources
 

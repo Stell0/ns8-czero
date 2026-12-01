@@ -21,6 +21,7 @@ TEXT={'.md':'text/markdown','.markdown':'text/markdown','.txt':'text/plain','.rs
     '.csv':'text/plain','.json':'text/plain','.yml':'text/plain','.yaml':'text/plain'}
 BINARY={'.pdf':'application/pdf','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}
 PRIVATE={'.env','oauth.json','auth.json','credentials.json','id_rsa','id_ed25519'}
+SAVED_SCAN_ONLY = '.c0-saved-scan-only'
 
 
 def safe_read(root, relative, maximum):
@@ -46,6 +47,9 @@ def local_files(config, *, root, cursor=None, **_):
     configured=Path(config['root']); base=(root/configured if not configured.is_absolute() else configured)
     if base.is_symlink() or not base.is_dir():
         raise C0Error('invalid_local_root')
+    marker = base / SAVED_SCAN_ONLY
+    if marker.is_symlink() or marker.exists():
+        raise C0Error('local_export_requires_saved_scan')
     base=base.resolve(); batch=Batch(); visited=0
     selections=config.get('paths') or ['']
     candidates=set()

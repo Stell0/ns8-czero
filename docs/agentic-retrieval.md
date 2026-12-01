@@ -242,8 +242,9 @@ To repeat an invalid runner experiment after a separately committed correction,
 and source-only initial plan. It permits only identity rebinding after exact URL,
 normalized body/hash, metadata and chunk-layout checks. Audit the new bindings
 before scoring. It never imports old calls or grades into measured episodes.
-Previously evaluated validation/test sets are marked exposed and moved to development;
-they cannot become a fresh sealed test. Preserve both failed and corrected runs,
+A recorded validation or sealed-test episode reservation marks the original
+held-out set as exposed and moves it to development, even if the runner was
+interrupted before writing its result. Preserve both failed and corrected runs,
 label the driver/grader revisions and avoid comparing across an invalid measurement.
 
 
