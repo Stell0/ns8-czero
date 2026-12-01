@@ -119,6 +119,21 @@ def test_generated_fork_previews_updates_with_registration_absent_at_baseline(tm
     assert not (fork / SYNC.REPORT).exists()
 
 
+def test_shipped_registrations_match_their_pinned_tree():
+    manifest = json.loads((ROOT / SYNC.MANIFEST).read_bytes())
+    revision = manifest["revision"]
+    try:
+        git(ROOT, "cat-file", "-e", revision + "^{tree}")
+    except subprocess.CalledProcessError:
+        if git(ROOT, "rev-parse", "--is-shallow-repository") == "true":
+            pytest.skip(f"Shallow checkout lacks the managed-file baseline tree {revision}")
+        raise
+    for entry in manifest["files"]:
+        path = entry["path"]
+        expected = SYNC.identity(SYNC.upstream_blob(ROOT, revision, path))
+        assert {"mode": entry["mode"], "sha256": entry["sha256"]} == expected, path
+
+
 def test_already_current_advances_baseline_without_conflict(history):
     upstream, fork, _, target = history
     (fork / "managed.txt").write_bytes((upstream / "managed.txt").read_bytes())

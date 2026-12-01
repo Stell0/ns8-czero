@@ -1140,8 +1140,8 @@
     },
     {
       "path": "tests/czero.robot",
-      "mode": null,
-      "sha256": null
+      "mode": "100644",
+      "sha256": "231172ac17797c33d05d71762fd7558565a4b3afa71580373d69b8d6e466caaa"
     },
     {
       "path": "imageroot/update-module.d/05custom-apps",

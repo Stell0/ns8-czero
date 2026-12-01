@@ -78,6 +78,12 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends poppler-utils util-linux
       - if: inputs.feedback
         run: python scripts/run-ci-feedback.py ci-selection.json
+      - name: Fetch the pinned tree for the managed-file registry test
+        if: ${{ !inputs.feedback }}
+        run: |
+          revision=$(jq -er '.revision | select(test("^[0-9a-f]{40}$"))' c0-upstream.json)
+          git fetch --no-tags --depth=1 origin "$revision"
+          git cat-file -e "$revision^{tree}"
       - name: Install local OCR for full acceptance
         if: ${{ !inputs.feedback }}
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-ita fonts-dejavu-core
