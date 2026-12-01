@@ -130,10 +130,20 @@ Only proven obsolete legacy development/documentation feedback may be retired;
 fast jobs participating in full acceptance have no cancelling concurrency group.
 
 Canonical `main`/`latest` publication requires full exact-source native acceptance
-and promotes immutable candidates without rebuilding. Release-relevant merges
-on the original C0 repository run full acceptance on `main`, even when the PR
-qualified for fast presentation checks. Reviewed documentation, tests and the
-release workflow itself do not create testing releases.
+and promotes immutable candidates without rebuilding. Canonical jobs queue by
+destination. The two moving aliases share one queue, and each manual module
+version has its own queue. The publisher reads the current ref and existing
+version aliases after entering its queue. Git release tag names `main` and
+`latest` are reserved for the moving aliases. Validation runs independently.
+Drain runs that can still publish moving aliases under the previous workflow
+before relying on the queue. Reruns and manual tags on historical sources use
+their original workflow. Serialize historical publications for the same tag
+if those sources predate the queue.
+
+Release-relevant merges on the original C0 repository run full acceptance on
+`main`, even when the PR qualified for fast presentation checks. Reviewed
+documentation, tests and the release workflow itself do not create testing
+releases.
 
 The testing publisher creates the next numbered NS8 prerelease after full
 acceptance. It reserves the Git tag on the accepted source, verifies the module,
@@ -143,7 +153,8 @@ runs cannot create automatic releases. If a newer testing release has already
 covered an older merge, the older run does not publish another version. Retry
 failed publication jobs from the original run to reuse the reserved build attempt.
 An older accepted run skips the moving aliases if a newer runtime is already on
-`main`. Its numbered release still uses its own tested images.
+`main` or if a fully accepted documentation descendant has started promoting
+its aliases. Its numbered release still uses its own tested images.
 
 Core/module releases retain their full proof, immutable source/artifact and
 consumer gates. Registry-dependent native checks need an authorized repository

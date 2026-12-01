@@ -38,8 +38,8 @@ def test_tag_refs_peel_exact_source_and_ignore_other_tags(publisher):
     assert parse(remote) == {'0.1.0-testing.2': SHA}
 
 
-@pytest.mark.parametrize('conflict', [False, True])
-def test_numbered_promotion_checks_all_aliases_before_copying(tmp_path, monkeypatch, conflict):
+@pytest.mark.parametrize('scenario', ['resume', 'partial_conflict', 'competing_attempt'])
+def test_numbered_promotion_checks_all_aliases_before_copying(tmp_path, monkeypatch, scenario):
     import json
     import subprocess
     from test_ci_policy import evidence
@@ -50,10 +50,17 @@ def test_numbered_promotion_checks_all_aliases_before_copying(tmp_path, monkeypa
     monkeypatch.setenv('C0_RELEASE_TAG', tag)
     monkeypatch.setenv('GITHUB_REPOSITORY', 'Stell0/ns8-czero')
     Path('ci-proof.json').write_text(json.dumps(evidence()))
-    images = [{'reference': 'ghcr.io/stell0/' + name + ':ci-owned', 'digest': 'sha256:' + 'c' * 64}
-              for name in ('czero', 'czero-app', 'czero-postgres')]
-    Path('candidate-images.json').write_text(json.dumps({'source': SHA, 'images': images}))
+    destinations = [f'docker://ghcr.io/stell0/{name}:{tag}' for name in ('czero', 'czero-app', 'czero-postgres')]
+    expected_digest = 'sha256:' + 'c' * 64
+    registry = {}
+    if scenario != 'competing_attempt':
+        registry[destinations[0]] = 'sha256:' + 'd' * 64 if scenario == 'partial_conflict' else expected_digest
     copies = []
+
+    def select_candidate(digest):
+        images = [{'reference': destination.removeprefix('docker://').rsplit(':', 1)[0] + ':ci-owned',
+                   'digest': digest} for destination in destinations]
+        Path('candidate-images.json').write_text(json.dumps({'source': SHA, 'images': images}))
 
     def output(args, **kwargs):
         if args[0] == 'gh':
@@ -61,26 +68,55 @@ def test_numbered_promotion_checks_all_aliases_before_copying(tmp_path, monkeypa
                 return json.dumps({'object': {'type': 'commit'}})
             return json.dumps({'sha': SHA})
         if args[:2] == ['skopeo', 'list-tags']:
-            names = [tag] if args[-1].endswith('/czero') else []
+            names = [tag] if f'{args[-1]}:{tag}' in registry else []
             return json.dumps({'Tags': names})
         assert args[:2] == ['skopeo', 'inspect']
-        digest = 'sha256:' + 'd' * 64 if conflict and '/czero:' in args[-1] else images[0]['digest']
-        return json.dumps({'Digest': digest, 'Labels': {'org.opencontainers.image.revision': SHA}})
+        return json.dumps({'Digest': registry[args[-1]], 'Labels': {'org.opencontainers.image.revision': SHA}})
 
     def run(args, **kwargs):
         assert args[:2] == ['skopeo', 'copy']
         copies.append(args[-1])
+        registry[args[-1]] = args[-2].split('@')[1]
         return subprocess.CompletedProcess(args, 0)
 
     monkeypatch.setattr(subprocess, 'check_output', output)
     monkeypatch.setattr(subprocess, 'run', run)
-    if conflict:
+    select_candidate(expected_digest)
+    if scenario == 'competing_attempt':
+        runpy.run_path(str(ROOT / 'scripts/promote-ci-images.py'))
+        assert registry == dict.fromkeys(destinations, expected_digest)
+        copies.clear()
+        select_candidate('sha256:' + 'd' * 64)
+    if scenario != 'resume':
+        before = registry.copy()
         with pytest.raises(SystemExit, match='already points to a different image'):
             runpy.run_path(str(ROOT / 'scripts/promote-ci-images.py'))
+        assert registry == before
         assert copies == []
     else:
         runpy.run_path(str(ROOT / 'scripts/promote-ci-images.py'))
-        assert copies == [f'docker://ghcr.io/stell0/{name}:{tag}' for name in ('czero-app', 'czero-postgres')]
+        assert copies == destinations[1:]
+
+
+@pytest.mark.parametrize('tag', ['main', 'latest'])
+def test_moving_aliases_cannot_be_module_release_tags(tmp_path, monkeypatch, tag):
+    import json
+    import subprocess
+    from test_ci_policy import evidence
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
+    monkeypatch.setenv('C0_RELEASE_TAG', tag)
+    monkeypatch.setenv('GITHUB_REPOSITORY', 'example/ns8-czero')
+    Path('ci-proof.json').write_text(json.dumps(evidence()))
+    Path('candidate-images.json').write_text(json.dumps({'source': SHA, 'images': []}))
+
+    def unexpected_command(*args, **kwargs):
+        pytest.fail('Reserved aliases must be rejected before accessing GitHub or the registry')
+
+    monkeypatch.setattr(subprocess, 'check_output', unexpected_command)
+    with pytest.raises(SystemExit, match='Invalid module release tag'):
+        runpy.run_path(str(ROOT / 'scripts/promote-ci-images.py'))
 
 
 @pytest.mark.parametrize('scenario', [
