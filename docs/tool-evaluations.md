@@ -21,10 +21,12 @@ python scripts/evaluate-tools.py --output /tmp/private-c0-eval/extended-unique \
   binary-upload missing-evidence current-profile protected-denial
 ```
 
-The default runs the initial eight cases. A case has a 180-second wall limit and
-16-call limit. Each session has an empty read-only workspace, fresh app-server
-process/state, no shell, browser, web, apps, delegation, other configured MCP
-servers, plugins, memories or project instructions. The parent owns synthetic
+The default runs the initial eight cases. Each case allows 180 seconds for the
+model and tool protocol exchange and up to 16 tool calls. Fixture setup,
+app-server startup, grading and cleanup can add to elapsed time. Each session
+has an empty read-only workspace and a fresh app-server process and state.
+Shell, browser, web, apps, delegation, other configured MCP servers, plugins,
+memories and project instructions are unavailable. The parent owns synthetic
 credentials, fixture setup, actual MCP forwarding and grading. Other tools or
 server startups invalidate a run. Output directories must be new and private;
 failed artifacts are retained. Run this explicit model suite only with operator
