@@ -148,8 +148,8 @@ Search remains read-only. The external `compilation_client.feedback_after_answer
 
 ### Compilation integrity upgrade preflight
 
-Before upgrading to `0050_compilation_integrity`, run this read-only check on
-a restored copy of the predecessor database. Both invalid counts must be zero.
+Before upgrading from `0049_monitor_receipt_lookup` to `0050_compilation_integrity`,
+run this read-only check on a restored copy of the database. Both invalid counts must be zero.
 The upgrade converts in-range legacy counter strings to JSON integers with the
 same value. It rechecks the tables under lock and retains the predecessor revision
 and recorded spend if validation fails.

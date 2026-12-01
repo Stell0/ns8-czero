@@ -9,6 +9,8 @@ import sys
 from uuid import UUID, uuid4
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DataError, DBAPIError, IntegrityError
@@ -16,13 +18,18 @@ from sqlalchemy.exc import DataError, DBAPIError, IntegrityError
 from czero_core.access import AccessService
 from czero_core.compilation import CompilationService
 from czero_core.database import Database
+from czero_core import migrate
 from czero_core.migrate import migrate_database
+from czero_core.projects import ProjectService
+from test_project_evidence import finding, result_data
+from test_project_monitoring import begin, call, finish, observe, row, setup
 from test_access import identity
 from test_compilation import checkpoint
 
 
 pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL URL required')
 RELEASE = 'a85dac044bc4b38e0bb581111cda4a04a104124a'
+MONITORING_REVISION = '0049_monitor_receipt_lookup'
 REVISION = '0050_compilation_integrity'
 OFFSET_CHECK = 'c0_compilation_dependencies_paired_offsets'
 COUNTER_CHECK = 'c0_compilation_runs_budget_integer_counters'
@@ -93,7 +100,8 @@ reserved = checkpoint(run, 'reserve_model', task_id=task['id'], expected_task_re
 started = checkpoint(reserved, 'start_model')
 uncertain = checkpoint(started, 'uncertain_model')
 print(json.dumps({'issuer': issuer, 'key': str(key), 'space': space, 'now': now.isoformat(), 'call': call,
-                  'task_id': task['id'], 'run': {**uncertain, 'lease': run['lease']}}))
+                  'task_id': task['id'], 'version': str(original['id']), 'chunk': str(chunks[0]['id']),
+                  'run': {**uncertain, 'lease': run['lease']}}))
 db.close()
 '''
 
@@ -269,3 +277,76 @@ def test_compilation_upgrade_blocks_invalid_rows_then_preserves_debits_on_retry(
     assert accepted['outcome'] == 'reserve_model'
     charged = next(row for row in service.status(owner)['budgets'] if row['id'] == str(budget_id))['data']
     assert charged == {**integer_budget, 'requests': 2, 'charged_tokens': 250, 'observed_tokens': 140}
+
+
+def _seed_monitoring_receipt(database, ids):
+    key = UUID(ids['key'])
+    access = AccessService(database, ids['issuer'], key)
+    owner = access.resolve(identity(access, key))
+    now = datetime.fromisoformat(ids['now']).replace(hour=7)
+    service = ProjectService(database, access, clock=lambda: now).in_space(ids['space'])
+    manifest = {'project_id': ids['space'], 'space_id': ids['space'], 'name': 'Upgrade fixture',
+                'purpose': 'Test data preservation', 'scope': 'Synthetic compilation sources'}
+    service, owner, lease = setup((service, manifest, owner, None))
+    cycle = begin(service, owner, lease)
+    query = call(service, owner, lease, cycle)
+    reference = 'synthetic:compilation-source'
+    observe(service, owner, lease, query, selected_sources=[reference])
+    inspection = call(service, owner, lease, cycle, 'source', reference)
+    service.monitor_observe(owner, lease, inspection['call_id'], 'started', idempotency_key='inspect')
+    service.monitor_observe(owner, lease, inspection['call_id'], 'succeeded', version_id=ids['version'],
+                            citation_ids=[ids['chunk']], external_reference=reference,
+                            summary='Read the retained source passage.', idempotency_key='observed')
+    evidence = result_data(finding({'id': ids['chunk']}, statement='The fixture contains synthetic compilation evidence.'))
+    result = row(service.save_result(owner, lease, evidence, cycle_id=cycle['cycle_id'],
+                                     idempotency_key='monitor-result'), 'result_v1')
+    pending = finish(service, owner, lease, cycle, 'complete', result_reference=result['id'])
+    assert pending['outcome'] == 'monitoring_awaiting_merge'
+    return pending
+
+
+def test_compilation_upgrade_retries_from_committed_monitoring_revision(released_compilation):
+    database, ids = released_compilation
+    config = Config()
+    config.set_main_option('script_location', str(Path(migrate.__file__).with_name('migrations')))
+    with database.engine.begin() as connection:
+        config.attributes['connection'] = connection
+        command.upgrade(config, MONITORING_REVISION)
+
+    pending = _seed_monitoring_receipt(database, ids)
+    version = text('SELECT version_num FROM alembic_version')
+    receipt = text("""SELECT result FROM c0_knowledge_receipts WHERE space_id=:space
+                      AND result->>'outcome'='monitoring_awaiting_merge'""")
+    index = text("SELECT pg_get_indexdef('c0_knowledge_receipts_monitor_lookup'::regclass)")
+    with database.engine.begin() as connection:
+        assert connection.execute(version).scalar_one() == MONITORING_REVISION
+        assert connection.execute(receipt, {'space': ids['space']}).scalar_one() == pending
+        original_index = connection.execute(index).scalar_one()
+        assert 'monitoring_awaiting_merge' in original_index
+        budget_id, counters = connection.execute(text("SELECT id, data FROM c0_compilation_runs WHERE state='budget'")).one()
+        assert counters['charged_tokens'] == 100
+        connection.execute(SET_BUDGET_DATA, {'id': budget_id, 'data': json.dumps({**counters, 'charged_tokens': '0100'})})
+        dependency, start, end = connection.execute(text('SELECT id, start_offset, end_offset FROM c0_compilation_dependencies '
+                                                        'WHERE chunk_id IS NOT NULL')).one()
+        connection.execute(SET_OFFSETS, {'id': dependency, 'start': start, 'end': None})
+        ambiguous = _compilation_rows(connection)
+
+    with pytest.raises(RuntimeError, match='invalid_dependency_offsets=1, invalid_budget_rows=0'):
+        migrate_database(database)
+    with database.engine.begin() as connection:
+        assert connection.execute(version).scalar_one() == MONITORING_REVISION
+        assert _validated_checks(connection) == {} and _compilation_rows(connection) == ambiguous
+        assert connection.execute(receipt, {'space': ids['space']}).scalar_one() == pending
+        assert connection.execute(index).scalar_one() == original_index
+        connection.execute(SET_OFFSETS, {'id': dependency, 'start': start, 'end': end})
+        expected = _compilation_rows(connection)
+        next(run for run in expected['runs'] if run['id'] == str(budget_id))['data'] = counters
+
+    for _ in range(2):
+        migrate_database(database)
+        assert database.health()['schema_revision'] == REVISION
+        with database.engine.connect() as connection:
+            assert _validated_checks(connection) == {OFFSET_CHECK: True, COUNTER_CHECK: True}
+            assert _compilation_rows(connection) == expected
+            assert connection.execute(receipt, {'space': ids['space']}).scalar_one() == pending
+            assert connection.execute(index).scalar_one() == original_index
