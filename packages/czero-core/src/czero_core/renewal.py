@@ -200,7 +200,7 @@ class NativeAuthorityService:
             WHERE id=:id AND issuer=:issuer AND native_client=:client FOR UPDATE"""),
             {'id': identifier, 'issuer': self.access.issuer, 'client': self.client_id}).mappings().one_or_none()
 
-    def authenticate(self, identifier):
+    def authenticate(self, identifier, *, record_activity=True):
         # A session advisory lock spans the durable marker, bounded provider
         # call and credential commit. A process crash leaves checking=true;
         # the next caller must invalidate, never replay a possibly rotated key.
@@ -209,7 +209,7 @@ class NativeAuthorityService:
             try:
                 connection.execute(text('SELECT pg_advisory_lock(49383,:key)'), {'key': key})
                 connection.commit()
-                return self._authenticate_locked(connection, identifier)
+                return self._authenticate_locked(connection, identifier, record_activity=record_activity)
             finally:
                 try:
                     connection.rollback()
@@ -222,7 +222,7 @@ class NativeAuthorityService:
                     connection.invalidate()
                     raise
 
-    def _authenticate_locked(self, connection, identifier):
+    def _authenticate_locked(self, connection, identifier, *, record_activity):
         rejected = False
         with connection.begin():
             row = self._row(connection, identifier)
@@ -277,11 +277,14 @@ class NativeAuthorityService:
                 if row['authority_kind'] in ('background','remembered') and not proof.offline:
                     raise RenewalRejected()
                 self.access._actor(connection, row['account_id']).require(Role.READER)
+                # Provider rotation must be saved even if the delegated request later fails.
                 connection.execute(text("""UPDATE c0_native_authority SET credential=:credential,
-                    verified_until=:verified,idle_until=LEAST(expires_at,:idle),checking=false WHERE id=:id"""),
+                    verified_until=:verified,checking=false,
+                    idle_until=CASE WHEN :record_activity THEN LEAST(expires_at,:idle) ELSE idle_until END
+                    WHERE id=:id"""),
                     {'id': identifier, 'credential': self._seal(row, proof.credential),
                      'verified': _date(min(identity.expires_at, row['expires_at'].timestamp()) if row['expires_at'] is not None else identity.expires_at),
-                     'idle': _date(current + row['idle_seconds'])})
+                     'idle': _date(current + row['idle_seconds']), 'record_activity': record_activity})
                 result = self.peek(connection, identifier)
             except (RenewalRejected, PermissionDenied):
                 self._invalidate(connection, identifier)
@@ -289,6 +292,15 @@ class NativeAuthorityService:
         if rejected:
             raise RenewalRejected()
         return result
+
+    def _record_activity(self, connection, identifier, *, account_id):
+        self._row(connection, identifier)
+        row = self.peek(connection, identifier, account_id=account_id)
+        idle = connection.execute(text('''UPDATE c0_native_authority
+            SET idle_until=LEAST(expires_at,GREATEST(idle_until,:idle))
+            WHERE id=:id RETURNING idle_until'''),
+            {'id': identifier, 'idle': _date(self._now() + row['idle_seconds'])}).scalar_one()
+        return {**row, 'idle_until': idle}
 
     def revoke(self, identifier):
         with self.access.database.engine.begin() as connection:

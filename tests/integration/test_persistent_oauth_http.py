@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Signed offline-provider responses through actual consent/OAuth/account HTTP."""
 import asyncio
+from datetime import timedelta
 import os
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
@@ -9,7 +10,8 @@ from uuid import UUID, uuid4
 from oauth_browser import OAuthBrowser
 from httpx import ASGITransport
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from test_session_renewal_http import renewing_app, login, refresh
 from test_oauth_server_http import authorize, CALLBACK, RESOURCE
@@ -18,7 +20,7 @@ from test_auth_http import ORIGIN
 pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
 
 
-async def background_pair(client, saved, state):
+async def background_code(client, saved, state):
     original = await login(client,state)
     verifier, _ = await authorize(client,saved,scope='c0:read c0:write')
     initial = (await client.get('/oauth/consent/request')).json()
@@ -46,11 +48,123 @@ async def background_pair(client, saved, state):
         headers={'Origin':ORIGIN,'X-C0-CSRF':profile['csrf_token']})
     assert accepted.status_code == 200
     code = parse_qs(urlsplit(accepted.json()['redirect_uri']).query)['code'][0]
-    issued = await client.post('/oauth/token',data={'grant_type':'authorization_code','client_id':saved['client_id'],
-        'code':code,'redirect_uri':CALLBACK,'code_verifier':verifier,'resource':RESOURCE})
+    return {'grant_type':'authorization_code','client_id':saved['client_id'],
+        'code':code,'redirect_uri':CALLBACK,'code_verifier':verifier,'resource':RESOURCE}, profile
+
+
+async def background_pair(client, saved, state):
+    form, profile = await background_code(client, saved, state)
+    issued = await client.post('/oauth/token', data=form)
     assert issued.status_code == 200
     assert issued.json()['scope'] == 'c0:read c0:write' and 0 < issued.json()['expires_in'] <= 300
     return issued.json(), profile
+
+
+def grant_activity(app, profile):
+    with app.state.auth.access.database.engine.connect() as connection:
+        return tuple(connection.execute(text("""SELECT g.last_used_at,g.idle_until,t.expires_at,n.idle_until
+            FROM c0_oauth_grants g JOIN c0_native_authority n ON n.id=g.native_authority_id
+            LEFT JOIN c0_oauth_tokens t ON t.grant_id=g.id AND t.kind='refresh' AND NOT t.consumed
+            WHERE g.account_id=:id AND g.persistent"""), {'id': UUID(profile['id'])}).one())
+
+
+@pytest.mark.parametrize(('field', 'value'), [
+    ('code_verifier', 'x' * 43),
+    ('redirect_uri', CALLBACK + '/different'),
+])
+def test_rejected_code_does_not_count_as_activity(renewing_app, field, value):
+    async def check():
+        app, saved, clock, state = renewing_app
+        async with OAuthBrowser(transport=ASGITransport(app=app), base_url=ORIGIN) as client:
+            form, profile = await background_code(client, saved, state)
+            before = grant_activity(app, profile)
+            clock[0] += 60
+            rejected = await client.post('/oauth/token', data={**form, field: value})
+            assert rejected.status_code == 400
+            assert grant_activity(app, profile) == before
+
+            issued = await client.post('/oauth/token', data=form)
+            assert issued.status_code == 200
+            last_use, idle, native_idle = (deadline + timedelta(seconds=60)
+                for deadline in (before[0], before[1], before[3]))
+            assert grant_activity(app, profile) == (last_use, idle, idle, native_idle)
+    asyncio.run(check())
+
+
+def test_rejected_refresh_scope_preserves_activity_and_rotated_provider_credential(renewing_app):
+    async def check():
+        app, saved, clock, state = renewing_app
+        async with OAuthBrowser(transport=ASGITransport(app=app), base_url=ORIGIN) as client:
+            pair, profile = await background_pair(client, saved, state)
+            before = grant_activity(app, profile)
+            clock[0] += 301
+            rejected = await client.post('/oauth/token', data={'grant_type': 'refresh_token',
+                'client_id': saved['client_id'], 'refresh_token': pair['refresh_token'],
+                'resource': RESOURCE, 'scope': 'c0:admin'})
+            assert rejected.status_code == 400
+            assert grant_activity(app, profile) == before
+            assert state['refreshes'] == 1
+
+            renewed = await refresh(client, saved, pair)
+            assert renewed.status_code == 200
+            after = tuple(deadline + timedelta(seconds=301) for deadline in before)
+            assert grant_activity(app, profile) == after
+            clock[0] += 30
+            bearer = {'Authorization': 'Bearer ' + renewed.json()['access_token']}
+            assert (await client.get('/api/v1/profile', headers=bearer)).status_code == 200
+            assert grant_activity(app, profile) == tuple(deadline + timedelta(seconds=30) for deadline in after)
+    asyncio.run(check())
+
+
+def test_access_expiring_during_provider_check_does_not_count_as_activity(renewing_app, monkeypatch):
+    async def check():
+        app, saved, clock, state = renewing_app
+        async with OAuthBrowser(transport=ASGITransport(app=app), base_url=ORIGIN) as client:
+            pair, profile = await background_pair(client, saved, state)
+            before = grant_activity(app, profile)
+            authority = app.state.delegated_grants.authority
+            provider_check = authority.check
+
+            def slow_check(credential):
+                clock[0] += 2
+                return provider_check(credential)
+
+            monkeypatch.setattr(authority, 'check', slow_check)
+            clock[0] += 299
+            bearer = {'Authorization': 'Bearer ' + pair['access_token']}
+            assert (await client.get('/api/v1/profile', headers=bearer)).status_code == 401
+            assert grant_activity(app, profile) == before
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize('flow', ['code', 'refresh'])
+def test_token_write_failure_rolls_back_activity_with_the_request(renewing_app, flow):
+    async def check():
+        app, saved, clock, state = renewing_app
+        engine = app.state.auth.access.database.engine
+
+        def fail_token_write(_connection, _cursor, statement, *_):
+            if statement.lstrip().startswith('INSERT INTO c0_oauth_tokens'):
+                raise SQLAlchemyError('Synthetic token persistence failure')
+
+        async with OAuthBrowser(transport=ASGITransport(app=app), base_url=ORIGIN) as client:
+            if flow == 'code':
+                form, profile = await background_code(client, saved, state)
+            else:
+                pair, profile = await background_pair(client, saved, state)
+                form = {'grant_type': 'refresh_token', 'client_id': saved['client_id'],
+                    'refresh_token': pair['refresh_token'], 'resource': RESOURCE}
+            before = grant_activity(app, profile)
+            clock[0] += 60
+            event.listen(engine, 'before_cursor_execute', fail_token_write)
+            try:
+                failed = await client.post('/oauth/token', data=form)
+                assert failed.status_code == 503
+            finally:
+                event.remove(engine, 'before_cursor_execute', fail_token_write)
+            assert grant_activity(app, profile) == before
+            assert (await client.post('/oauth/token', data=form)).status_code == 200
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize(('renewing_app', 'background'), [
