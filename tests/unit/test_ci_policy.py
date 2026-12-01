@@ -171,6 +171,7 @@ def test_completed_job_log_reader_allows_then_strips_terminal_escapes(monkeypatc
     ('README.md', 'published', 'main_aliases_advanced'),
     ('README.md', 'interrupted', 'main_aliases_advanced'),
     ('app.py', 'published', 'main_runtime_advanced'),
+    ('app.py', 'not_published', 'main_runtime_advanced'),
 ])
 def test_main_publication_cannot_replace_a_newer_source(tmp_path, monkeypatch, later_path, publication_state, reason):
     """Exercise the actual publication command with a real ancestor/diff graph."""
@@ -265,7 +266,7 @@ def test_main_publication_cannot_replace_a_newer_source(tmp_path, monkeypatch, l
         runpy.run_path(str(root/'scripts/promote-ci-images.py'))
         assert len(copies) == 6
         assert json.loads(Path('main-publication.json').read_text())['publication_ref_commit'] == current
-    if publication_state != 'interrupted':
+    if publication_state == 'published' or reason is None:
         digit = 'd' if publication_state == 'published' else 'c'
         assert registry == {
             f'docker://ghcr.io/example/{name}:{alias}': f'sha256:{digit * 63}{index}'
