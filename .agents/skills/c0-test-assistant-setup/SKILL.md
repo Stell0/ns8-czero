@@ -3,7 +3,7 @@ name: c0-test-assistant-setup
 description: Verify C0 assistant setup, consent, skill installation and unattended use through real ChatGPT, Claude, Grok or Gemini web sessions on an authorized lab instance.
 ---
 
-Read the [assistant setup guide](https://github.com/Stell0/ns8-czero/blob/main/docs/byoa.md) and the [current acceptance plan](https://github.com/Stell0/ns8-czero/blob/main/PLAN.md#assistant-setup-and-first-use-experience). Prefer their local copies if present. Use the browser for the actual vendor and C0 pages. A local SDK, mocked web test or provider documentation can corroborate a result.
+Read the [assistant setup guide](https://github.com/Stell0/ns8-czero/blob/main/docs/byoa.md) and the [current acceptance plan](https://github.com/Stell0/ns8-czero/blob/main/PLAN.md#m23--byoa-and-release-readiness). Prefer their local copies if present. Use the browser for the actual vendor and C0 pages. A local SDK, mocked web test or provider documentation can corroborate a result.
 
 ## Prepare the lab
 
