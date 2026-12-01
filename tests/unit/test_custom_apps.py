@@ -254,6 +254,86 @@ def test_update_stops_old_image_before_replacement_and_preserves_data(platform):
 	assert ['systemctl', '--user', 'start', 'c0app-first.service'] in p.calls[stop + 1:]
 
 
+@pytest.fixture
+def custom_app_cli(platform, monkeypatch):
+	monkeypatch.setitem(sys.modules, 'czero_custom_apps', hosting)
+	monkeypatch.setattr(hosting, 'Host', lambda: platform.host)
+
+	def call(*args):
+		monkeypatch.setattr(sys, 'argv', ['czero-custom-app', *map(str, args)])
+		runpy.run_path(str(ROOT / 'imageroot/bin/czero-custom-app'), run_name='__main__')
+
+	return call
+
+
+def write_custom_manifest(path, data, *, at_limit=False, compact_number=False):
+	if at_limit:
+		data['environment'].update({f'FILL_{index}': '青' * 21_000 for index in range(16)})
+		data['environment']['TAIL'] = ''
+	payload = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+	if compact_number:
+		payload = payload.replace(b'"threshold":10.0', b'"threshold":1e1')
+	if at_limit:
+		payload = payload.replace(b'"TAIL":""', b'"TAIL":"' + b'x' * (1024 * 1024 - len(payload)) + b'"')
+		assert len(payload) == 1024 * 1024
+	path.write_bytes(payload)
+
+
+@pytest.mark.parametrize('at_limit', [False, True], ids=['ordinary', 'exact-byte-limit'])
+def test_cli_keeps_utf8_manifest_readable(platform, custom_app_cli, tmp_path, capsys, at_limit):
+	path = tmp_path / 'manifest.json'
+	message = 'Caffè a 東京 🌿'
+	write_custom_manifest(path, manifest(environment={'MESSAGE': message}), at_limit=at_limit)
+	custom_app_cli('install', path, '--start')
+	assert json.loads(capsys.readouterr().out)['running']
+	custom_app_cli('inspect', 'first')
+	assert json.loads(capsys.readouterr().out)['ready']
+	record = platform.host.record('first')
+	assert platform.host.manifest(record)['environment']['MESSAGE'] == message
+	environment = platform.host.root / 'first' / record['generation'] / 'environment'
+	assert f'MESSAGE={message}\n' in environment.read_text(encoding='utf-8')
+
+
+@pytest.mark.parametrize('failure', ['oversized', 'read_failure'])
+def test_cli_rejects_unreadable_staged_update_before_replacing_service(
+		platform, custom_app_cli, tmp_path, capsys, monkeypatch, failure):
+	p = platform
+	path = tmp_path / 'manifest.json'
+	write_custom_manifest(path, manifest(hostname='old.example.test'))
+	custom_app_cli('install', path, '--start')
+	before = json.loads(capsys.readouterr().out)
+	previous = p.host.record('first')
+	app_directory = p.host.root / 'first'
+	directory_entries = set(app_directory.iterdir())
+	p.calls.clear()
+	candidate = manifest(hostname='new.example.test', environment={'MESSAGE': '東京'})
+	if failure == 'oversized':
+		candidate['grafana_dashboard'] = {'title': 'New dashboard', 'panels': [{'threshold': 10.0}]}
+		write_custom_manifest(path, candidate, at_limit=True, compact_number=True)
+	else:
+		write_custom_manifest(path, candidate)
+		read_text = Path.read_text
+
+		def fail_staged_read(file, *args, **kwargs):
+			if (file.name == 'manifest.json' and file.parent.parent == app_directory
+					and file.parent.name != previous['generation']):
+				raise OSError('simulated staged manifest read failure')
+			return read_text(file, *args, **kwargs)
+
+		monkeypatch.setattr(Path, 'read_text', fail_staged_read)
+
+	with pytest.raises(SystemExit) as exit_status:
+		custom_app_cli('update', path)
+	assert exit_status.value.code == 1
+	assert capsys.readouterr().err.strip() == ('configuration_too_large' if failure == 'oversized' else 'OSError')
+	assert p.host.record('first') == previous
+	assert set(app_directory.iterdir()) == directory_entries
+	assert ['systemctl', '--user', 'stop', 'c0app-first.service'] not in p.calls
+	assert p.routes['czero9-c0app-first']['host'] == 'old.example.test'
+	custom_app_cli('inspect', 'first')
+	assert json.loads(capsys.readouterr().out) == before
+
+
 def test_failed_update_remains_visible_without_automatic_image_rollback(platform, monkeypatch):
 	p = platform
 	p.host.deploy(manifest(), start=True)
@@ -269,9 +349,11 @@ def test_failed_update_remains_visible_without_automatic_image_rollback(platform
 
 def test_stopped_application_stays_stopped_across_update(platform):
 	p = platform
-	p.host.deploy(manifest(), start=True)
+	p.host.deploy(manifest(hostname='before.example.test'), start=True)
 	p.host.stop(p.host.record('first'))
-	p.host.deploy(manifest(), update=True)
+	p.host.deploy(manifest(hostname='after.example.test'), update=True)
+	assert p.routes['czero9-c0app-first']['host'] == 'after.example.test'
+	assert p.host.inspect('first')['status'] == 'stopped'
 	assert not p.host.inspect('first')['enabled']
 	assert not p.host.inspect('first')['running']
 
@@ -357,6 +439,81 @@ def test_restore_verifies_archive_and_never_activates_external_writers(platform)
 	p.calls.clear()
 	p.host.restore()
 	assert not any(c[:3] == ['podman', 'volume', 'import'] for c in p.calls)
+
+
+@pytest.mark.parametrize('scenario', [
+	'fresh_restore', 'failed_update', 'failed_restore', 'legacy_restore_stop',
+	'legacy_failed_restore', 'legacy_failed_restore_stop',
+])
+def test_restored_app_updates_defer_routing_until_explicit_start(platform, monkeypatch, tmp_path, scenario):
+	p = platform
+	p.host.deploy(manifest(hostname='source.example.test'))
+	p.host.quiesce('backup')
+	p.host.export()
+	p.host.recovery.unlink()
+	p.volumes.clear()
+	p.routes.clear()
+	route_task = p.agent.tasks.run
+	published = []
+
+	def record_route(*, action, data, **options):
+		if action == 'set-route':
+			published.append(data['host'])
+		return route_task(action=action, data=data, **options)
+
+	monkeypatch.setattr(p.agent.tasks, 'run', record_route)
+	monkeypatch.setattr(hosting, 'Host', lambda: p.host)
+	monkeypatch.setattr(sys, 'argv', ['czero-custom-app', 'restore'])
+	if 'failed_restore' in scenario:
+		pull_image = ('podman', 'pull', manifest()['image'])
+		p.fail.add(pull_image)
+		with pytest.raises(hosting.HostingError, match='command_failed_podman'):
+			hosting.main()
+		p.fail.remove(pull_image)
+		assert p.host.inspect('first')['status'] == 'image_unavailable'
+	else:
+		hosting.main()
+	if scenario.startswith('legacy_'):
+		# Use the persisted registration layout from before route deferral was recorded separately.
+		record = p.host.record('first')
+		record.pop('route_deferred', None)
+		p.host.write(record)
+	if scenario.endswith('_stop'):
+		monkeypatch.setattr(sys, 'argv', ['czero-custom-app', 'stop', 'first'])
+		hosting.main()
+		assert p.host.inspect('first')['status'] == 'stopped'
+	assert not published and not p.routes and not p.running and not p.enabled
+	manifest_path = tmp_path / 'update.json'
+	monkeypatch.setattr(sys, 'argv', ['czero-custom-app', 'update', str(manifest_path)])
+	if scenario == 'failed_update':
+		manifest_path.write_text(json.dumps(manifest(hostname='first-copy.example.test')))
+		reload_unit = ('systemctl', '--user', 'daemon-reload')
+		p.fail.add(reload_unit)
+		with pytest.raises(hosting.HostingError, match='command_failed_systemctl'):
+			hosting.main()
+		p.fail.remove(reload_unit)
+		assert p.host.inspect('first')['status'] == 'deployment_failed'
+		assert not published and not p.routes
+	for hostname in ('first-copy.example.test', 'final-copy.example.test'):
+		manifest_path.write_text(json.dumps(manifest(hostname=hostname)))
+		hosting.main()
+		assert not published and not p.routes
+		assert p.host.inspect('first')['status'] == 'restored_stopped'
+		assert not p.running and not p.enabled
+
+	monkeypatch.setattr(sys, 'argv', ['czero-custom-app', 'start', 'first'])
+	hosting.main()
+	assert published == ['final-copy.example.test']
+	assert p.routes['czero9-c0app-first']['host'] == 'final-copy.example.test'
+	assert p.host.inspect('first')['ready']
+
+	monkeypatch.setattr(sys, 'argv', ['czero-custom-app', 'stop', 'first'])
+	hosting.main()
+	manifest_path.write_text(json.dumps(manifest(hostname='renamed.example.test')))
+	monkeypatch.setattr(sys, 'argv', ['czero-custom-app', 'update', str(manifest_path)])
+	hosting.main()
+	assert published == ['final-copy.example.test', 'renamed.example.test']
+	assert p.host.inspect('first')['status'] == 'stopped'
 
 
 def test_corrupt_archive_rejected_before_any_volume_change(platform):

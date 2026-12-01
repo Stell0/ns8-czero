@@ -2,54 +2,196 @@
 # Copyright (C) 2025 Nethesis S.r.l.
 # Copyright (C) 2026 C0 contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
+from uuid import uuid4
+
 import agent
 
 state = Path(os.environ['AGENT_STATE_DIR'])
 image = os.environ['CZERO_POSTGRES_IMAGE']
-archive = state / 'czero.pg_dump'
-with archive.open('rb') as source:
-    digest = hashlib.file_digest(source,'sha256').hexdigest()
 receipt = state / 'restore-receipt.json'
-subprocess.run(['systemctl','--user','stop','czero-pod.service'],check=True)
-probe = subprocess.run(['podman','run','--rm','--network=none',
-    '--volume=czero-db-data:/var/lib/postgresql/data:Z,U','--entrypoint=sh',image,
-    '-c','test -s /var/lib/postgresql/data/PG_VERSION'])
-if probe.returncode == 0:
-    # Repeated delivery of the same completed restore must not overwrite data.
-    if receipt.exists() and json.loads(receipt.read_text()).get('dump_sha256') == digest:
-        sys.exit(0)
-    print('C0 restore requires a fresh database volume',file=sys.stderr)
-    sys.exit(1)
-if probe.returncode != 1:
-    print('Cannot inspect the C0 restore target volume',file=sys.stderr)
-    sys.exit(1)
-restore = state / 'restore-database'
-restore.mkdir(mode=0o755,exist_ok=True)
-restore.chmod(0o755)
-script = restore / '10restore.sh'
-script.write_text('''# Sourced by the upstream init server, before the permanent server starts.
-pg_restore --exit-on-error --single-transaction --no-owner --no-privileges -U czero -d czero
-status=$?
+pending = state / 'restore-database-attempt.json'
+# A surviving restore container keeps its name in the module's rootless store.
+container = ['podman', 'run', '--name=czero-restore-database', '--rm', '--network=none',
+             '--volume=czero-db-data:/var/lib/postgresql/data:Z,U']
+
+
+def sync_state():
+    directory = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def write_state(path, value):
+    with agent.safe_open(str(path)) as output:
+        os.fchmod(output.fileno(), 0o600)
+        json.dump(value, output)
+        output.flush()
+        os.fsync(output.fileno())
+    sync_state()
+
+
+def receipt_matches(expected):
+    try:
+        prior = json.loads(receipt.read_text())
+    except (FileNotFoundError, ValueError):
+        return False
+    return (isinstance(prior, dict) and type(prior.get('format')) is int
+            and all(prior.get(key) == value for key, value in expected.items()))
+
+
+restore_functions = r'''
+set -o pipefail
+restore_sql() {
+    psql -X -v ON_ERROR_STOP=1 -U czero -d czero "$@"
+}
+restore_archive() {
+    # The renderer can fail after writing SQL. Only emit COMMIT when it succeeds.
+    (
+        printf '%s\n' 'BEGIN;'
+        pg_restore --file=- --exit-on-error --no-owner --no-privileges || exit "$?"
+        printf "ALTER DATABASE czero SET czero_native.restore_attempt TO '%s';\n" "$1"
+        printf '%s\n' 'COMMIT;'
+    ) | restore_sql
+}
+restore_marker() {
+    restore_sql -At <<'SQL'
+SELECT split_part(setting, '=', 2)
+FROM pg_db_role_setting CROSS JOIN LATERAL unnest(setconfig) AS setting
+WHERE setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND setrole = 0 AND split_part(setting, '=', 1) = 'czero_native.restore_attempt';
+SQL
+}
+restore_fingerprint() {
+    pristine=$(restore_sql -At <<'SQL'
+SELECT NOT EXISTS (SELECT FROM pg_largeobject_metadata) AND NOT EXISTS (
+    SELECT FROM pg_class AS relation JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+    WHERE relation.relkind IN ('r','p','m','f','S') AND namespace.nspname NOT IN ('pg_catalog','information_schema')
+);
+SQL
+    ) || return
+    [ "$pristine" = t ] || return 1
+    # Plain schema output with a fixed key excludes database-level settings.
+    (
+        pg_dump --schema-only --restrict-key=czeroRestoreFingerprint -U czero -d czero || exit "$?"
+        restore_sql -Atc "SELECT oid, relkind FROM pg_class WHERE relkind IN ('r','p','m','f','S') ORDER BY oid"
+    ) | sha256sum | cut -d ' ' -f 1
+}
+'''
+
+isolated_server = restore_functions + '''
+set -e
+. "$(command -v docker-entrypoint.sh)"
+docker_temp_server_start postgres -c unix_socket_directories=/tmp >&2
+trap 'docker_temp_server_stop >&2' EXIT
+export PGHOST=/tmp
+'''
+stop_server = '''
+trap - EXIT
+docker_temp_server_stop >&2
+'''
+
+
+def committed_nonce(proof, digest, source):
+    nonce = proof.get('nonce')
+    if (proof.get('dump_sha256') != digest or not isinstance(nonce, str)
+            or not re.fullmatch(r'[a-f0-9]{32}', nonce)):
+        return None
+    marker = f'{nonce}:{digest}'
+    probe = subprocess.run([*container, '--entrypoint=bash', image, '-c',
+        isolated_server + 'restore_marker\n' + stop_server], stdout=subprocess.PIPE, text=True)
+    if probe.returncode != 0:
+        return None
+    actual = probe.stdout.strip()
+    if actual == marker:
+        return nonce
+    if source is None or not re.fullmatch(f'pending:{marker}:[a-f0-9]{{64}}', actual):
+        return None
+    source.seek(0)
+    # Recheck ownership under the same isolated server that will consume the archive.
+    resume = subprocess.run([*container, '--interactive', '--entrypoint=bash', image, '-c',
+        isolated_server + '''
+[ "$(restore_marker)" = "$2" ]
+fingerprint=$(restore_fingerprint)
+[ "$2" = "pending:$1:$fingerprint" ]
+restore_archive "$1"
+''' + stop_server, 'restore', marker, actual], stdin=source, stdout=sys.stderr)
+    if resume.returncode == 0:
+        return nonce
+    return None
+
+
+def import_archive(source, digest):
+    nonce = uuid4().hex
+    write_state(pending, {'nonce': nonce, 'dump_sha256': digest})
+    restore = state / 'restore-database'
+    restore.mkdir(mode=0o755, exist_ok=True)
+    restore.chmod(0o755)
+    try:
+        script = restore / '10restore.sh'
+        marker = f'{nonce}:{digest}'
+        script.write_text(restore_functions + f'''
+if fingerprint=$(restore_fingerprint) &&
+    restore_sql -c "ALTER DATABASE czero SET czero_native.restore_attempt TO 'pending:{marker}:$fingerprint';" &&
+    restore_archive '{marker}'; then
+    status=0
+else
+    status=$?
+fi
 docker_temp_server_stop
 exit "$status"
 ''')
-script.chmod(0o644)
-try:
-    with archive.open('rb') as source:
-        subprocess.run(['podman','run','--rm','--interactive','--network=none',
-            '--volume=czero-db-data:/var/lib/postgresql/data:Z,U',
+        script.chmod(0o644)
+        source.seek(0)
+        subprocess.run([*container, '--interactive',
             f'--volume={restore}:/docker-entrypoint-initdb.d:ro,Z',
             '--env-file='+str(state / 'passwords.env'), '--env=POSTGRES_USER=czero',
-            '--env=POSTGRES_DB=czero',image],stdin=source,check=True,stdout=sys.stderr)
-    with agent.safe_open(str(receipt)) as output:
-        json.dump({'format':1,'dump_sha256':digest},output)
-    receipt.chmod(0o600)
-finally:
-    shutil.rmtree(restore)
+            '--env=POSTGRES_DB=czero', image], stdin=source, check=True, stdout=sys.stderr)
+    finally:
+        shutil.rmtree(restore)
+    return nonce
+
+
+with (state / 'restore-database.lock').open('a') as lock, (state / 'czero.pg_dump').open('rb') as source:
+    os.fchmod(lock.fileno(), 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    digest = hashlib.file_digest(source, 'sha256').hexdigest()
+    subprocess.run(['systemctl', '--user', 'stop', 'czero-pod.service'], check=True)
+    probe = subprocess.run([*container, '--entrypoint=sh', image,
+        '-c', 'test -s /var/lib/postgresql/data/PG_VERSION'])
+    if probe.returncode == 0:
+        # A newer attempt takes priority over any receipt left by a prior volume.
+        proof_path = pending if pending.exists() else receipt
+        nonce = None
+        if proof_path.exists():
+            proof = json.loads(proof_path.read_text())
+            if proof_path == receipt and 'nonce' not in proof and proof.get('dump_sha256') == digest:
+                # Receipts from before native markers can still be replayed.
+                sys.exit(0)
+            nonce = committed_nonce(proof, digest, source if proof_path == pending else None)
+            if nonce is not None and proof_path == receipt:
+                sys.exit(0)
+        if nonce is None:
+            print('C0 restore requires a fresh database volume', file=sys.stderr)
+            sys.exit(1)
+    elif probe.returncode == 1:
+        nonce = import_archive(source, digest)
+    else:
+        print('Cannot inspect the C0 restore target volume', file=sys.stderr)
+        sys.exit(1)
+    completed = {'format': 1, 'dump_sha256': digest, 'nonce': nonce}
+    # Recovery can find both the pending attempt and the receipt enriched by route setup.
+    if probe.returncode != 0 or not receipt_matches(completed):
+        write_state(receipt, completed)
+    pending.unlink(missing_ok=True)
+    sync_state()

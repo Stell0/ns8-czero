@@ -74,6 +74,104 @@ def test_route_failure_is_not_suppressed(monkeypatch):
             {'host':'c0.example.test'})
 
 
+@pytest.mark.parametrize('archived_certificate', ['true', 'false'])
+def test_restore_defers_certificate_until_explicit_configuration(
+    monkeypatch, capsys, tmp_path, archived_certificate
+):
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    monkeypatch.setenv('AGENT_INSTALL_DIR', str(ROOT / 'imageroot'))
+    (tmp_path / 'backup-metadata.json').write_text(json.dumps({
+        'format': 1, 'app_active': False, 'app_enabled': False,
+    }))
+    (tmp_path / 'czero.pg_dump').write_bytes(b'PGDMP fixture')
+    (tmp_path / 'passwords.env').touch()
+    original = {'CZERO_HOST': 'C0.example.test', 'CZERO_LETS_ENCRYPT': archived_certificate}
+    route = {'instance': 'czero7', 'url': 'http://127.0.0.1:20007',
+             'host': 'c0.example.test', 'path': None, 'http2https': True}
+    routes = []
+    dns_ready = False
+
+    def set_route(settings):
+        if settings['lets_encrypt'] and not dns_ready:
+            raise RuntimeError('certificate issuance rejected before DNS cutover')
+        routes.append(settings)
+
+    def persist(values):
+        for key, value in values.items():
+            monkeypatch.setenv(key, value)
+
+    agent = SimpleNamespace(read_envfile=lambda _: {}, safe_open=lambda name: open(name, 'w'),
+                            mset_env=persist, unset_env=lambda _: None,
+                            http_route_in_use=lambda **_: False, set_route=set_route,
+                            resolve_agent_id=lambda _: 'traefik1',
+                            tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': []}),
+                            set_weight=lambda *_: None)
+    run_step(monkeypatch, 'restore-module/20persist-settings', agent, {'environment': original})
+    run_step(monkeypatch, 'restore-module/50configure-route', agent, {'environment': original})
+    run_step(monkeypatch, 'get-configuration/20read', agent)
+    assert json.loads(capsys.readouterr().out)['lets_encrypt'] is False
+    assert routes == [{**route, 'lets_encrypt': False, 'lets_encrypt_cleanup': False}]
+
+    dns_ready = True
+    request = {'host': original['CZERO_HOST'], 'lets_encrypt': True}
+    run_step(monkeypatch, 'configure-module/10validate', agent, request)
+    run_step(monkeypatch, 'configure-module/20configure-route', agent, request)
+    run_step(monkeypatch, 'configure-module/40persist', agent, request)
+    run_step(monkeypatch, 'get-configuration/20read', agent)
+    assert json.loads(capsys.readouterr().out)['lets_encrypt'] is True
+    assert routes[-1] == {**route, 'lets_encrypt': True}
+
+
+@pytest.mark.parametrize('owned', [False, True], ids=['legacy-path', 'same-host-replay'])
+def test_restore_route_preserves_path_and_owned_replay(monkeypatch, tmp_path, owned):
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    host = 'c0.example.test' if owned else ''
+    (tmp_path / 'restore-previous-host').write_text(host)
+    receipt = tmp_path / 'restore-receipt.json'
+    saved = {'format': 1, 'dump_sha256': 'archive-digest', 'module_id': 'czero7', 'host': host}
+    receipt.write_text(json.dumps(saved))
+    routes = []
+    agent = SimpleNamespace(set_route=routes.append, safe_open=lambda name: open(name, 'w'),
+                            http_route_in_use=lambda **_: owned,
+                            resolve_agent_id=lambda _: 'traefik1',
+                            tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': [{
+                                'instance': 'czero7', 'host': host, 'url': 'http://127.0.0.1:20007', 'path': None}]}))
+    run_step(monkeypatch, 'restore-module/50configure-route', agent,
+             {'environment': {'CZERO_HOST': host}})
+    assert routes == [{'instance': 'czero7', 'url': 'http://127.0.0.1:20007',
+                       'host': host or None, 'path': None if owned else '/czero/czero7',
+                       'http2https': owned, 'lets_encrypt': False, 'lets_encrypt_cleanup': False}]
+    assert json.loads(receipt.read_text()) == saved
+    assert receipt.stat().st_mode & 0o777 == 0o600
+
+
+def test_restore_refuses_foreign_hostname(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    (tmp_path / 'restore-previous-host').write_text('')
+    agent = SimpleNamespace(resolve_agent_id=lambda _: 'traefik1',
+                            tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': [{
+                                'instance': 'foreign1', 'host': 'c0.example.test'}]}),
+                            set_route=lambda _: pytest.fail('foreign route must not change'))
+    with pytest.raises(SystemExit) as error:
+        run_step(monkeypatch, 'restore-module/50configure-route', agent,
+                 {'environment': {'CZERO_HOST': 'C0.example.test', 'CZERO_LETS_ENCRYPT': 'true'}})
+    assert error.value.code == 1
+    assert 'hostname is in use' in capsys.readouterr().err
+    assert not (tmp_path / 'restore-receipt.json').exists()
+
+
+def test_restore_refuses_an_incomplete_route_inventory(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    agent = SimpleNamespace(resolve_agent_id=lambda _: 'traefik1',
+                            tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': [{}]}),
+                            set_route=lambda _: pytest.fail('must verify the route inventory first'))
+    with pytest.raises(SystemExit) as error:
+        run_step(monkeypatch, 'restore-module/50configure-route', agent,
+                 {'environment': {'CZERO_HOST': 'C0.example.test'}})
+    assert error.value.code == 1
+    assert 'Cannot check the C0 restore hostname' in capsys.readouterr().err
+
+
 def test_settings_round_trip(monkeypatch, capsys, tmp_path):
     monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
     monkeypatch.setenv('AGENT_INSTALL_DIR', str(ROOT / 'imageroot'))
