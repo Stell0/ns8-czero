@@ -317,7 +317,10 @@ def create_mcp_app(registry, grants, *, issuer_url, api_keys=None, features=None
                 result = await execute(operation, arguments)
             return types.ReadResourceResult(contents=[types.TextResourceContents(uri=uri,
                 mime_type='application/json', text=_json(result))])
-        except (PermissionDenied, GrantRejected, TokenRejected, OperationRejected, HTTPException, ValueError):
+        except (PermissionDenied, GrantRejected, TokenRejected, OperationRejected, HTTPException, ValueError) as error:
+            if isinstance(error, HTTPException) and error.status_code == 410 and error.detail == 'content_superseded':
+                # MCP resource-not-found, with the authorized reason for this exact version.
+                raise MCPError(-32002, 'content_superseded', {'status': 410}) from None
             raise MCPError(-32602, 'invalid_resource_request') from None
         except (SQLAlchemyError, TransportUnavailable):
             raise MCPError(-32603, 'service_unavailable') from None
