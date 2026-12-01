@@ -38,7 +38,7 @@ def test_tag_refs_peel_exact_source_and_ignore_other_tags(publisher):
     assert parse(remote) == {'0.1.0-testing.2': SHA}
 
 
-@pytest.mark.parametrize('scenario', ['resume', 'partial_conflict', 'competing_attempt'])
+@pytest.mark.parametrize('scenario', ['resume', 'partial_conflict', 'competing_attempt', 'swapped_siblings'])
 def test_numbered_promotion_checks_all_aliases_before_copying(tmp_path, monkeypatch, scenario):
     import json
     import subprocess
@@ -51,15 +51,17 @@ def test_numbered_promotion_checks_all_aliases_before_copying(tmp_path, monkeypa
     monkeypatch.setenv('GITHUB_REPOSITORY', 'Stell0/ns8-czero')
     Path('ci-proof.json').write_text(json.dumps(evidence()))
     destinations = [f'docker://ghcr.io/stell0/{name}:{tag}' for name in ('czero', 'czero-app', 'czero-postgres')]
-    expected_digest = 'sha256:' + 'c' * 64
+    expected = {destination: 'sha256:' + digit * 64 for destination, digit in zip(destinations, 'abc')}
     registry = {}
-    if scenario != 'competing_attempt':
-        registry[destinations[0]] = 'sha256:' + 'd' * 64 if scenario == 'partial_conflict' else expected_digest
+    if scenario == 'resume':
+        registry[destinations[0]] = expected[destinations[0]]
+    elif scenario == 'partial_conflict':
+        registry[destinations[0]] = expected[destinations[1]]
     copies = []
 
-    def select_candidate(digest):
+    def select_candidate(digests):
         images = [{'reference': destination.removeprefix('docker://').rsplit(':', 1)[0] + ':ci-owned',
-                   'digest': digest} for destination in destinations]
+                   'digest': digests[destination]} for destination in destinations]
         Path('candidate-images.json').write_text(json.dumps({'source': SHA, 'images': images}))
 
     def output(args, **kwargs):
@@ -81,12 +83,16 @@ def test_numbered_promotion_checks_all_aliases_before_copying(tmp_path, monkeypa
 
     monkeypatch.setattr(subprocess, 'check_output', output)
     monkeypatch.setattr(subprocess, 'run', run)
-    select_candidate(expected_digest)
-    if scenario == 'competing_attempt':
+    select_candidate(expected)
+    if scenario in ('competing_attempt', 'swapped_siblings'):
         runpy.run_path(str(ROOT / 'scripts/promote-ci-images.py'))
-        assert registry == dict.fromkeys(destinations, expected_digest)
+        assert registry == expected
         copies.clear()
-        select_candidate('sha256:' + 'd' * 64)
+        if scenario == 'swapped_siblings':
+            module, app, postgres = destinations
+            select_candidate({module: expected[module], app: expected[postgres], postgres: expected[app]})
+        else:
+            select_candidate(dict.fromkeys(destinations, 'sha256:' + 'd' * 64))
     if scenario != 'resume':
         before = registry.copy()
         with pytest.raises(SystemExit, match='already points to a different image'):
@@ -96,6 +102,7 @@ def test_numbered_promotion_checks_all_aliases_before_copying(tmp_path, monkeypa
     else:
         runpy.run_path(str(ROOT / 'scripts/promote-ci-images.py'))
         assert copies == destinations[1:]
+        assert registry == expected
 
 
 @pytest.mark.parametrize('tag', ['main', 'latest'])
