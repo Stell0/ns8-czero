@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Signed offline-provider responses through actual consent/OAuth/account HTTP."""
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import os
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
@@ -134,6 +134,56 @@ def test_access_expiring_during_provider_check_does_not_count_as_activity(renewi
             bearer = {'Authorization': 'Bearer ' + pair['access_token']}
             assert (await client.get('/api/v1/profile', headers=bearer)).status_code == 401
             assert grant_activity(app, profile) == before
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize('flow', ['code', 'refresh', 'access'])
+def test_credential_expiring_during_native_activity_lock_is_rejected(renewing_app, flow):
+    async def check():
+        app, saved, clock, state = renewing_app
+        engine = app.state.auth.access.database.engine
+        activity_transaction = None
+
+        def finish_lock_wait(connection, _cursor, statement, *_):
+            nonlocal activity_transaction
+            if statement == 'SELECT pg_advisory_xact_lock_shared(49382)':
+                activity_transaction = connection
+            elif (connection is activity_transaction and 'FROM c0_native_authority' in statement
+                    and statement.endswith('FOR UPDATE')):
+                clock[0] += 2
+                activity_transaction = None
+
+        async with OAuthBrowser(transport=ASGITransport(app=app), base_url=ORIGIN) as client:
+            if flow == 'code':
+                form, profile = await background_code(client, saved, state)
+            else:
+                pair, profile = await background_pair(client, saved, state)
+            if flow == 'refresh':
+                # This grant and refresh can expire independently of native authority.
+                deadline = datetime.fromtimestamp(clock[0] + 60, timezone.utc)
+                with engine.begin() as connection:
+                    grant = connection.execute(text('''UPDATE c0_oauth_grants SET idle_until=:deadline
+                        WHERE account_id=:account RETURNING id'''),
+                        {'account': UUID(profile['id']), 'deadline': deadline}).scalar_one()
+                    connection.execute(text("""UPDATE c0_oauth_tokens SET expires_at=:deadline
+                        WHERE grant_id=:grant AND kind='refresh'"""), {'grant': grant, 'deadline': deadline})
+            before = grant_activity(app, profile)
+            clock[0] += 59 if flow == 'refresh' else 299
+            before_lock = clock[0]
+            event.listen(engine, 'after_cursor_execute', finish_lock_wait)
+            try:
+                if flow == 'code':
+                    rejected = await client.post('/oauth/token', data=form)
+                elif flow == 'refresh':
+                    rejected = await refresh(client, saved, pair)
+                else:
+                    bearer = {'Authorization': 'Bearer ' + pair['access_token']}
+                    rejected = await client.get('/api/v1/profile', headers=bearer)
+            finally:
+                event.remove(engine, 'after_cursor_execute', finish_lock_wait)
+            assert clock[0] == before_lock + 2
+            assert grant_activity(app, profile) == before
+            assert rejected.status_code == (401 if flow == 'access' else 400)
     asyncio.run(check())
 
 

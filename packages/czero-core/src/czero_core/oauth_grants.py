@@ -206,15 +206,16 @@ class OAuthGrantService:
                 self.authority.authenticate(row['native_authority_id'], record_activity=False)
             except RenewalRejected:
                 raise GrantRejected('native_authority_rejected') from None
-            return row['client_id']
+            return row
 
-    def _lock(self, connection, *, roles=False, client_id=None, native=False):
-        if roles or native or (isinstance(client_id, str) and client_id[:8].lower() == 'https://'):
+    def _lock(self, connection, *, roles=False, client_id=None, native_id=None):
+        if roles or native_id is not None or (isinstance(client_id, str) and client_id[:8].lower() == 'https://'):
             connection.execute(text('SELECT pg_advisory_xact_lock(49372)'))
         connection.execute(text('SELECT pg_advisory_xact_lock(49378)'))
         connection.execute(text('SELECT pg_advisory_xact_lock(49379)'))
-        if native:
+        if native_id is not None:
             connection.execute(text('SELECT pg_advisory_xact_lock_shared(49382)'))
+            self.authority._row(connection, native_id)
 
     def _record_activity(self, connection, grant):
         native = None
@@ -397,9 +398,10 @@ class OAuthGrantService:
 
     def exchange_code(self, code, client_id, *, callback, verifier, resource):
         digest, challenge = _digest(code), pkce_challenge(verifier)
-        native = self._prepare(code, 'code', client_id, resource) is not None
+        prepared = self._prepare(code, 'code', client_id, resource)
+        native_id = prepared['native_authority_id'] if prepared is not None else None
         with self.access.database.engine.begin() as connection:
-            self._lock(connection, client_id=client_id, native=native)
+            self._lock(connection, client_id=client_id, native_id=native_id)
             row = connection.execute(text('''SELECT * FROM c0_oauth_codes WHERE hash=:hash AND expires_at>:now'''),
                 {'hash': digest, 'now': _date(self._now())}).mappings().one_or_none()
             if row is None or row['redirect_uri'] != callback or not hmac.compare_digest(row['challenge'], challenge):
@@ -456,19 +458,22 @@ class OAuthGrantService:
 
     def refresh(self, token, client_id, *, resource, scopes=None):
         digest = _digest(token)
-        activity_client = self._prepare_refresh(token, client_id, resource)
+        prepared = self._prepare_refresh(token, client_id, resource)
         rejection = None
         result = None
         with self.access.database.engine.begin() as connection:
-            self._lock(connection, roles=activity_client is not None, client_id=client_id)
-            if activity_client is not None:
-                # Use the final lock mode before rechecking the refresh and native authority.
-                self._cimd_revocation_lock(connection, activity_client, native=True)
+            self._lock(connection, roles=prepared is not None, client_id=client_id)
+            if prepared is not None:
+                self._cimd_revocation_lock(connection, prepared['client_id'], native=True)
             row = self._refresh_row(connection, token)
+            if row is not None and not row['consumed'] and prepared is not None:
+                # Replay needs no native row lock. For live tokens, recheck after any wait.
+                self.authority._row(connection, prepared['native_authority_id'])
+                row = self._refresh_row(connection, token)
             if row is None:
                 raise GrantRejected()
             grant, _ = self._grant(connection, row['grant_id'], client_id, resource, check_native=not row['consumed'])
-            if activity_client is None:
+            if prepared is None:
                 self._cimd_revocation_lock(connection, grant['client_id'])
             if row['consumed']:
                 # Commit family revocation before reporting replay failure.
@@ -502,10 +507,10 @@ class OAuthGrantService:
 
     def verify(self, token, *, resource):
         digest = _digest(token)
-        native = self._prepare(token, 'access', None, resource) is not None
+        prepared = self._prepare(token, 'access', None, resource)
         with self.access.database.engine.begin() as connection:
-            if native:
-                self._lock(connection, native=True)
+            if prepared is not None:
+                self._lock(connection, native_id=prepared['native_authority_id'])
             return self._verify_digest(connection, digest, resource, bind=True)
 
     def _verify_digest(self, connection, digest, resource, *, bind):

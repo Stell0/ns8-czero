@@ -294,7 +294,7 @@ class NativeAuthorityService:
         return result
 
     def _record_activity(self, connection, identifier, *, account_id):
-        self._row(connection, identifier)
+        # The grant transaction locks this row before final credential validation.
         row = self.peek(connection, identifier, account_id=account_id)
         idle = connection.execute(text('''UPDATE c0_native_authority
             SET idle_until=LEAST(expires_at,GREATEST(idle_until,:idle))
