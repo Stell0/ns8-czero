@@ -1,5 +1,6 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 """Release-blocking browser acceptance: actual application, database and worker."""
+from contextlib import contextmanager
 import hashlib
 import json
 import time
@@ -207,6 +208,36 @@ def test_search_navigates_to_full_current_evidence(live,browser):
     assert citation['start_offset']>0 and citation['end_offset']<len(doc['body'])
 
 
+@contextmanager
+def hold_document_read(page, live, source_id):
+    live.delay.id = source_id
+    path = '/sources/' + source_id + '?' + urlencode({'space_id': live.space})
+    read_url = live.origin + '/api/v1/source-documents/' + source_id
+    settled = []
+
+    def mark_settled(request):
+        settled.append(request)
+
+    page.on('requestfinished', mark_settled)
+    page.on('requestfailed', mark_settled)
+    with page.expect_request(lambda request: request.url.startswith(read_url + '?')) as pending:
+        page.goto(live.origin + path, wait_until='domcontentloaded')
+    held = pending.value
+    assert live.delay.captured.wait(10) and held not in settled
+
+    try:
+        yield lambda: held not in settled
+    finally:
+        live.delay.release.set()
+
+    page.expose_function('heldReadSettled', lambda: held in settled)
+    page.wait_for_function('async () => await window.heldReadSettled()', timeout=10000)
+    # Let the browser process the request outcome and render the resulting view.
+    page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+    page.remove_listener('requestfinished', mark_settled)
+    page.remove_listener('requestfailed', mark_settled)
+
+
 def test_protected_spaces_logout_and_late_revoked_response(live,browser):
     private=live.upload(MARKDOWN)
     foreign=live.upload('# Other protected evidence\n\nOTHER-SPACE-SECRET','Other protected manual',space=live.second)
@@ -217,14 +248,15 @@ def test_protected_spaces_logout_and_late_revoked_response(live,browser):
     browser.get_by_role('option',name='Shared',exact=True).click()
     expect(browser.locator('main')).not_to_contain_text('BEGIN-DOCUMENT-MARKER')
     # Hold a genuinely authorized server response, then revoke the selected space.
-    live.delay.id=private['source_id']
-    browser.goto(live.origin+'/sources/'+private['source_id']+'?'+urlencode({'space_id':live.space}),wait_until='domcontentloaded')
-    assert live.delay.captured.wait(10)
-    assert live.rest.put(live.grant_path,json={'role':None,'expected_revision':1,'idempotency_key':'revoke'}).status_code==200
-    # A foreground visibility event invokes the same periodic authority check.
-    browser.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-    expect(browser.get_by_text('You do not have access to this space. Ask a C0 administrator for access.',exact=True)).to_be_visible()
-    live.delay.release.set()
+    denied = browser.get_by_text('You do not have access to this space. Ask a C0 administrator for access.', exact=True)
+    with hold_document_read(browser, live, private['source_id']) as pending:
+        assert pending()
+        assert live.rest.put(live.grant_path,json={'role':None,'expected_revision':1,'idempotency_key':'revoke'}).status_code==200
+        # A foreground visibility event invokes the same periodic authority check.
+        browser.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(denied).to_be_visible()
+    expect(denied).to_be_visible()
+    expect(browser.locator('main')).not_to_contain_text('BEGIN-DOCUMENT-MARKER')
     expect(browser.get_by_role('article')).to_have_count(0)
     assert live.rest.put(live.grant_path,json={'role':'reader','expected_revision':2,'idempotency_key':'regrant'}).status_code==200
     live.delay.id=None
