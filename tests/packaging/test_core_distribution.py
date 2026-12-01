@@ -65,6 +65,7 @@ def test_distributions_have_license_runtime_metadata_and_complete_migrations(dis
         names=set(archive.getnames())
         assert f'czero_core-{version}/LICENSE' in names
         assert f'czero_core-{version}/README.md' in names
+        assert {f'czero_core-{version}/src/{migration}' for migration in expected} <= names
 
 
 def test_wheel_and_source_rebuild_have_identical_hashes(distributions):
