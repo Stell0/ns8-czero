@@ -359,7 +359,7 @@ def test_role_revocation_during_native_check_cannot_be_reversed_by_late_reply(re
         finally:release.set()
         with pytest.raises(RenewalRejected):pending.result(timeout=2)
     access.set_role(owner,identifier,Role.EDITOR)
-    with pytest.raises(RenewalRejected):sessions.get(cookie)
+    with pytest.raises(SessionRejected):sessions.get(cookie)
 
 
 def test_revoked_browser_cannot_complete_previously_captured_consent(renewable):

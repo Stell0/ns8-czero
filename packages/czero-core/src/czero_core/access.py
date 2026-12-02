@@ -182,6 +182,9 @@ class AccessService:
             # Rare administrative changes serialize before acquiring account
             # locks, avoiding opposing-admin deadlocks and stale-role writes.
             connection.execute(text("SELECT pg_advisory_xact_lock(49372)"))
+            if role is None:
+                # Retire in-flight bound use before deleting browser sessions.
+                connection.execute(text('SELECT pg_advisory_xact_lock(49382)'))
             current = self.checked_actor(connection, actor)
             current.require(Role.ADMIN)
             require_scope(current, Role.ADMIN)
@@ -215,6 +218,7 @@ class AccessService:
             connection.execute(text('UPDATE c0_native_authority SET revoked=true,credential=NULL,checking=false WHERE account_id=:id'),
                                {'id': account_id})
             if role is None:
+                connection.execute(text('DELETE FROM c0_sessions WHERE account_id=:id'), {'id': account_id})
                 connection.execute(text('INSERT INTO c0_account_blocks(account_id) VALUES (:id) ON CONFLICT DO NOTHING'),
                                    {'id': account_id})
                 connection.execute(text("DELETE FROM c0_memberships WHERE account_id = :id"), {"id": account_id})

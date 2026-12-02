@@ -85,6 +85,8 @@ def test_browser_approval_decline_disconnect_and_persistent_block_are_separate(c
                 assert (await user.get('/api/v1/profile',headers={'Authorization':'Bearer '+first['access_token']})).status_code==401
                 assert (await user.get('/api/v1/profile',headers={'Authorization':'Bearer '+second['access_token']})).status_code==200
                 assert (await member_row(admin))['role']=='reader' and registry.clients._lookup(URL)
+                blocked_cookie = user.cookies['c0_session']
+                assert (await user.get('/api/v1/me')).status_code==200
                 assert (await admin.put(rolepath,json={'role':None,'expected_revision':current['access_revision']},headers=headers(adm))).status_code==204
                 blocked=await member_row(admin);assert blocked['blocked'] and blocked['role'] is None
                 assert (await admin.put(rolepath,json={'role':'admin','expected_revision':current['access_revision']},headers=headers(adm))).status_code==409
@@ -98,7 +100,11 @@ def test_browser_approval_decline_disconnect_and_persistent_block_are_separate(c
                     assert (await user.get('/auth/callback',params={'state':state,'code':'unit-only-forbidden-code'})).status_code==403
                 assert registry.clients._lookup(URL) is not None
                 assert (await admin.put(rolepath,json={'role':'reader','expected_revision':blocked['access_revision']},headers=headers(adm))).status_code==204
+                async with browser(app) as old_browser:
+                    old_browser.cookies.set('c0_session',blocked_cookie,domain='c0.example.test',path='/')
+                    assert (await old_browser.get('/api/v1/me')).status_code==401
                 await signin(user,code='unit-only-forbidden-code')
+                assert (await user.get('/api/v1/me')).status_code==200
                 assert (await user.get('/api/v1/profile',headers={'Authorization':'Bearer '+second['access_token']})).status_code==401
                 # An approved application still cannot grant protected-space access.
                 from czero_core.spaces import SpaceService
