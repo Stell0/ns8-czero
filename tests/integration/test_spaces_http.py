@@ -11,6 +11,7 @@ from sqlalchemy import text
 from test_auth_http import application, ORIGIN
 from test_knowledge_http import knowledge_http
 from test_mcp_http import transport
+from test_sources_http import source_http
 
 pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
 
@@ -202,6 +203,97 @@ def test_grants_revision_replay_current_role_cap_and_cookie_csrf(space_http, kno
                 assert (await client.post('/api/v1/spaces',json=request,headers=headers)).status_code == 403
             response=await client.post('/api/v1/spaces',json=request,headers={'Origin':ORIGIN,'X-C0-CSRF':csrf})
             assert response.status_code == 201;space_http[1].append(response.json()['id'])
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize('mode', ['auto', 'legacy'])
+@pytest.mark.parametrize('qualified', [False, True], ids=['shared-default', 'private-qualified'])
+def test_sdk_resource_read_distinguishes_authorized_retirement(space_http, source_http, transport, mode, qualified):
+    import json
+    import httpx2
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+    from mcp.shared.exceptions import MCPError
+    from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+    from czero_core.worker import Worker
+    from test_mcp_http import RESOURCE
+
+    async def check():
+        app, child, _, _, _, issue, owner_token, member_token = transport
+        access = app.state.auth.access
+        access.admit_readers = True
+        reader = app.state.auth.oidc.verify_access_token(member_token)
+        account = access.resolve(reader)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                headers={'Authorization': 'Bearer ' + owner_token}) as rest:
+            private = await create_space(rest, space_http)
+            shared = next(s['id'] for s in (await rest.get('/api/v1/spaces')).json()['spaces'] if s['shared'])
+
+            async def publish(body, **revision):
+                response = await rest.post('/api/v1/sources/ingest-text',
+                    params={'space_id': private['id']} if qualified else {}, json={
+                    'title': 'Resource retirement', 'body': body, 'idempotency_key': uuid4().hex, **revision})
+                assert response.status_code == 202
+                version = response.json()
+                if not revision:
+                    source_http[1].append(version['source_id'])
+                Worker(source_http[0][4], app.state.jobs.registry).tick()
+                return version
+
+            old = await publish('First edition.')
+            current = await publish('Second edition.', source_id=old['source_id'], expected_revision=1)
+
+        prefix = f"c0://spaces/{private['id']}/source-versions/" if qualified else 'c0://source-versions/'
+        wrong_space = shared if qualified else private['id']
+
+        async def generic_error(client, uri):
+            with pytest.raises(MCPError, match='^invalid_resource_request$') as error:
+                await client.read_resource(uri)
+            assert error.value.data is None
+
+        async def correlate(response):
+            if response.request.method == 'POST':
+                request = json.loads(response.request.content)
+                if request.get('method') == 'resources/read':
+                    reply = json.loads(await response.aread())
+                    assert reply['id'] == request['id']
+
+        owner = app.state.auth.oidc.verify_access_token(owner_token)
+        write_only = issue(owner, {'c0:write'})
+        async with child.router.lifespan_context(child), httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app), base_url=ORIGIN,
+                headers={'Authorization': 'Bearer ' + write_only.access_token},
+                event_hooks={'response': [correlate]}) as http:
+            async with Client(streamable_http_client(RESOURCE, http_client=http), mode=mode) as denied:
+                await generic_error(denied, prefix + old['id'])
+
+            if qualified:
+                http.headers['Authorization'] = 'Bearer ' + issue(reader, {'c0:read'}).access_token
+                async with Client(streamable_http_client(RESOURCE, http_client=http), mode=mode) as nonmember:
+                    await generic_error(nonmember, prefix + old['id'])
+            grant = await http.put(f"/api/v1/spaces/{private['id']}/grants/{account.user_id}",
+                headers={'Authorization': 'Bearer ' + owner_token},
+                json={'role': 'reader', 'expected_revision': 0, 'idempotency_key': uuid4().hex})
+            assert grant.is_success
+            http.headers['Authorization'] = 'Bearer ' + issue(reader, {'c0:read'}).access_token
+            async with Client(streamable_http_client(RESOURCE, http_client=http), mode=mode) as client:
+                assert (client.protocol_version in MODERN_PROTOCOL_VERSIONS) == (mode == 'auto')
+                document = await client.read_resource(prefix + current['id'])
+                assert json.loads(document.contents[0].text)['body'] == 'Second edition.'
+                await generic_error(client, prefix + str(uuid4()))
+                await generic_error(client, f"c0://spaces/{wrong_space}/source-versions/{old['id']}")
+
+                arguments = {'version_id': old['id']}
+                if qualified:
+                    arguments['space_id'] = private['id']
+                tool = await client.call_tool('documents_get', arguments)
+                assert tool.is_error and tool.content[0].text == 'content_superseded'
+                assert tool.meta['c0/error'] == {'code': 'content_superseded', 'status': 410}
+                with pytest.raises(MCPError) as expired:
+                    await client.read_resource(prefix + old['id'])
+                assert expired.value.error.model_dump(exclude_none=True) == {
+                    'code': -32002, 'message': 'content_superseded', 'data': {'status': 410}}
+
     asyncio.run(check())
 
 
