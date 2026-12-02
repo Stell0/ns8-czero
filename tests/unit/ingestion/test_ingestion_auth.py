@@ -147,9 +147,10 @@ def test_login_cannot_overwrite_another_applications_store(tmp_path):
     atomic(config['credentials_file'], {'another-app': {'access_token': 'synthetic-access'}})
     before = (tmp_path / 'oauth.json').read_bytes()
     with patch('c0_ingest.auth.open_url') as network:
-        with pytest.raises(C0Error, match='binding'):
+        with pytest.raises(C0Error, match='binding') as error:
             auth.login(config, launch=lambda _: pytest.fail('must not start login'))
         network.assert_not_called()
+    assert 'If this store belongs to a prior C0 job' in str(error.value)
     assert (tmp_path / 'oauth.json').read_bytes() == before
 
 

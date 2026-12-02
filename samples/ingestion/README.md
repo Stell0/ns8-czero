@@ -106,7 +106,8 @@ If the job URL or client ID changes while `oauth.json` exists, keep the store.
 Restore the original job settings to run `disconnect` when no `.pending` marker
 exists. If the original settings are unavailable or the outcome is uncertain,
 inspect and revoke the prior connection in C0 Account before removing the local
-store. Keep any `.pending` marker until revocation is confirmed.
+store. Keep any `.pending` marker until revocation is confirmed. Never remove a
+credential file belonging to another application.
 
 ### One-time Admin bootstrap
 

@@ -81,13 +81,14 @@ def stored(config):
     except (OSError, KeyError, ValueError, TypeError):
         if path.with_suffix(path.suffix + '.pending').exists():
             raise C0Error('Credential binding mismatch with uncertain OAuth outcome; preserve '
-                          'local credentials and marker. Inspect and revoke the prior connection '
-                          'in C0 Account before removing the local store; use a dedicated '
-                          'ingestion login') from None
-        raise C0Error('Credential binding mismatch; preserve local credentials. Restore original '
-                      'job settings to run auth disconnect, or inspect and revoke the prior '
-                      'connection in C0 Account before removing the local store; use a '
-                      'dedicated ingestion login') from None
+                          'local credentials and marker. If this store belongs to the prior C0 '
+                          'job, inspect and revoke its connection in C0 Account before '
+                          'removing only that job\'s local store; use a dedicated ingestion '
+                          'login') from None
+        raise C0Error('Credential binding mismatch; preserve local credentials. If this store '
+                      'belongs to a prior C0 job, restore original job settings to run auth '
+                      'disconnect, or inspect and revoke its connection in C0 Account before '
+                      'removing only that job\'s local store; use a dedicated ingestion login') from None
 
 
 def exchange(config, fields):
