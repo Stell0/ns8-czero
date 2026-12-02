@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Typed space discovery and Admin policy transport over trusted Core services."""
 from datetime import datetime
+from secrets import compare_digest
 from typing import Literal
 from uuid import UUID
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import QueryParams
 from starlette.responses import JSONResponse
@@ -91,9 +92,18 @@ def install_space_routes(app, database, auth, read_context, write_context):
         except SpaceConflict: raise HTTPException(409, 'space_conflict') from None
         except ValueError: raise HTTPException(422, 'invalid_space_request') from None
 
+    def catalogue_context(request: Request, context: RequestAccess = Depends(read_context)):
+        expected = request.headers.getlist('x-c0-session-match')
+        if expected:
+            current = context.csrf_token
+            if (len(expected) != 1 or current is None or len(expected[0]) > 128
+                    or len(expected[0]) != len(current) or not compare_digest(expected[0], current)):
+                raise HTTPException(409, 'session_changed')
+        return context
+
     @app.get('/api/v1/spaces', response_model=SpacesView)
     @operation('spaces_list', 'Discover authorized spaces and effective roles; omitted content selectors use the legacy shared space.', Role.READER, SpacesView)
-    def spaces(limit: int = 100, offset: int = 0, context: RequestAccess = Depends(read_context)):
+    def spaces(limit: int = 100, offset: int = 0, context: RequestAccess = Depends(catalogue_context)):
         return invoke(service.list, context.actor, limit=limit, offset=offset)
 
     @app.post('/api/v1/spaces', response_model=SpaceView, status_code=201)

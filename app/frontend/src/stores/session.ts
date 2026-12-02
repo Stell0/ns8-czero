@@ -98,18 +98,38 @@ export const useSession = defineStore('session', () => {
         (selected !== null && !uuid.test(selected))
       )
         throw new ApiError(422, 'invalid_space_request')
-      const me = await request<Profile>('me', {}, false)
-      const collected: Space[] = []
-      for (let offset = 0; ; offset += 100) {
-        const result = await request<{ spaces: Space[] }>(
-          `spaces?limit=100&offset=${offset}`,
-          {},
-          false,
-        )
+      let me: Profile | undefined
+      let collected: Space[] = []
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const candidate = await request<Profile>('me', {}, false)
         if (current !== sequence) return
-        collected.push(...result.spaces)
-        if (result.spaces.length < 100) break
+        if (!candidate.csrf_token) throw new ApiError(409, 'session_changed')
+        const pages: Space[] = []
+        try {
+          for (let offset = 0; ; offset += 100) {
+            const result = await request<{ spaces: Space[] }>(
+              `spaces?limit=100&offset=${offset}`,
+              { headers: { 'X-C0-Session-Match': candidate.csrf_token } },
+              false,
+            )
+            if (current !== sequence) return
+            pages.push(...result.spaces)
+            if (result.spaces.length < 100) break
+          }
+        } catch (cause) {
+          if (
+            attempt === 0 &&
+            cause instanceof ApiError &&
+            cause.code === 'session_changed'
+          )
+            continue
+          throw cause
+        }
+        me = candidate
+        collected = pages
+        break
       }
+      if (!me) throw new ApiError(409, 'session_changed')
       if (current !== sequence) return
       profile.value = me
       spaces.value = collected
