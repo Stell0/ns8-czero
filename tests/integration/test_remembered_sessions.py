@@ -125,8 +125,8 @@ def test_membership_block_and_provider_rejection_stop_remembered_access(persiste
     member=admission.resolve(identity)
     member_cookie=f['sessions'].create(identity,renewal=RenewalResult(identity,'offline-member',offline=True),remembered=True)
     f['access'].set_role(f['context'].actor,member.user_id,None)
-    with pytest.raises((PermissionDenied,RenewalRejected)):f['sessions'].get(member_cookie)
-    with pytest.raises((PermissionDenied,RenewalRejected)):f['sessions'].renew_browser(member_cookie)
+    with pytest.raises(SessionRejected):f['sessions'].get(member_cookie)
+    with pytest.raises(SessionRejected):f['sessions'].renew_browser(member_cookie)
     # Use the owner fixture for provider failures, which must never slide browser expiry.
     cookie=remembered(f);context=f['sessions'].get(cookie)
     f['failure'][0]=RenewalUnavailable()
@@ -154,7 +154,7 @@ def test_membership_revocation_wins_over_inflight_remembered_renewal(persistent)
         assert entered.wait(10)
         f['access'].set_role(f['context'].actor,member.user_id,None);release.set()
         with pytest.raises((PermissionDenied,RenewalRejected)):future.result(10)
-    with pytest.raises((PermissionDenied,RenewalRejected)):f['sessions'].renew_browser(cookie)
+    with pytest.raises(SessionRejected):f['sessions'].renew_browser(cookie)
 
 
 def test_ordinary_browser_idle_is_independent_of_valid_mcp_refresh(persistent):

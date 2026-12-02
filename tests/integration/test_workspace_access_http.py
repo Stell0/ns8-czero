@@ -75,6 +75,7 @@ def test_browser_approval_decline_disconnect_and_persistent_block_are_separate(c
                 current=await member_row(admin);rolepath='/api/v1/access/accounts/'+person['id']
                 unchanged={'role':'reader','expected_revision':current['access_revision']}
                 assert (await admin.put(rolepath,json=unchanged,headers=headers(adm))).status_code==204
+                assert (await user.get('/api/v1/me')).status_code==200
                 assert (await user.get('/api/v1/profile',headers={'Authorization':'Bearer '+first['access_token']})).status_code==200
                 from czero_core.oauth_grants import _digest
                 with registry.access.database.engine.connect() as c:
@@ -85,6 +86,13 @@ def test_browser_approval_decline_disconnect_and_persistent_block_are_separate(c
                 assert (await user.get('/api/v1/profile',headers={'Authorization':'Bearer '+first['access_token']})).status_code==401
                 assert (await user.get('/api/v1/profile',headers={'Authorization':'Bearer '+second['access_token']})).status_code==200
                 assert (await member_row(admin))['role']=='reader' and registry.clients._lookup(URL)
+                blocked_cookie = user.cookies['c0_session']
+                assert (await user.get('/api/v1/me')).status_code==200
+                from czero_core.sessions import _digest
+                with registry.access.database.engine.connect() as c:
+                    legacy=c.execute(text('''SELECT token_hash,account_id,csrf_token,issuer,client_id,expires_at,native_authority_id
+                        FROM c0_sessions WHERE token_hash=:hash'''),{'hash':_digest(blocked_cookie)}).mappings().one()
+                assert legacy['native_authority_id'] is None
                 assert (await admin.put(rolepath,json={'role':None,'expected_revision':current['access_revision']},headers=headers(adm))).status_code==204
                 blocked=await member_row(admin);assert blocked['blocked'] and blocked['role'] is None
                 assert (await admin.put(rolepath,json={'role':'admin','expected_revision':current['access_revision']},headers=headers(adm))).status_code==409
@@ -97,8 +105,19 @@ def test_browser_approval_decline_disconnect_and_persistent_block_are_separate(c
                     state=parse_qs(urlsplit(started.headers['location']).query)['state'][0]
                     assert (await user.get('/auth/callback',params={'state':state,'code':'unit-only-forbidden-code'})).status_code==403
                 assert registry.clients._lookup(URL) is not None
+                # A pre-fix blocked account can still have this fixed session row.
+                with registry.access.database.engine.begin() as c:
+                    assert c.execute(text('SELECT count(*) FROM c0_sessions WHERE account_id=:id'),
+                        {'id':person['id']}).scalar_one()==0
+                    c.execute(text('''INSERT INTO c0_sessions
+                        (token_hash,account_id,csrf_token,issuer,client_id,expires_at)
+                        VALUES (:token_hash,:account_id,:csrf_token,:issuer,:client_id,:expires_at)'''),dict(legacy))
                 assert (await admin.put(rolepath,json={'role':'reader','expected_revision':blocked['access_revision']},headers=headers(adm))).status_code==204
+                async with browser(app) as old_browser:
+                    old_browser.cookies.set('c0_session',blocked_cookie,domain='c0.example.test',path='/')
+                    assert (await old_browser.get('/api/v1/me')).status_code==401
                 await signin(user,code='unit-only-forbidden-code')
+                assert (await user.get('/api/v1/me')).status_code==200
                 assert (await user.get('/api/v1/profile',headers={'Authorization':'Bearer '+second['access_token']})).status_code==401
                 # An approved application still cannot grant protected-space access.
                 from czero_core.spaces import SpaceService

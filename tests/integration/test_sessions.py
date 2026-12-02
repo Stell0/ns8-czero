@@ -3,6 +3,7 @@
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from uuid import uuid4
 
 import pytest
@@ -118,8 +119,57 @@ def test_session_rechecks_member_roles_and_client_context(sessions):
     service.access.set_role(owner, account["id"], Role.READER)
     assert service.get(cookie).actor.role is Role.READER
     service.access.set_role(owner, account["id"], None)
-    with pytest.raises(PermissionDenied):
+    with pytest.raises(SessionRejected):
         service.get(cookie)
+    service.access.set_role(owner, account["id"], Role.READER)
+    with pytest.raises(SessionRejected):
+        service.get(cookie)
+    assert service.get(service.create(member_identity)).actor.role is Role.READER
+
+
+def test_block_during_direct_sign_in_cannot_commit_a_session(sessions, monkeypatch):
+    service, identity, current = sessions
+    owner = service.access.resolve(identity)
+    member_identity = VerifiedIdentity(identity.issuer, "member", str(uuid4()), "member", "Member", current[0] + 300)
+    with pytest.raises(PermissionDenied):
+        service.create(member_identity)
+    account = next(row for row in service.access.list_accounts(owner) if row['username'] == 'member')
+    service.access.set_role(owner, account['id'], Role.READER)
+    resolved, proceed = Event(), Event()
+    original = service.access.resolve
+    def wait_after_resolve(verified):
+        actor = original(verified)
+        resolved.set()
+        assert proceed.wait(10)
+        return actor
+    monkeypatch.setattr(service.access, 'resolve', wait_after_resolve)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(service.create, member_identity)
+        try:
+            assert resolved.wait(10)
+            service.access.set_role(owner, account['id'], None)
+        finally:
+            proceed.set()
+        with pytest.raises(PermissionDenied):
+            future.result(timeout=10)
+    with service.access.database.engine.connect() as connection:
+        assert connection.execute(text('SELECT count(*) FROM c0_sessions WHERE account_id=:id'),
+                                  {'id': account['id']}).scalar_one() == 0
+
+
+def test_direct_sign_in_rechecks_expiry_before_insert(sessions, monkeypatch):
+    service, identity, current = sessions
+    original = service.access.resolve
+    def expire_after_resolve(verified):
+        actor = original(verified)
+        current[0] = identity.expires_at
+        return actor
+    monkeypatch.setattr(service.access, 'resolve', expire_after_resolve)
+    with pytest.raises(SessionRejected):
+        service.create(identity)
+    with service.access.database.engine.connect() as connection:
+        assert connection.execute(text('SELECT count(*) FROM c0_sessions WHERE issuer=:issuer'),
+                                  {'issuer': identity.issuer}).scalar_one() == 0
 
 
 @pytest.mark.parametrize('interruption', ['logout','replacement','deadline'])

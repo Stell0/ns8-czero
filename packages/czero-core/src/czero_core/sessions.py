@@ -316,7 +316,12 @@ class SessionService:
         actor = self.access.resolve(identity) if attempt is None else None
         cookie = secrets.token_urlsafe(32)
         with self.access.database.engine.begin() as connection:
-            if attempt is not None:
+            if attempt is None:
+                # Resolve ran before this transaction; a concurrent block must win.
+                connection.execute(text('SELECT pg_advisory_xact_lock_shared(49372)'))
+                actor = self.access._actor(connection, actor.user_id)
+                actor.require(Role.READER)
+            else:
                 # Fence admission, native allocation, draft binding and publication
                 # in one transaction. A lost attempt leaves no account or grant.
                 connection.execute(text('SELECT pg_advisory_xact_lock(49372)'))
@@ -324,6 +329,10 @@ class SessionService:
                 user_id = self.access._record_identity(connection, identity)
                 actor = self.access._actor(connection, user_id)
                 actor.require(Role.READER)
+            current = self._now()
+            expires = min(identity.expires_at, current + self._fixed_session_seconds)
+            if expires <= current:
+                raise SessionRejected()
             native_id = None
             if renewal is not None:
                 from .renewal import RenewalRejected, RenewalResult
