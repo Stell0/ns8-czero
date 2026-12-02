@@ -203,38 +203,46 @@ class OAuthGrantService:
                 raise GrantRejected()
             from .renewal import RenewalRejected
             try:
-                self.authority.authenticate(row['native_authority_id'])
+                self.authority.authenticate(row['native_authority_id'], record_activity=False)
             except RenewalRejected:
                 raise GrantRejected('native_authority_rejected') from None
-        if row['persistent'] and not row['token_consumed']:
-            with self.access.database.engine.begin() as connection:
-                self._lock(connection, roles=True, client_id=client['client_id'])
-                self._grant(connection, row['id'], client['client_id'], resource)
-                native = self.authority.peek(connection, row['native_authority_id'], account_id=row['account_id'])
-                activity = {'id': row['id'], 'now': _date(self._now()),
-                    'idle': _date(self._now() + (native.get('connection_idle_seconds') or native['idle_seconds']))}
-                connection.execute(text('''UPDATE c0_oauth_grants SET last_used_at=:now,idle_until=:idle
-                    WHERE id=:id AND persistent'''), activity)
-                # A successful access-token use also counts as activity. Keep
-                # the current refresh credential aligned with that deadline;
-                # otherwise it could expire before the grant's advertised idle
-                # bound. Old generations remain replay-only and are not revived.
-                connection.execute(text("""UPDATE c0_oauth_tokens SET expires_at=:idle
-                    WHERE grant_id=:id AND kind='refresh' AND NOT consumed"""), activity)
+            return row
 
-    def _lock(self, connection, *, roles=False, client_id=None):
-        if roles or (isinstance(client_id, str) and client_id[:8].lower() == 'https://'):
+    def _lock(self, connection, *, roles=False, client_id=None, native_id=None):
+        if roles or native_id is not None or (isinstance(client_id, str) and client_id[:8].lower() == 'https://'):
             connection.execute(text('SELECT pg_advisory_xact_lock(49372)'))
         connection.execute(text('SELECT pg_advisory_xact_lock(49378)'))
         connection.execute(text('SELECT pg_advisory_xact_lock(49379)'))
+        if native_id is not None:
+            connection.execute(text('SELECT pg_advisory_xact_lock_shared(49382)'))
+            self.authority._row(connection, native_id)
+
+    def _record_activity(self, connection, grant):
+        native = None
+        if grant['native_authority_id'] is not None:
+            from .renewal import RenewalRejected
+            try:
+                native = self.authority._record_activity(connection, grant['native_authority_id'],
+                    account_id=grant['account_id'])
+            except RenewalRejected:
+                raise GrantRejected('native_authority_rejected') from None
+        if grant['persistent']:
+            now = self._now()
+            idle = _date(now + (native.get('connection_idle_seconds') or native['idle_seconds']))
+            connection.execute(text('''UPDATE c0_oauth_grants SET last_used_at=:now,idle_until=:idle
+                WHERE id=:id'''), {'id': grant['id'], 'now': _date(now), 'idle': idle})
+            grant = {**grant, 'idle_until': idle}
+        return grant, native
 
     @staticmethod
-    def _cimd_revocation_lock(connection, client_id):
+    def _cimd_revocation_lock(connection, client_id, *, native=False):
         # URL-client rotation/revocation must finish after transactions already
         # using its old delegated actor. The legacy UUID contract is unchanged.
         if connection.execute(text('SELECT 1 FROM c0_cimd_clients WHERE client_id=:id'),
                               {'id': client_id}).scalar_one_or_none():
             connection.execute(text('SELECT pg_advisory_xact_lock(49382)'))
+        elif native:
+            connection.execute(text('SELECT pg_advisory_xact_lock_shared(49382)'))
 
     def _clean(self, connection):
         connection.execute(text('DELETE FROM c0_oauth_grants WHERE expires_at<=:now OR (persistent AND idle_until<=:now)'),
@@ -368,6 +376,7 @@ class OAuthGrantService:
         client = self.clients._by_id(connection, grant['client_id'])
         if client is None:
             raise GrantRejected()
+        grant, native = self._record_activity(connection, grant)
         access = secrets.token_urlsafe(32)
         refresh = secrets.token_urlsafe(32) if 'refresh_token' in client.get(
             'grant_types', ['authorization_code', 'refresh_token']) else None
@@ -376,8 +385,7 @@ class OAuthGrantService:
             refresh = self._persistent_refresh(grant, grant['refresh_generation'])
             connection.execute(text("DELETE FROM c0_oauth_tokens WHERE grant_id=:id AND kind='refresh'"), {'id': grant['id']})
         access_expiry = min(grant_expiry.timestamp(), self._now() + 300)
-        if grant['native_authority_id'] is not None:
-            native = self.authority.peek(connection, grant['native_authority_id'], account_id=grant['account_id'])
+        if native is not None:
             access_expiry = min(access_expiry, native['idle_until'].timestamp())
         for value, kind, expiry in [(access, 'access', _date(access_expiry)),
                                    (refresh, 'refresh', grant_expiry)]:
@@ -390,9 +398,10 @@ class OAuthGrantService:
 
     def exchange_code(self, code, client_id, *, callback, verifier, resource):
         digest, challenge = _digest(code), pkce_challenge(verifier)
-        self._prepare(code, 'code', client_id, resource)
+        prepared = self._prepare(code, 'code', client_id, resource)
+        native_id = prepared['native_authority_id'] if prepared is not None else None
         with self.access.database.engine.begin() as connection:
-            self._lock(connection, client_id=client_id)
+            self._lock(connection, client_id=client_id, native_id=native_id)
             row = connection.execute(text('''SELECT * FROM c0_oauth_codes WHERE hash=:hash AND expires_at>:now'''),
                 {'hash': digest, 'now': _date(self._now())}).mappings().one_or_none()
             if row is None or row['redirect_uri'] != callback or not hmac.compare_digest(row['challenge'], challenge):
@@ -416,7 +425,7 @@ class OAuthGrantService:
 
     def _prepare_refresh(self, token, client_id, resource):
         try:
-            self._prepare(token, 'refresh', client_id, resource)
+            return self._prepare(token, 'refresh', client_id, resource)
         except RenewalUnavailable:
             raise RefreshNotStarted() from None
 
@@ -449,16 +458,23 @@ class OAuthGrantService:
 
     def refresh(self, token, client_id, *, resource, scopes=None):
         digest = _digest(token)
-        self._prepare_refresh(token, client_id, resource)
+        prepared = self._prepare_refresh(token, client_id, resource)
         rejection = None
         result = None
         with self.access.database.engine.begin() as connection:
-            self._lock(connection, client_id=client_id)
+            self._lock(connection, roles=prepared is not None, client_id=client_id)
+            if prepared is not None:
+                self._cimd_revocation_lock(connection, prepared['client_id'], native=True)
             row = self._refresh_row(connection, token)
+            if row is not None and not row['consumed'] and prepared is not None:
+                # Replay needs no native row lock. For live tokens, recheck after any wait.
+                self.authority._row(connection, prepared['native_authority_id'])
+                row = self._refresh_row(connection, token)
             if row is None:
                 raise GrantRejected()
             grant, _ = self._grant(connection, row['grant_id'], client_id, resource, check_native=not row['consumed'])
-            self._cimd_revocation_lock(connection, grant['client_id'])
+            if prepared is None:
+                self._cimd_revocation_lock(connection, grant['client_id'])
             if row['consumed']:
                 # Commit family revocation before reporting replay failure.
                 connection.execute(text('DELETE FROM c0_oauth_grants WHERE id=:id'), {'id': grant['id']})
@@ -491,8 +507,10 @@ class OAuthGrantService:
 
     def verify(self, token, *, resource):
         digest = _digest(token)
-        self._prepare(token, 'access', None, resource)
-        with self.access.database.engine.connect() as connection:
+        prepared = self._prepare(token, 'access', None, resource)
+        with self.access.database.engine.begin() as connection:
+            if prepared is not None:
+                self._lock(connection, native_id=prepared['native_authority_id'])
             return self._verify_digest(connection, digest, resource, bind=True)
 
     def _verify_digest(self, connection, digest, resource, *, bind):
@@ -508,6 +526,12 @@ class OAuthGrantService:
         grant, actor = self._grant(connection, row['grant_id'], client['client_id'], resource)
         scopes = frozenset(grant['scopes'])
         if bind:
+            grant, _ = self._record_activity(connection, grant)
+            if grant['persistent']:
+                # Keep the current refresh usable for the grant's full idle window.
+                connection.execute(text("""UPDATE c0_oauth_tokens SET expires_at=:idle
+                    WHERE grant_id=:id AND kind='refresh' AND NOT consumed"""),
+                    {'id': grant['id'], 'idle': grant['idle_until']})
             actor = replace(actor, delegation=DelegationBinding(self, digest), delegated_scopes=scopes)
         return DelegatedAccess(actor, client['client_id'], scopes,
             row['expires_at'], self.resource, self.access.issuer)
