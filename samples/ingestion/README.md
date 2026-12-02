@@ -102,6 +102,12 @@ before another `login` or a scope change. `disconnect` refuses while `.pending`
 exists because a stale token's revocation reply cannot prove that the rotated
 grant ended. Never delete an uncertainty marker to force a retry.
 
+If the job URL or client ID changes while `oauth.json` exists, keep the store.
+Restore the original job settings to run `disconnect` when no `.pending` marker
+exists. If the original settings are unavailable or the outcome is uncertain,
+inspect and revoke the prior connection in C0 Account before removing the local
+store. Keep any `.pending` marker until revocation is confirmed.
+
 ### One-time Admin bootstrap
 
 Existing compatible schemas and a granted protected space need no bootstrap.

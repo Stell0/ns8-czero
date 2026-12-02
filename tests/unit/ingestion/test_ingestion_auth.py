@@ -194,6 +194,33 @@ def test_disconnect_requires_certain_revocation(tmp_path, capsys, pending):
         assert not (job / 'oauth.json').exists()
 
 
+@pytest.mark.parametrize('command', ['login', 'disconnect'])
+@pytest.mark.parametrize('pending', [False, True])
+def test_changed_job_binding_preserves_store_and_guides_recovery(tmp_path, capsys, command, pending):
+    job, config = configured_job(tmp_path)
+    settings = job / '.env'
+    settings.write_text(settings.read_text().replace(
+        'C0_CLIENT_ID=' + config['client_id'], 'C0_CLIENT_ID=another-synthetic-client'))
+    if pending:
+        atomic(job / 'oauth.json.pending', {'refresh_started': True})
+    before = (job / 'oauth.json').read_bytes()
+    with patch('c0_ingest.auth.HTTPServer') as callback, \
+            patch('c0_ingest.auth.metadata') as discovery, \
+            patch('c0_ingest.auth.open_url') as network:
+        with pytest.raises(SystemExit) as outcome:
+            cli.main(['--job', str(job), command])
+    assert outcome.value.code == 1
+    callback.assert_not_called()
+    discovery.assert_not_called()
+    network.assert_not_called()
+    error = json.loads(capsys.readouterr().out)['error']
+    assert 'C0 Account' in error
+    if not pending:
+        assert 'original job settings' in error
+    assert (job / 'oauth.json').read_bytes() == before
+    assert (job / 'oauth.json.pending').exists() == pending
+
+
 def test_batch_never_mutates_or_crosses_space():
     client = object.__new__(C0)
     client.space_id = 'correct'
