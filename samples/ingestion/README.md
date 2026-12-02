@@ -93,10 +93,21 @@ Inspection verifies both identity and capabilities with zero content writes.
 Normal commands never open a browser. A separate private credential store is
 bound to this endpoint, issuer, client and scope set. Runs and refresh rotation
 are locked; replacement credentials are persisted before reuse. An interrupted
-or uncertain rotation leaves a marker that blocks automatic replay. Resolve it
-through C0 Account connections and fresh `login`, retaining the failed evidence.
-Use the job's `disconnect` command to revoke only its connection before removing
-credentials or changing scopes. Never delete an uncertainty marker to force a retry.
+or uncertain rotation leaves a marker that blocks automatic replay. Inspect and
+revoke the job's old connection in C0 Account. After confirmed revocation, remove
+only this job's local `oauth.json` if present; preserve `.pending` and run fresh
+`login`, which clears the marker on success. Retain the failed evidence. For an
+ordinary reconnect, use the job's `disconnect` command to revoke its connection
+before another `login` or a scope change. `disconnect` refuses while `.pending`
+exists because a stale token's revocation reply cannot prove that the rotated
+grant ended. Never delete an uncertainty marker to force a retry.
+
+If the job URL or client ID changes while `oauth.json` exists, keep the store.
+Restore the original job settings to run `disconnect` when no `.pending` marker
+exists. If the original settings are unavailable or the outcome is uncertain,
+inspect and revoke the prior connection in C0 Account before removing the local
+store. Keep any `.pending` marker until revocation is confirmed. Never remove a
+credential file belonging to another application.
 
 ### One-time Admin bootstrap
 

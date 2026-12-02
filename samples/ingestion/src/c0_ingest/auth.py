@@ -79,7 +79,16 @@ def stored(config):
             raise ValueError
         return value
     except (OSError, KeyError, ValueError, TypeError):
-        raise C0Error('Credential binding mismatch; use a dedicated ingestion login') from None
+        if path.with_suffix(path.suffix + '.pending').exists():
+            raise C0Error('Credential binding mismatch with uncertain OAuth outcome; preserve '
+                          'local credentials and marker. If this store belongs to the prior C0 '
+                          'job, inspect and revoke its connection in C0 Account before '
+                          'removing only that job\'s local store; use a dedicated ingestion '
+                          'login') from None
+        raise C0Error('Credential binding mismatch; preserve local credentials. If this store '
+                      'belongs to a prior C0 job, restore original job settings to run auth '
+                      'disconnect, or inspect and revoke its connection in C0 Account before '
+                      'removing only that job\'s local store; use a dedicated ingestion login') from None
 
 
 def exchange(config, fields):
@@ -96,7 +105,8 @@ def exchange(config, fields):
             raise ValueError
         return result
     except (OSError, KeyError, ValueError, TypeError):
-        raise C0Error('OAuth outcome failed or is uncertain; run auth login, do not replay refresh') from None
+        raise C0Error('OAuth outcome failed or is uncertain; inspect C0 Account connections '
+                      'before login, do not replay refresh') from None
 
 
 def save_tokens(config, tokens, previous=None):
@@ -128,14 +138,16 @@ def credentials(config):
     pending = path.with_suffix(path.suffix + '.pending')
     with locked(str(path) + '.lock'):
         if pending.exists():
-            raise C0Error('Previous OAuth outcome is uncertain; run auth login before continuing')
+            raise C0Error('Previous OAuth outcome is uncertain; revoke this connection in C0 Account, '
+                          'remove the local credential file if present, then run auth login')
         value = stored(config)
         if set(value['scope'].split()) != set(config.get('scopes', 'c0:read c0:write').split()):
-            raise C0Error('Stored scopes differ from this job; run auth login')
+            raise C0Error('Stored scopes differ from this job; run auth disconnect before auth login')
         if value['expires_at'] > time.time() + 30:
             return value['access_token']
         if not value.get('refresh_token'):
-            raise C0Error('No refresh token; reconnect with background access')
+            raise C0Error('No refresh token; revoke this connection in C0 Account, remove the '
+                          'local credential file, then login with background access')
         # Commit uncertainty before sending. A crash after rotation cannot replay it.
         atomic(pending, {'refresh_started': True})
         tokens = exchange(config, {'grant_type': 'refresh_token', 'refresh_token': value['refresh_token']})
@@ -190,6 +202,10 @@ def login(config, *, launch=webbrowser.open, timeout=300):
     with locked(str(path) + '.lock'):
         if path.exists():
             stored(config)  # Never replace an unrelated application's credential store.
+            if path.with_suffix(path.suffix + '.pending').exists():
+                raise C0Error('Uncertain OAuth outcome; revoke this connection in C0 Account, '
+                              'then remove the local credential file before auth login')
+            raise C0Error('Existing ingestion connection; run auth disconnect before another login')
         with HTTPServer(('127.0.0.1', url.port), Callback) as server:
             server.timeout = 1
             info = metadata(config)
@@ -217,6 +233,9 @@ def disconnect(config):
         raise C0Error('Revoke API keys on the C0 Account page')
     path = store_path(config)
     with locked(str(path) + '.lock'):
+        if path.with_suffix(path.suffix + '.pending').exists():
+            raise C0Error('Previous OAuth outcome is uncertain; revoke this connection in '
+                          'C0 Account before removing local credentials')
         value = stored(config)
         _, issuer = destination(config)
         info = metadata(config)
