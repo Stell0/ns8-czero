@@ -387,10 +387,58 @@ def test_core_connector_approval_rejects_credential_urls_without_fetching(sample
             with pytest.raises(C0Error):
                 client.call('project_connector_set',data={'definition':{**base,'url':base['url']+'?'+field+'=synthetic-value'},
                     'authorization_ref':'synthetic setup','idempotency_key':'bad-url-'+field.replace('_','-')})
+        with pytest.raises(C0Error):
+            client.call('project_connector_set',data={'definition':{**base,'url':base['url']+'?lang=en;api_key=synthetic-value'},
+                'authorization_ref':'synthetic setup','idempotency_key':'bad-url-semicolon-key'})
         assert len(client.call('project_records_list',kind='connector_v1')['objects'])==1
         assert client.call('project_connector_set',data={'definition':base,'authorization_ref':'synthetic public page approval',
             'idempotency_key':'public-page-approved'})['data']['definition']==base
     finally:client.close()
+
+
+@pytest.mark.parametrize(('field', 'bad_url'), [
+    ('seeds', 'https://example.org/docs/intro?api_key=synthetic'),
+    ('allowed_roots', 'https://example.org/docs/?api_key=synthetic'),
+    ('sitemaps', 'https://example.org/sitemap.xml?api_key=synthetic'),
+    ('sitemaps', 'https://reader:synthetic@example.org/sitemap.xml'),
+    ('sitemaps', 'https://example.org/sitemap.xml#synthetic'),
+    ('seeds', 'https://example.org/docs/intro?lang=en;api_key=synthetic'),
+    ('sitemaps', 'https://example.org/sitemap.xml?lang=en;api_key=synthetic'),
+    ('seeds', 'https://example.org/docs/intro?lang=en%253Bapi_key%253Dsynthetic'),
+    ('url', 'https://example.org/ignored?api_key=synthetic'),
+])
+def test_website_connector_rejects_credential_urls_before_saving(sample_connection, knowledge_http, field, bad_url):
+    config, _ = sample_connection
+    client, _ = setup(config)
+    base = source_config({'id': 'public-website', 'adapter': 'website', 'website': {
+        'seeds': ['https://example.org/docs/intro?lang=en'],
+        'allowed_roots': ['https://example.org/docs/'],
+        'sitemaps': ['https://example.org/sitemap.xml?lang=en']}})
+    bad = ({**base, 'url': bad_url} if field == 'url' else
+        {**base, 'website': {**base['website'], field: [bad_url]}})
+    if ';' in bad_url:
+        bad = source_config(bad)
+    try:
+        before_current = client.call('project_records_list', kind='connector_v1')['objects']
+        before_history = client.call('project_records_list', kind='connector_config_v1')['objects']
+        with pytest.raises(C0Error):
+            client.call('project_connector_set', data={'definition': bad, 'authorization_ref': 'synthetic approval',
+                'idempotency_key': 'reject-website-create-' + field + bad_url[-8:]})
+        assert client.call('project_records_list', kind='connector_v1')['objects'] == before_current
+        assert client.call('project_records_list', kind='connector_config_v1')['objects'] == before_history
+
+        accepted = client.call('project_connector_set', data={'definition': base,
+            'authorization_ref': 'synthetic public website approval', 'idempotency_key': 'approve-website'})
+        assert accepted['data']['definition'] == base
+        before_current = client.call('project_records_list', kind='connector_v1')['objects']
+        before_history = client.call('project_records_list', kind='connector_config_v1')['objects']
+        with pytest.raises(C0Error):
+            client.call('project_connector_set', data={'definition': bad, 'expected_revision': 1,
+                'authorization_ref': 'synthetic approval', 'idempotency_key': 'reject-website-update-' + field + bad_url[-8:]})
+        assert client.call('project_records_list', kind='connector_v1')['objects'] == before_current
+        assert client.call('project_records_list', kind='connector_config_v1')['objects'] == before_history
+    finally:
+        client.close()
 
 
 def test_changed_connector_definition_cannot_inherit_old_success_or_progress(sample_connection,knowledge_http,tmp_path):

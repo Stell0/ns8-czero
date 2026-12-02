@@ -278,17 +278,38 @@ class ProjectService(ProjectExports, ProjectReleases, ProjectMaintenance, Projec
         definition = validate_record(SCHEMAS['connector_v1']['properties']['definition'], definition)
         identifier(definition['id'])
         adapter=definition['adapter']
+        from urllib.parse import urlsplit, parse_qsl, unquote_plus
+        import re
+        def credential_query(query):
+            # Website normalization can percent-encode a separator before this check.
+            while True:
+                for separator in ('&',';'):
+                    for key,_ in parse_qsl(query, keep_blank_values=True, separator=separator):
+                        normalized = re.sub('[^a-z0-9]','',key.lower())
+                        if (normalized.endswith(('token','key','secret','password','signature','credential','assertion','sessionid'))
+                                or key.lower() in {'auth','authorization','code','jwt','session','sig'}):
+                            return True
+                decoded=unquote_plus(query)
+                if decoded==query:
+                    return False
+                query=decoded
+        def public_origin_path(url, error):
+            parsed=urlsplit(url)
+            if (parsed.scheme not in ('https','http') or not parsed.hostname or parsed.username or parsed.password or parsed.fragment
+                    or parsed.port not in (None,443 if parsed.scheme=='https' else 80)
+                    or any(ord(c)<=32 for c in url) or credential_query(parsed.query)):
+                raise ValueError(error)
+            return parsed
         if adapter=='website':
             website=definition.get('website')
             if not website or not website['seeds'] or not website['allowed_roots']:raise ValueError('explicit_documentation_roots_required')
-            from urllib.parse import urlsplit
             def origin_path(url):
-                parsed=urlsplit(url)
-                if (parsed.scheme not in ('https','http') or not parsed.hostname or parsed.username or parsed.password or parsed.fragment
-                        or parsed.port not in (None,443 if parsed.scheme=='https' else 80)):
-                    raise ValueError('invalid_website_url')
-                return parsed
+                return public_origin_path(url, 'invalid_website_url')
+            if 'url' in definition:
+                origin_path(definition['url'])
             roots=[origin_path(url) for url in website['allowed_roots']]
+            for sitemap in website['sitemaps']:
+                origin_path(sitemap)
             for seed in website['seeds']:
                 parsed=origin_path(seed)
                 if not any((parsed.scheme,parsed.netloc)==(root.scheme,root.netloc) and
@@ -296,14 +317,7 @@ class ProjectService(ProjectExports, ProjectReleases, ProjectMaintenance, Projec
                     raise ValueError('website_seed_outside_approved_roots')
         elif 'website' in definition:raise ValueError('website_configuration_requires_website_adapter')
         if adapter in ('http','rss_atom','sitemap'):
-            from urllib.parse import urlsplit, parse_qsl
-            import re
-            parsed=urlsplit(definition.get('url',''))
-            if (parsed.scheme not in ('http','https') or not parsed.hostname or parsed.username or parsed.password or parsed.fragment
-                    or parsed.port not in (None,443 if parsed.scheme=='https' else 80)
-                    or any(ord(c)<=32 for c in definition['url'])
-                    or any(re.sub('[^a-z0-9]','',k.lower()).endswith(('token','key','secret','password','signature','credential','assertion','sessionid')) or k.lower() in {'auth','authorization','code','jwt','session','sig'} for k,_ in parse_qsl(parsed.query))):
-                raise ValueError('invalid_source_url')
+            public_origin_path(definition.get('url',''), 'invalid_source_url')
         if adapter in ('local_files','wikiplant_export') and not definition.get('root'):
             raise ValueError('explicit_local_root_required')
         if adapter=='github':
