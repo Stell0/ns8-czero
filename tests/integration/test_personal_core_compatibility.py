@@ -324,6 +324,59 @@ def test_partial_inventory_cannot_supply_removal_candidates(personal):
     assert service.cleanup()==1
 
 
+def test_confirmed_removal_survives_local_override_retry(personal):
+    from czero_core.personal_data import inventory_candidates, record_checkpoint, queue_confirmed_removal
+    from czero_core.wiki import WikiService
+
+    service, _, _, instance, login, _ = personal
+    row = provision(personal)
+    actor = login(row['directory_id'])
+    selected = service.sources.in_space(row['space_id'])
+    first = submit(personal, row)
+    authored = WikiService(service.database, service.access).in_space(row['space_id'])
+    page = authored.create_page(actor, 'kept-notes', 'Kept notes', 'Authored material', idempotency_key='kept-notes')
+    scan = uuid4()
+    managed = service.submit(owner_id=row['id'], generation=1, connector='webtop', instance_id=instance,
+        remote_key='INBOX/43', kind='message', title='Still present', content=b'Managed body', scan_id=scan)
+    selected.ingest_text(actor, idempotency_key='local-edit', title='Locally edited', body='Local source revision',
+        source_id=first['source_id'], expected_revision=1)
+
+    digest, missing = inventory_candidates(service, owner_id=row['id'], generation=1, connector='webtop',
+        instance_id=instance, scan_id=scan)
+    assert missing == []
+    record_checkpoint(service, owner_id=row['id'], generation=1, connector='webtop', instance_id=instance,
+        cursor={'inventory_hash': digest}, status='partial', complete=False)
+    assert inventory_candidates(service, owner_id=row['id'], generation=1, connector='webtop',
+        instance_id=instance, scan_id=scan)[1] == []
+    record_checkpoint(service, owner_id=row['id'], generation=1, connector='webtop', instance_id=instance,
+        cursor={'inventory_hash': digest}, status='reconciled', complete=True)
+    assert inventory_candidates(service, owner_id=row['id'], generation=1, connector='webtop',
+        instance_id=instance, scan_id=scan)[1] == []
+    assert service.cleanup() == 0
+    with service.database.engine.begin() as c:
+        c.execute(text("UPDATE c0_personal_checkpoints SET last_inventory=now()-interval '6 minutes' WHERE owner_id=:owner"),
+            {'owner': UUID(row['id'])})
+    _, missing = inventory_candidates(service, owner_id=row['id'], generation=1, connector='webtop',
+        instance_id=instance, scan_id=scan)
+    assert [(item['remote_key'], str(item['source_id'])) for item in missing] == [('INBOX/42', first['source_id'])]
+
+    queue_confirmed_removal(service, owner_id=row['id'], generation=1, connector='webtop',
+        instance_id=instance, remote_key='INBOX/42', kind='message')
+    assert submit(personal, row, scan_id=scan)['state'] == 'cleanup'
+    assert service.cleanup() == 1
+    assert service.cleanup() == 0
+    with service.database.engine.connect() as c:
+        assert c.execute(text('SELECT deleted FROM c0_sources WHERE id=:id'),
+            {'id': UUID(first['source_id'])}).scalar_one() is True
+        assert c.execute(text('SELECT count(*) FROM c0_source_versions WHERE source_id=:id'),
+            {'id': UUID(first['source_id'])}).scalar_one() == 0
+        assert c.execute(text('SELECT deleted FROM c0_sources WHERE id=:id'),
+            {'id': UUID(managed['source_id'])}).scalar_one() is False
+        assert c.execute(text('SELECT count(*) FROM c0_source_versions WHERE source_id=:id'),
+            {'id': UUID(managed['source_id'])}).scalar_one() == 1
+    assert authored.get_page(actor, page['id'])['content']['body'] == 'Authored material'
+
+
 def test_missing_message_id_local_exclusion_covers_ambiguous_uid_reuse(personal):
     service,_,_,instance,login,_=personal
     row=provision(personal);actor=login(row['directory_id'])

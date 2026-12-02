@@ -263,10 +263,11 @@ class PersonalDataService:
             if previous and previous['source_id'] and previous['state']!='removed':
                 source = c.execute(text('SELECT * FROM c0_sources WHERE id=:id FOR UPDATE'), {'id': previous['source_id']}).mappings().one()
             state = previous['state'] if previous else 'managed'
-            if source and source['deleted']:
-                state = 'excluded'
-            elif source and source['revision'] != previous['source_revision']:
-                state = 'overridden'
+            if source and state != 'cleanup':
+                if source['deleted']:
+                    state = 'excluded'
+                elif source['revision'] != previous['source_revision']:
+                    state = 'overridden'
             if state in ('excluded', 'overridden', 'cleanup'):
                 c.execute(text('''UPDATE c0_personal_imports SET state=:state,last_seen_scan=:scan,slot_key=:slot
                     WHERE owner_id=:owner AND connector=:connector AND instance_id=:instance AND remote_key=:remote AND kind=:kind'''),
