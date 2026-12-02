@@ -350,6 +350,13 @@ def test_consent_session_recovery_does_not_catch_other_authorization_failures(oa
             assert response.status_code == 403 and 'location' not in response.headers
             access.set_role(owner, member['id'], None)
             response = await client.get('/oauth/consent')
+            assert response.status_code == 302 and urlsplit(response.headers['location']).path == '/auth/login'
+            assert 'c0_session=' in response.headers['set-cookie']
+            client.cookies.set('c0_session', cookie, domain='c0.example.test', path='/')
+            def forbidden(_):
+                raise PermissionDenied()
+            monkeypatch.setattr(app.state.auth.sessions, 'get', forbidden)
+            response = await client.get('/oauth/consent')
             assert response.status_code == 403 and 'location' not in response.headers
             def unavailable(_):
                 raise SQLAlchemyError('private database error')
