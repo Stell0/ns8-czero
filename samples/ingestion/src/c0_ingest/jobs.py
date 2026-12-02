@@ -65,7 +65,7 @@ def init_job(path):
         raise C0Error('Private jobs cannot use symlinked directories')
     repo = subprocess.run(['git', '-C', str(path.parent), 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
     if repo.returncode == 0:
-        check = subprocess.run(['git', '-C', repo.stdout.strip(), 'check-ignore', '--quiet', str(path / 'run.py')])
+        check = subprocess.run(['git', '-C', repo.stdout.strip(), 'check-ignore', '--quiet', str(path) + '/'])
         if check.returncode:
             raise C0Error('Private job directory must be git ignored before initialization')
     path.mkdir(mode=0o700)
@@ -88,6 +88,6 @@ def check_job(path):
     repo = subprocess.run(['git', '-C', str(path), 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
     if repo.returncode == 0:
         tracked = subprocess.check_output(['git', '-C', repo.stdout.strip(), 'ls-files', '--', str(path)])
-        ignored = subprocess.run(['git', '-C', repo.stdout.strip(), 'check-ignore', '--quiet', str(path / 'run.py')])
+        ignored = subprocess.run(['git', '-C', repo.stdout.strip(), 'check-ignore', '--quiet', str(path) + '/'])
         if tracked or ignored.returncode:
             raise C0Error('Private job is tracked or not git ignored; stop before running')

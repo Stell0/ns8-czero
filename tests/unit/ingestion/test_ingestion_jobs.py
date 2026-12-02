@@ -30,10 +30,18 @@ def test_jobs_must_be_ignored_and_remain_untracked(tmp_path):
     subprocess.run(['git', 'init', '-q', str(tmp_path)], check=True)
     with pytest.raises(C0Error, match='ignored'):
         init_job(tmp_path / 'job')
+    (tmp_path / '.gitignore').write_text('job/run.py\n')
+    with pytest.raises(C0Error, match='ignored'):
+        init_job(tmp_path / 'job')
     (tmp_path / '.gitignore').write_text('job/\n')
     init_job(tmp_path / 'job')
     check_job(tmp_path / 'job')
-    (tmp_path / '.gitignore').write_text('')
+    (tmp_path / '.gitignore').write_text('job/run.py\n')
+    visible = subprocess.check_output(
+        ['git', '-C', str(tmp_path), 'status', '--short', '--untracked-files=all', '--', 'job/'],
+        text=True,
+    )
+    assert 'job/.env' in visible and 'job/config/source.toml' in visible and 'job/NOTES.md' in visible
     with pytest.raises(C0Error, match='ignored'):
         check_job(tmp_path / 'job')
 
