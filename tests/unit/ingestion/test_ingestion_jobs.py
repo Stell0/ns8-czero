@@ -46,6 +46,45 @@ def test_jobs_must_be_ignored_and_remain_untracked(tmp_path):
         check_job(tmp_path / 'job')
 
 
+@pytest.mark.parametrize('rule', ['job/**\n!job/.env\n', 'job/*\n!job/.env\n'])
+def test_wildcard_ignore_does_not_authorize_job_init(tmp_path, rule):
+    subprocess.run(['git', 'init', '-q', str(tmp_path)], check=True)
+    (tmp_path / '.gitignore').write_text(rule)
+    job = tmp_path / 'job'
+    with pytest.raises(C0Error, match='ignored'):
+        init_job(job)
+    assert not job.exists()
+
+
+@pytest.mark.parametrize('rule', ['job/**\n!job/.env\n', 'job/*\n!job/.env\n'])
+def test_wildcard_ignore_change_stops_existing_job(tmp_path, rule):
+    subprocess.run(['git', 'init', '-q', str(tmp_path)], check=True)
+    (tmp_path / '.gitignore').write_text('job/\n')
+    job = tmp_path / 'job'
+    init_job(job)
+    (tmp_path / '.gitignore').write_text(rule)
+    visible = subprocess.check_output(
+        ['git', '-C', str(tmp_path), 'status', '--short', '--untracked-files=all', '--', 'job/'],
+        text=True,
+    )
+    assert 'job/.env' in visible
+    with pytest.raises(C0Error, match='ignored'):
+        check_job(job)
+
+
+def test_nested_ignored_job_still_rejects_tracked_files(tmp_path):
+    subprocess.run(['git', 'init', '-q', str(tmp_path)], check=True)
+    (tmp_path / '.gitignore').write_text('.local/\n')
+    parent = tmp_path / '.local/ingestion'
+    parent.mkdir(parents=True)
+    job = parent / 'job'
+    init_job(job)
+    check_job(job)
+    subprocess.run(['git', '-C', str(tmp_path), 'add', '-f', str(job / 'run.py')], check=True)
+    with pytest.raises(C0Error, match='tracked'):
+        check_job(job)
+
+
 def test_literal_env_never_executes_or_interpolates(tmp_path):
     path = tmp_path / '.env'
     marker = tmp_path / 'must-not-exist'

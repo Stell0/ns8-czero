@@ -64,11 +64,13 @@ def init_job(path):
     if any(parent.is_symlink() for parent in (path, *path.parents)):
         raise C0Error('Private jobs cannot use symlinked directories')
     repo = subprocess.run(['git', '-C', str(path.parent), 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
-    if repo.returncode == 0:
-        check = subprocess.run(['git', '-C', repo.stdout.strip(), 'check-ignore', '--quiet', str(path) + '/'])
-        if check.returncode:
-            raise C0Error('Private job directory must be git ignored before initialization')
     path.mkdir(mode=0o700)
+    if repo.returncode == 0:
+        # Git may ignore "job/" when only its children are excluded.
+        check = subprocess.run(['git', '-C', repo.stdout.strip(), 'check-ignore', '--quiet', str(path)])
+        if check.returncode:
+            path.rmdir()
+            raise C0Error('Private job directory must be git ignored before initialization')
     (path / 'config').mkdir(mode=0o700)
     for name, text in [('.env', ENV), ('config/source.toml', SOURCE), ('run.py', RUNNER),
                        ('NOTES.md', '# Private ingestion notes\n\nRecord target mappings, recovery and actual run evidence here.\n')]:
@@ -88,6 +90,6 @@ def check_job(path):
     repo = subprocess.run(['git', '-C', str(path), 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
     if repo.returncode == 0:
         tracked = subprocess.check_output(['git', '-C', repo.stdout.strip(), 'ls-files', '--', str(path)])
-        ignored = subprocess.run(['git', '-C', repo.stdout.strip(), 'check-ignore', '--quiet', str(path) + '/'])
+        ignored = subprocess.run(['git', '-C', repo.stdout.strip(), 'check-ignore', '--quiet', str(path)])
         if tracked or ignored.returncode:
             raise C0Error('Private job is tracked or not git ignored; stop before running')
