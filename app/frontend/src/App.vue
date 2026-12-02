@@ -92,7 +92,8 @@ watch(
       (!session.ready &&
         (session.loading || (session.profile && session.space)))
     )
-      void session.load(value ?? null)
+      // Vue Router uses null for a bare key; only undefined means omitted.
+      void session.load(value === null ? '' : (value ?? null))
   },
   { immediate: true },
 )
