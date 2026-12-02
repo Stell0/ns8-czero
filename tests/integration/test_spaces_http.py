@@ -42,6 +42,52 @@ async def create_space(client, fixture):
     return result
 
 
+def test_catalogue_page_is_bound_to_bootstrap_browser_session(space_http, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    async def sign_in(client):
+        started = await client.get('/auth/login')
+        state = parse_qs(urlsplit(started.headers['location']).query)['state'][0]
+        signed = await client.get('/auth/callback', params={'state':state, 'code':'owner-code'})
+        assert signed.status_code == 302
+        return (await client.get('/api/v1/me')).json()['csrf_token']
+
+    async def check():
+        app, owner, *_ = space_http[0]
+        schema = app.state.operation_catalog.registry.definition('spaces_list')['input_schema']
+        assert set(schema['properties']) == {'limit', 'offset'}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN) as first, \
+                   AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN) as second:
+            a, b = await sign_in(first), await sign_in(second)
+            assert a != b
+            service = app.state.spaces
+            called = 0
+            original = service.list
+            def counted(*args, **kwargs):
+                nonlocal called
+                called += 1
+                return original(*args, **kwargs)
+            monkeypatch.setattr(service, 'list', counted)
+            path = '/api/v1/spaces?limit=100&offset=0'
+            assert (await first.get(path, headers={'X-C0-Session-Match':a})).status_code == 200
+            before = called
+            changed = await second.get(path, headers={'X-C0-Session-Match':a})
+            assert changed.status_code == 409 and changed.json() == {'detail':'session_changed'}
+            assert called == before
+            for value in ('', 'x'*129):
+                invalid = await second.get(path, headers={'X-C0-Session-Match':value})
+                assert invalid.status_code == 409 and called == before
+            assert (await second.get(path, headers=[('X-C0-Session-Match',b),
+                ('X-C0-Session-Match',b)])).status_code == 409
+            assert called == before
+            assert (await second.get(path, headers={'X-C0-Session-Match':b})).status_code == 200
+            assert (await second.get(path)).status_code == 200
+            assert (await second.get(path, headers={'Authorization':'Bearer '+owner})).status_code == 200
+            assert (await second.get(path, headers={'Authorization':'Bearer '+owner,
+                'X-C0-Session-Match':b})).status_code == 409
+    asyncio.run(check())
+
+
 def test_default_read_exposes_content_and_tightening_retires_oauth(space_http, knowledge_http, transport):
     async def check():
         app, _, _, _, _, issue, owner, member = transport
