@@ -182,7 +182,9 @@ class AccessService:
             # Rare administrative changes serialize before acquiring account
             # locks, avoiding opposing-admin deadlocks and stale-role writes.
             connection.execute(text("SELECT pg_advisory_xact_lock(49372)"))
-            if role is None:
+            blocked = connection.execute(text('SELECT 1 FROM c0_account_blocks WHERE account_id=:id'),
+                                         {'id': account_id}).scalar_one_or_none() is not None
+            if role is None or blocked:
                 # Retire in-flight bound use before deleting browser sessions.
                 connection.execute(text('SELECT pg_advisory_xact_lock(49382)'))
             current = self.checked_actor(connection, actor)
@@ -201,8 +203,6 @@ class AccessService:
                     raise AccessConflict()
                 saved = connection.execute(text('SELECT role FROM c0_memberships WHERE account_id=:id'),
                                            {'id': account_id}).scalar_one_or_none()
-                blocked = connection.execute(text('SELECT 1 FROM c0_account_blocks WHERE account_id=:id'),
-                                             {'id': account_id}).scalar_one_or_none() is not None
                 if saved == (role.value if role else None) and blocked == (role is None):
                     return
             updated = connection.execute(text('UPDATE c0_accounts SET access_revision=access_revision+1 '
@@ -217,8 +217,9 @@ class AccessService:
             connection.execute(text('DELETE FROM c0_oauth_grants WHERE account_id=:id'), {'id': account_id})
             connection.execute(text('UPDATE c0_native_authority SET revoked=true,credential=NULL,checking=false WHERE account_id=:id'),
                                {'id': account_id})
-            if role is None:
+            if role is None or blocked:
                 connection.execute(text('DELETE FROM c0_sessions WHERE account_id=:id'), {'id': account_id})
+            if role is None:
                 connection.execute(text('INSERT INTO c0_account_blocks(account_id) VALUES (:id) ON CONFLICT DO NOTHING'),
                                    {'id': account_id})
                 connection.execute(text("DELETE FROM c0_memberships WHERE account_id = :id"), {"id": account_id})
