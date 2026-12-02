@@ -24,6 +24,33 @@ import {
   fixturePage,
 } from './fixtures'
 
+test('only an omitted space selector chooses Shared', async ({ page }) => {
+  await api(page)
+  for (const selector of [
+    '?space_id',
+    '?space_id=',
+    `?space_id=${shared}&space_id=${privateSpace}`,
+    '?space_id=not-a-uuid',
+    '?space_id=99999999-9999-4999-8999-999999999999',
+  ]) {
+    await page.goto(`/wiki/${article}${selector}`)
+    await expect(page.getByRole('alert')).toBeVisible()
+    await expect(page.locator('article')).toHaveCount(0)
+    if (selector === '?space_id') {
+      await page.reload()
+      await expect(page.getByRole('alert')).toBeVisible()
+      await expect(page.locator('article')).toHaveCount(0)
+    }
+  }
+  await page.goto(`/wiki/${article}`)
+  await expect(page.locator('article')).toContainText('Final checks.')
+  await page.goto(`/wiki/${article}?space_id=${privateSpace}`)
+  await expect(page.locator('article')).toContainText('Final checks.')
+  await expect(
+    page.getByRole('button', { name: 'Knowledge space Protected' }),
+  ).toBeVisible()
+})
+
 test('initial search selections preserve the URL and navigation focus', async ({
   page,
 }) => {
