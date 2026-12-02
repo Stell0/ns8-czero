@@ -9,6 +9,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from czero_core.current_content import ContentSuperseded
 from czero_core.identity import PermissionDenied, Role
 from czero_core.objects import ObjectConflict, ObjectNotFound, ObjectService
 from czero_app.auth import RequestAccess
@@ -239,4 +240,14 @@ def install_object_routes(app: FastAPI,database,auth,read_context,write_context,
     @app.get('/api/v1/references/{kind}/{resource_id}',response_model=ReferenceView)
     @operation('references_get', 'Resolve a registered typed reference', Role.READER, ReferenceView, read_only=True, space_field='space_id')
     def reference(kind: str,resource_id: UUID,type_name: str,space_id: UUID | None = None, context: RequestAccess=Depends(read_context)):
-        return invoke(selected(space_id).resolve_reference,context.actor,kind,resource_id,type_name)
+        def resolve():
+            try:
+                return selected(space_id).resolve_reference(context.actor,kind,resource_id,type_name)
+            except ContentSuperseded:
+                if kind not in ('chunk', 'document'):
+                    raise
+                if type_name != kind:
+                    raise ObjectNotFound() from None
+                raise HTTPException(410,'content_superseded') from None
+
+        return invoke(resolve)
