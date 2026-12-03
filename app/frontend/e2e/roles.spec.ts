@@ -149,3 +149,109 @@ for (const language of ['en', 'it'] as const) {
     }
   }
 }
+
+for (const [language, noAccess] of [
+  ['en', 'No access'],
+  ['it', 'Nessun accesso'],
+] as const) {
+  test(`unadmitted account needs an explicit role: ${language}`, async ({
+    page,
+  }) => {
+    await page.addInitScript(
+      (value) => localStorage.setItem('c0-language', value),
+      language,
+    )
+    await api(page, 'admin')
+    let person: {
+      id: string
+      username: string
+      role: string | null
+      blocked: boolean
+      is_owner: boolean
+      access_revision: number
+    } = {
+      id: 'person',
+      username: 'Alice',
+      role: null,
+      blocked: false,
+      is_owner: false,
+      access_revision: 3,
+    }
+    const writes: string[] = []
+    await page.route('**/access/workspace?**', (route) =>
+      route.fulfill({
+        json: {
+          accounts: [
+            person,
+            {
+              id: 'blocked',
+              username: 'Bob',
+              role: null,
+              blocked: true,
+              is_owner: false,
+              access_revision: 2,
+            },
+            {
+              id: 'owner',
+              username: 'Carol',
+              role: 'admin',
+              blocked: false,
+              is_owner: true,
+              access_revision: 1,
+            },
+          ],
+          has_more: false,
+        },
+      }),
+    )
+    await page.route('**/access/accounts/*/applications?**', (route) =>
+      route.fulfill({ json: { applications: [], has_more: false } }),
+    )
+    await page.route('**/access/accounts/person', (route) => {
+      const body = route.request().postDataJSON()
+      expect(body.expected_revision).toBe(person.access_revision)
+      writes.push(body.role)
+      person = { ...person, role: body.role, access_revision: 4 }
+      return route.fulfill({ status: 204 })
+    })
+    await page.route('**/access/accounts/blocked', (route) => {
+      writes.push(route.request().postDataJSON().role)
+      return route.fulfill({ status: 204 })
+    })
+    await page.goto('/admin')
+    const row = page.locator('[data-account-id="person"]')
+    const blocked = page.locator('[data-account-id="blocked"]')
+    const owner = page.locator('[data-account-id="owner"]')
+    const edit = language === 'en' ? 'Change permissions' : 'Modifica permessi'
+    const save = language === 'en' ? 'Save' : 'Salva'
+    const read = language === 'en' ? 'Read' : 'Lettura'
+
+    await expect(owner.getByRole('button', { name: edit })).toHaveCount(0)
+    await blocked.getByRole('button', { name: edit }).click()
+    await page.getByRole('dialog').getByRole('button', { name: save }).click()
+    await expect(page.getByRole('dialog')).toBeHidden()
+    expect(writes).toEqual([])
+
+    await row.getByRole('button', { name: edit }).click()
+    await expect(
+      page
+        .getByRole('dialog')
+        .getByRole('button', { name: /^(Permission|Permesso)\b/ }),
+    ).toContainText(noAccess)
+    await page.getByRole('dialog').getByRole('button', { name: save }).click()
+    await expect(page.getByRole('dialog')).toBeHidden()
+    expect(writes).toEqual([])
+    await expect(row.getByRole('gridcell').nth(1)).toContainText(noAccess)
+
+    await row.getByRole('button', { name: edit }).click()
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: /^(Permission|Permesso)\b/ })
+      .click()
+    await page.getByRole('option', { name: read, exact: true }).click()
+    await page.getByRole('dialog').getByRole('button', { name: save }).click()
+    await expect(page.getByRole('dialog')).toBeHidden()
+    expect(writes).toEqual(['reader'])
+    await expect(row.getByRole('gridcell').nth(1)).toContainText(read)
+  })
+}

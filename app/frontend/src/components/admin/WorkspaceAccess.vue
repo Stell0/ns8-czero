@@ -159,14 +159,14 @@ const preview = useMutation({
 })
 function edit(person: Person) {
   selected.value = person
-  role.value = person.blocked ? 'blocked' : person.role || 'reader'
+  role.value = person.blocked ? 'blocked' : person.role || 'none'
 }
 function saveRole() {
   const person = selected.value
   if (!person || mutation.isLoading.value) return
   if (
     (person.blocked && role.value === 'blocked') ||
-    (!person.blocked && role.value === person.role)
+    (!person.blocked && role.value === (person.role || 'none'))
   ) {
     selected.value = undefined
     return
@@ -245,7 +245,9 @@ function approve() {
                           ? 'admin.readWriteManage'
                           : person.role === 'editor'
                             ? 'admin.readWrite'
-                            : 'account.read',
+                            : person.role === 'reader'
+                              ? 'account.read'
+                              : 'admin.noAccess',
                       )
               }}</NeTableCell
               ><NeTableCell :data-label="t('common.actions')"
@@ -370,6 +372,9 @@ function approve() {
         v-model="role"
         :label="t('admin.role')"
         :options="[
+          ...(selected?.role === null && !selected.blocked
+            ? [{ id: 'none', label: t('admin.noAccess') }]
+            : []),
           { id: 'reader', label: t('account.read') },
           { id: 'editor', label: t('admin.readWrite') },
           { id: 'admin', label: t('admin.readWriteManage') },
