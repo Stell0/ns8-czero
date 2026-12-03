@@ -463,6 +463,7 @@
     "consented": "Consented",
     "effective": "Effective",
     "noPermissions": "None",
+    "noAccess": "No access",
     "states": {
       "connected": "Connected",
       "renewal_required": "Renewal required",
