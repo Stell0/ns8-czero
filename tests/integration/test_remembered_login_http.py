@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """First-party intents, signed offline issuance and successful-browser-only renewal."""
 import asyncio
+import hashlib
 import json
 from urllib.parse import parse_qs, urlsplit
 
@@ -37,6 +38,62 @@ async def remembered_login(client,state):
     assert completed.status_code==302
     assert all(flag in completed.headers['set-cookie'] for flag in ('Secure','HttpOnly','SameSite=lax','Max-Age=604800'))
     return (await client.get('/api/v1/me')).json()
+
+
+def browser_deadlines(app, cookie):
+    token = hashlib.sha256(cookie.encode('ascii')).hexdigest()
+    with app.state.auth.access.database.engine.connect() as connection:
+        return connection.execute(text('''SELECT s.browser_idle_until,s.expires_at,n.idle_until
+            FROM c0_sessions s JOIN c0_native_authority n ON n.id=s.native_authority_id
+            WHERE s.token_hash=:token'''), {'token': token}).one()
+
+
+@pytest.mark.parametrize('remembered', [False, True])
+def test_passive_authority_rechecks_do_not_extend_browser_or_native_idle(renewing_app, remembered):
+    async def check():
+        app, _, clock, state = renewing_app
+        async with OAuthBrowser(transport=ASGITransport(app=app), base_url=ORIGIN) as client:
+            profile = await (remembered_login(client, state) if remembered else login(client, state))
+            shared = next(space for space in (await client.get('/api/v1/spaces')).json()['spaces'] if space['shared'])
+            cookie = client.cookies.get('c0_session')
+            original = browser_deadlines(app, cookie)
+            clock[0] += 301  # Force a provider refresh during the unattended check.
+            headers = {'X-C0-Session-Check': '1'}
+            for path, extra in (('/api/v1/me', {}),
+                                (f"/api/v1/spaces/{shared['id']}", {'X-C0-Session-Match': profile['csrf_token']})):
+                response = await client.get(path, headers={**headers, **extra})
+                assert response.status_code == 200
+                assert 'c0_session=' not in response.headers.get('set-cookie', '')
+            assert browser_deadlines(app, cookie) == original
+            clock[0] = original[0].timestamp() - 1
+            last = await client.get('/api/v1/me', headers=headers)
+            assert last.status_code == 200 and 'c0_session=' not in last.headers.get('set-cookie', '')
+            assert browser_deadlines(app, cookie) == original
+            clock[0] = original[0].timestamp()
+            expired = await client.get('/api/v1/me', headers=headers)
+            assert expired.status_code == 401
+            assert 'c0_session=' not in expired.headers.get('set-cookie', '')
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize('headers', [None, {'X-C0-Session-Check': '0'},
+    [('X-C0-Session-Check', '1'), ('X-C0-Session-Check', '1')]])
+@pytest.mark.parametrize('remembered', [False, True])
+def test_user_read_still_renews_browser_and_native_idle(renewing_app, remembered, headers):
+    async def check():
+        app, _, clock, state = renewing_app
+        async with OAuthBrowser(transport=ASGITransport(app=app), base_url=ORIGIN) as client:
+            await (remembered_login(client, state) if remembered else login(client, state))
+            cookie = client.cookies.get('c0_session')
+            original = browser_deadlines(app, cookie)
+            clock[0] += 301
+            response = await client.get('/api/v1/me', headers=headers)
+            assert response.status_code == 200
+            current = browser_deadlines(app, cookie)
+            assert current[0] > original[0] and current[2] > original[2]
+            assert (current[1] > original[1]) is remembered
+            assert ('c0_session=' in response.headers.get('set-cookie', '')) is remembered
+    asyncio.run(check())
 
 
 def test_rolling_cookie_survives_restart_hour_day_and_expires_at_seven_days(renewing_app):
@@ -228,6 +285,8 @@ def test_native_revocation_fences_login_start_and_bind(renewing_app):
             with auth.access.database.engine.begin() as connection:
                 connection.execute(text("UPDATE c0_native_authority SET revoked=true, credential=NULL WHERE id=:id"),
                                    {'id': context.native_authority_id})
+            denied = await client.get('/api/v1/me', headers={'X-C0-Session-Check': '1'})
+            assert denied.status_code == 401 and 'c0_session=' not in denied.headers.get('set-cookie', '')
             with pytest.raises(LoginStateRejected):
                 auth.sessions.bind_browser_login(pending, pending.browser_binding, cookie)
             assert (await client.get('/auth/login')).status_code == 400

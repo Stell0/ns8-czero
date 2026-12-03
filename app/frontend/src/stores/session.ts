@@ -42,6 +42,8 @@ function sameAuthority(
   )
 }
 
+const passiveCheck = { 'X-C0-Session-Check': '1' }
+
 export const useSession = defineStore('session', () => {
   const profile = ref<Profile>()
   const spaces = ref<Space[]>([])
@@ -78,7 +80,7 @@ export const useSession = defineStore('session', () => {
     if (previous) {
       // Let every boundary listener erase its private state before rechecking.
       queueMicrotask(() => {
-        if (boundary.epoch === epoch) void load(selector, previous)
+        if (boundary.epoch === epoch) void load(selector, previous, true)
       })
     }
   })
@@ -86,6 +88,7 @@ export const useSession = defineStore('session', () => {
   async function load(
     selected: string | null | (string | null)[] = selector,
     previous?: { profile?: Profile; space?: Space; rejection: ApiError },
+    passive = false,
   ) {
     const current = ++sequence
     boundary.invalidate()
@@ -101,7 +104,11 @@ export const useSession = defineStore('session', () => {
       let me: Profile | undefined
       let collected: Space[] = []
       for (let attempt = 0; attempt < 2; attempt++) {
-        const candidate = await request<Profile>('me', {}, false)
+        const candidate = await request<Profile>(
+          'me',
+          passive ? { headers: passiveCheck } : {},
+          false,
+        )
         if (current !== sequence) return
         if (!candidate.csrf_token) throw new ApiError(409, 'session_changed')
         const pages: Space[] = []
@@ -109,7 +116,12 @@ export const useSession = defineStore('session', () => {
           for (let offset = 0; ; offset += 100) {
             const result = await request<{ spaces: Space[] }>(
               `spaces?limit=100&offset=${offset}`,
-              { headers: { 'X-C0-Session-Match': candidate.csrf_token } },
+              {
+                headers: {
+                  'X-C0-Session-Match': candidate.csrf_token,
+                  ...(passive ? passiveCheck : {}),
+                },
+              },
               false,
             )
             if (current !== sequence) return
@@ -160,15 +172,21 @@ export const useSession = defineStore('session', () => {
     const selected = space.value
     try {
       const [me, found] = await Promise.all([
-        request<Profile>('me', {}, false),
+        request<Profile>('me', { headers: passiveCheck }, false),
         request<Space>(
           `spaces/${selected!.id}`,
-          { headers: { 'X-C0-Session-Match': previous?.csrf_token || '' } },
+          {
+            headers: {
+              'X-C0-Session-Match': previous?.csrf_token || '',
+              ...passiveCheck,
+            },
+          },
           false,
         ),
       ])
       if (current !== sequence || !ready.value) return
-      if (!sameAuthority(me, found, previous, selected)) await load()
+      if (!sameAuthority(me, found, previous, selected))
+        await load(selector, undefined, true)
       else if (found.revision > (space.value?.revision || 0)) {
         // Refresh policy metadata without discarding an unchanged-authority draft.
         space.value = found
@@ -184,7 +202,7 @@ export const useSession = defineStore('session', () => {
       )
         return
       if (cause instanceof ApiError && cause.code === 'session_changed') {
-        await load()
+        await load(selector, undefined, true)
         return
       }
       error.value = cause
