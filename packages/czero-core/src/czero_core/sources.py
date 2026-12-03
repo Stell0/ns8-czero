@@ -470,7 +470,8 @@ class SourceService(SpaceBound):
                 raise ValueError('managed_source_reindex')
             row=connection.execute(text('SELECT * FROM c0_source_versions WHERE id=:id'),
                 {'id':source['current_version_id']}).mappings().one_or_none()
-            if row is None or not row['original_present']: raise ValueError('original_unavailable')
+            if row is None or not row['retain_original'] or not row['original_present']:
+                raise ValueError('original_unavailable')
             if connection.execute(text("SELECT 1 FROM c0_source_versions WHERE source_id=:id AND state='queued' LIMIT 1"),
                     {'id':identifier}).scalar_one_or_none(): raise SourceConflict()
             authorization = None
@@ -664,8 +665,11 @@ def _publish_extracted(connection,row,evidence,segments,jobs,*,reuse_identical=T
     source=connection.execute(text('SELECT * FROM c0_sources WHERE id=:id'),{'id':row['source_id']}).mappings().one()
     managed=bool(source['metadata'].get('parent_external_id') or (row['publication_metadata'] or {}).get('parent_external_id')) or connection.execute(text("SELECT 1 FROM c0_objects WHERE type_name IN ('c0_project_source_sync_v1','c0_project_source_part_v1') AND data->>'source_id'=:id LIMIT 1"),{'id':str(row['source_id'])}).scalar_one_or_none()
     if reuse_identical and not managed and row['media_type'] in TEXT_MEDIA_TYPES and source['current_version_id']:
-        current=connection.execute(text('SELECT * FROM c0_documents WHERE version_id=:id'),{'id':source['current_version_id']}).mappings().one_or_none()
-        if current and current['text_hash']==evidence.text_hash and current['body']==evidence.text:
+        current=connection.execute(text('''SELECT d.*,v.media_type,v.retain_original FROM c0_documents d
+            JOIN c0_source_versions v ON v.id=d.version_id WHERE d.version_id=:id'''),
+            {'id':source['current_version_id']}).mappings().one_or_none()
+        if (current and current['media_type']==row['media_type'] and current['retain_original']==row['retain_original']
+                and current['text_hash']==evidence.text_hash and current['body']==evidence.text):
             from .current_content import retire_versions
             connection.execute(text('UPDATE c0_sources SET title=:title,metadata=CAST(:metadata AS jsonb),updated_at=now() WHERE id=:id'),
                 {'id':source['id'],'title':row['publication_title'],'metadata':json.dumps(row['publication_metadata'])})
