@@ -4,6 +4,7 @@ import json
 import pytest
 from czero_core.source_collectors import validate,collect
 from czero_core.source_http import CollectionError
+from czero_core.source_html import configuration,extract
 
 
 @pytest.mark.parametrize('kind,config',[
@@ -83,6 +84,167 @@ def test_sitemap_robots_and_exclusions_apply_before_collection():
     fetch=Fetch({'https://example.org/robots.txt':(b'User-agent: *\nDisallow: /private.xml\nDisallow: /docs','text/plain')})
     items,_,complete=collect('website',config,{},fetcher=fetch)
     assert items==[] and complete and fetch.requests==1
+
+
+@pytest.mark.parametrize('validate_hops',[True,False])
+def test_website_redirect_cannot_collect_excluded_final_url(validate_hops):
+    root='https://example.org/docs'
+    seed=root+'/start'
+    excluded=root+'/private'
+    included=root+'/public'
+    body=b'<article><h1>Redirected page</h1><p>Synthetic evidence</p></article>'
+    responses={'https://example.org/robots.txt':(b'User-agent: *\nAllow: /','text/plain')}
+
+    class Redirect(Fetch):
+        def __init__(self, final):
+            super().__init__(responses)
+            self.final=final
+
+        def response(self, url, **kwargs):
+            if url != seed:
+                return super().response(url, **kwargs)
+            self.requests+=1
+            if validate_hops:
+                kwargs['validate_url'](seed)
+                kwargs['validate_url'](self.final)
+            return body,self.final,'text/html',{'status':200}
+
+    config={'website':{'seeds':[seed],'allowed_roots':[root],
+                       'exclude':['*/docs/private*']}}
+    included_items,_,included_done=collect('website',config,{},fetcher=Redirect(included))
+    assert included_done and len(included_items)==1
+    assert included_items[0]['metadata']['original_url']==included
+    excluded_items,_,excluded_done=collect('website',config,{},fetcher=Redirect(excluded))
+    assert excluded_done and excluded_items==[]
+
+
+@pytest.mark.parametrize('rel',['canonical','Canonical','CANONICAL'])
+def test_website_canonical_cannot_publish_excluded_url(rel):
+    root='https://example.org/docs'
+    seed=root+'/start'
+    config={'website':{'seeds':[seed],'allowed_roots':[root],
+                       'exclude':['*/docs/private*']}}
+    robots=(b'User-agent: *\nAllow: /','text/plain')
+
+    def fetched(canonical):
+        page=(f'<head><link rel="{rel}" href="/docs/{canonical}"></head>'
+              '<article><h1>Canonical page</h1><p>Synthetic evidence</p></article>').encode()
+        return Fetch({'https://example.org/robots.txt':robots,seed:(page,'text/html')})
+
+    included,_,done=collect('website',config,{},fetcher=fetched('public'))
+    assert done and len(included)==1
+    assert included[0]['metadata']['original_url']==root+'/public'
+    excluded,_,done=collect('website',config,{},fetcher=fetched('private'))
+    assert done and excluded==[]
+
+
+@pytest.mark.parametrize('rel',['canonical','Canonical','CANONICAL'])
+def test_excluded_canonical_listing_does_not_discover_attachments(rel):
+    origin='https://example.org'
+    listing=origin+'/docs/listing'
+    pdf=origin+'/files/notice.pdf'
+    config={'website':{'seeds':[listing],'allowed_roots':[origin+'/docs'],
+                       'exclude':['*/docs/private*']},
+            'include':['*/docs/article*'],
+            'attachments':{'allowed_roots':[origin+'/files']}}
+    robots=(b'User-agent: *\nAllow: /','text/plain')
+
+    def fetched(canonical):
+        page=(f'<head><link rel="{rel}" href="/docs/{canonical}"></head>'
+              '<article><h1>Listing</h1><a href="/files/notice.pdf">Notice</a></article>').encode()
+        return Fetch({origin+'/robots.txt':robots,listing:(page,'text/html'),
+                      pdf:(b'%PDF-1.4 fixture','application/pdf')})
+
+    included,_,done=collect('website',config,{},fetcher=fetched('listing'))
+    assert done and [item['media_type'] for item in included]==['application/pdf']
+    excluded,_,done=collect('website',config,{},fetcher=fetched('private'))
+    assert done and excluded==[]
+
+
+def test_excluded_canonical_skips_invalid_article_before_conversion():
+    root='https://example.org/docs'
+    seed=root+'/start'
+    config={'website':{'seeds':[seed],'allowed_roots':[root],
+                       'exclude':['*/docs/private*']}}
+    robots=(b'User-agent: *\nAllow: /','text/plain')
+
+    def fetched(canonical):
+        page=(f'<head><link rel="canonical" href="/docs/{canonical}"></head>'
+              '<h1>Sign in</h1><input type="password">').encode()
+        return Fetch({'https://example.org/robots.txt':robots,seed:(page,'text/html')})
+
+    with pytest.raises(CollectionError,match='website_article_missing_or_javascript_only'):
+        collect('website',config,{},fetcher=fetched('public'))
+    excluded,_,done=collect('website',config,{},fetcher=fetched('private'))
+    assert done and excluded==[]
+
+
+@pytest.mark.parametrize('rel',['canonical','Canonical','CANONICAL'])
+def test_preview_hides_excluded_canonical_title(rel):
+    root='https://example.org/docs'
+    seed=root+'/start'
+    config={'website':{'seeds':[seed],'allowed_roots':[root],
+                       'exclude':['*/docs/private*']}}
+    robots=(b'User-agent: *\nAllow: /','text/plain')
+
+    def fetched(canonical):
+        page=(f'<head><link rel="{rel}" href="/docs/{canonical}">'
+              '<title>Synthetic title</title></head>').encode()
+        return Fetch({'https://example.org/robots.txt':robots,seed:(page,'text/html')})
+
+    included,_,done=collect('website',config,{},fetcher=fetched('public'),preview=True)
+    assert done and included[0]['title']=='Synthetic title'
+    excluded,_,done=collect('website',config,{},fetcher=fetched('private'),preview=True)
+    assert done and excluded==[]
+
+
+@pytest.mark.parametrize('rel',['canonical','Canonical','CANONICAL','alternate CANONICAL'])
+def test_source_html_extract_recognizes_canonical_relation_case(rel):
+    root='https://example.org/docs'
+    config=configuration({'seeds':[root+'/start'],'allowed_roots':[root]})
+    page=(f'<head><link rel="{rel}" href="/docs/public"></head>'
+          '<article><h1>Included</h1><p>Synthetic evidence</p></article>').encode()
+    _,_,canonical,_,_=extract(page,root+'/start',config)
+    assert canonical==root+'/public'
+
+
+def test_preview_uses_first_canonical_even_with_empty_href():
+    root='https://example.org/docs'
+    seed=root+'/start'
+    config={'website':{'seeds':[seed],'allowed_roots':[root],
+                       'exclude':['*/docs/private*']}}
+    robots=(b'User-agent: *\nAllow: /','text/plain')
+    page=(b'<head><title>Synthetic title</title>'
+          b'<link rel="canonical" href="">'
+          b'<link rel="canonical" href="/docs/private"></head>'
+          b'<article><h1>Included</h1><p>Synthetic evidence</p></article>')
+
+    def fetched():
+        return Fetch({'https://example.org/robots.txt':robots,seed:(page,'text/html')})
+
+    normal,_,done=collect('website',config,{},fetcher=fetched())
+    assert done and len(normal)==1 and normal[0]['metadata']['original_url']==seed
+    preview,_,done=collect('website',config,{},fetcher=fetched(),preview=True)
+    assert done and len(preview)==1 and preview[0]['title']=='Synthetic title'
+
+
+def test_preview_uses_second_canonical_when_first_lacks_href():
+    root='https://example.org/docs'
+    seed=root+'/start'
+    config={'website':{'seeds':[seed],'allowed_roots':[root],
+                       'exclude':['*/docs/private*']}}
+    robots=(b'User-agent: *\nAllow: /','text/plain')
+    page=(b'<head><link rel="canonical">'
+          b'<link rel="canonical" href="/docs/private"></head>'
+          b'<article><h1>Included</h1><p>Synthetic evidence</p></article>')
+
+    def fetched():
+        return Fetch({'https://example.org/robots.txt':robots,seed:(page,'text/html')})
+
+    normal,_,done=collect('website',config,{},fetcher=fetched())
+    assert done and normal==[]
+    preview,_,done=collect('website',config,{},fetcher=fetched(),preview=True)
+    assert done and preview==[]
 
 
 def test_native_worker_reserves_time_for_source_collection(monkeypatch,capsys):

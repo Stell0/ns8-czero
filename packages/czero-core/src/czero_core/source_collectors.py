@@ -13,7 +13,7 @@ from urllib.parse import quote, unquote, urlsplit
 from urllib.robotparser import RobotFileParser
 
 from .source_http import Fetcher, CollectionError
-from .source_html import configuration, boundary, extract, normalize, parse_page
+from .source_html import configuration, boundary, canonical_link, canonical_relation, extract, normalize, parse_page
 
 
 def validate(kind, config):
@@ -205,6 +205,11 @@ def website(config,cursor,fetcher,*,preview=False,attachment_validator=None):
         html_failures[code] = html_failures.get(code, 0) + 1
         attachment_retry_after = max(attachment_retry_after, getattr(error, 'retry_after', ''))
 
+    def excluded_canonical(href, base):
+        if not href:return False
+        try:return matches(normalize(href,base),options['exclude'])
+        except (CollectionError,ValueError):return False
+
     def discover_attachment(target, parent, *, required=False):
         nonlocal attachment_selected
         if not attachments or not attachment_candidate(target, attachments):
@@ -356,15 +361,20 @@ def website(config,cursor,fetcher,*,preview=False,attachment_validator=None):
         def checked(target):
             if discover_attachment(normalize(target), url, required=True):
                 raise CollectionError('website_attachment_redirect')
-            boundary(target,options)
+            target=boundary(target,options)
+            if matches(target,options['exclude']):
+                raise CollectionError('website_path_excluded')
             if not rules(target).can_fetch('c0-projects',target):
                 raise CollectionError('website_redirect_robots_denied')
         try:
             raw,final,media,_=response(url,validate_url=checked,interval=delay_for,
                                      **({'reject_media': ('application/pdf',)} if attachments else {}))
+            checked(final)
             if media not in ('text/html','application/xhtml+xml'):
                 raise CollectionError('website_unsupported_media')
         except CollectionError as error:
+            if str(error)=='website_path_excluded':
+                pending.pop(0);seen.add(url);depths.pop(url,None);continue
             if not attachments:
                 raise
             if budget_error(error):
@@ -382,11 +392,18 @@ def website(config,cursor,fetcher,*,preview=False,attachment_validator=None):
             class Title(HTMLParser):
                 inside=False
                 text=''
+                canonical=''
+                canonical_seen=False
                 def __init__(self):
                     super().__init__()
                     self.links = []
                 def handle_starttag(self,tag,attrs):
                     if tag=='title':self.inside=True
+                    if tag=='link' and not self.canonical_seen:
+                        fields=dict(attrs)
+                        if 'href' in fields and canonical_relation(fields.get('rel')):
+                            self.canonical_seen=True
+                            self.canonical=fields.get('href') or ''
                     if attachments and tag == 'a' and len(self.links) < 10001:
                         self.links.extend(value for key, value in attrs if key == 'href' and value)
                 def handle_endtag(self,tag):
@@ -394,6 +411,8 @@ def website(config,cursor,fetcher,*,preview=False,attachment_validator=None):
                 def handle_data(self,data):
                     if self.inside:self.text=(self.text+data)[:256]
             title=Title();title.feed(raw.decode('utf-8-sig'))
+            if excluded_canonical(title.canonical,final):
+                pending.pop(0);seen.add(url);depths.pop(url,None);continue
             items.append({'title':title.text or final,'metadata':{'original_url':final},
                           **({'kind': 'html', 'selection': 'selected'} if attachments else {})})
             links=title.links
@@ -404,6 +423,9 @@ def website(config,cursor,fetcher,*,preview=False,attachment_validator=None):
             try:
                 page = parse_page(raw, final)
                 links = page[1]
+                declared_canonical=canonical_link(page[0])
+                if declared_canonical and excluded_canonical(declared_canonical['href'],final):
+                    pending.pop(0);seen.add(url);depths.pop(url,None);continue
                 if selected or not attachments:
                     title, body, canonical, links, metadata = extract(raw, final, options, page=page)
                     if selected:
