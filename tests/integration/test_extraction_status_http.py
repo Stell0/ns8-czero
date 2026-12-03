@@ -16,6 +16,29 @@ from test_knowledge_http import knowledge_http
 pytestmark=pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'),reason='disposable PostgreSQL required')
 
 
+def test_reindex_post_rejects_nonretained_original_before_cleanup(source_http):
+    async def check():
+        application, created = source_http
+        app, owner, *_ = application
+        actor = app.state.auth.access.resolve(app.state.auth.oidc.verify_access_token(owner))
+        async with AsyncClient(transport=ASGITransport(app=app),base_url=ORIGIN,
+                               headers={'Authorization':'Bearer '+owner}) as client:
+            response = await client.post('/api/v1/sources/upload',
+                data={'title':'Temporary source','media_type':'text/plain'},
+                files={'file':('temporary.txt',b'Temporary original')})
+            assert response.status_code == 202
+            version = response.json();created.append(version['source_id'])
+            with app.state.sources.database.engine.begin() as connection:
+                assert app.state.jobs.registry.get('source.extract').execute(connection,
+                    {'version_id':version['id']})['state'] == 'ready'
+            assert app.state.sources.versions(actor,version['source_id'])[0]['original_present']
+            denied = await client.post('/api/v1/sources/'+version['source_id']+'/reindex',
+                json={'expected_revision':1,'idempotency_key':uuid4().hex})
+            assert denied.status_code == 422
+            assert denied.json() == {'detail':'original_unavailable'}
+    asyncio.run(check())
+
+
 def test_archived_source_has_no_extraction_diagnostics(source_http):
     async def check():
         fixture,created=source_http
