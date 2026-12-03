@@ -75,6 +75,27 @@ def test_idle_deadline_cannot_be_revived(renewable):
     assert calls == []
 
 
+def test_passive_get_refreshes_provider_without_sliding_native_or_browser_idle(renewable):
+    sessions, authority, _, current, calls, _ = renewable
+    cookie = login(renewable)
+    native_id = sessions.get(cookie).native_authority_id
+
+    def deadlines():
+        with authority.access.database.engine.connect() as connection:
+            return connection.execute(text('''SELECT s.browser_idle_until,n.idle_until
+                FROM c0_sessions s JOIN c0_native_authority n ON n.id=s.native_authority_id
+                WHERE n.id=:id'''), {'id': native_id}).one()
+
+    original = deadlines()
+    current[0] += 301
+    assert sessions.get(cookie, record_activity=False).actor.is_owner
+    assert calls == ['initial-private-refresh', 'rotation-1']
+    assert deadlines() == original
+    current[0] = original[0].timestamp()
+    with pytest.raises((SessionRejected, RenewalRejected)):
+        sessions.get(cookie, record_activity=False)
+
+
 def test_provider_outage_denies_without_extending_and_recovers_before_idle(renewable):
     sessions, _, _, current, calls, failure = renewable
     cookie = login(renewable)
@@ -88,16 +109,17 @@ def test_provider_outage_denies_without_extending_and_recovers_before_idle(renew
     assert calls == ['initial-private-refresh']
 
 
-def test_confirmed_provider_rejection_is_durable_and_masks_credentials(renewable):
+@pytest.mark.parametrize('record_activity', [False, True])
+def test_confirmed_provider_rejection_is_durable_and_masks_credentials(renewable, record_activity):
     sessions, authority, _, _, calls, failure = renewable
     cookie = login(renewable)
     context = sessions.get(cookie)
     failure[0] = RenewalRejected()
     with pytest.raises(RenewalRejected):
-        sessions.get(cookie)
+        sessions.get(cookie, record_activity=record_activity)
     failure[0] = None
     with pytest.raises(RenewalRejected):
-        sessions.get(cookie)
+        sessions.get(cookie, record_activity=record_activity)
     with authority.access.database.engine.connect() as c:
         row = c.execute(text('SELECT revoked,credential FROM c0_native_authority WHERE id=:id'),
                         {'id': context.native_authority_id}).one()

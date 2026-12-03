@@ -1,11 +1,11 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 const transport = vi.hoisted(() => ({ request: vi.fn() }))
 vi.mock('axios', () => ({
   default: { create: () => transport, isAxiosError: () => false },
 }))
 import { useSession } from '../src/stores/session'
-import { ApiError } from '../src/api/client'
+import { ApiError, boundary } from '../src/api/client'
 const shared = {
   id: '11111111-1111-4111-8111-111111111111',
   name: 'Shared',
@@ -32,6 +32,57 @@ beforeEach(() => {
         }
       : { spaces: [shared] },
   }))
+})
+afterEach(() => vi.restoreAllMocks())
+
+it('rechecks after a denied request without recording browser activity', async () => {
+  const session = useSession()
+  await session.load(null)
+  expect(session.ready).toBe(true)
+  transport.request.mockClear()
+  boundary.invalidate(new ApiError(403, 'forbidden'))
+  await vi.waitFor(() => expect(session.error).toMatchObject({ status: 403 }))
+  expect(session.ready).toBe(false)
+  expect(transport.request.mock.calls).toHaveLength(2)
+  for (const [config] of transport.request.mock.calls)
+    expect(config.headers['X-C0-Session-Check']).toBe('1')
+})
+
+it('keeps verification and changed-session reload passive', async () => {
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  let changed = false
+  transport.request.mockImplementation(async ({ url, headers }) => {
+    if (changed) expect(headers['X-C0-Session-Check']).toBe('1')
+    if (url.includes('/me'))
+      return {
+        data: {
+          id: changed ? 'account-b' : 'account-a',
+          username: changed ? 'Bob' : 'Alice',
+          role: 'reader',
+          csrf_token: changed ? 'session-b' : 'session-a',
+        },
+      }
+    if (url.includes(`/spaces/${protectedSpace.id}`)) {
+      expect(headers['X-C0-Session-Match']).toBe('session-a')
+      if (changed) throw new ApiError(409, 'session_changed')
+      return { data: protectedSpace }
+    }
+    expect(headers['X-C0-Session-Match']).toBe(
+      changed ? 'session-b' : 'session-a',
+    )
+    return { data: { spaces: [protectedSpace] } }
+  })
+  const session = useSession()
+  await session.load(protectedSpace.id)
+  expect(session.ready).toBe(true)
+  transport.request.mockClear()
+  changed = true
+  await session.verify()
+  expect(session.ready).toBe(true)
+  expect(session.profile?.id).toBe('account-b')
+  expect(transport.request.mock.calls).toHaveLength(4)
+  for (const [config] of transport.request.mock.calls)
+    expect(config.headers['X-C0-Session-Check']).toBe('1')
 })
 
 it('restarts bootstrap after a changed session before the first page', async () => {

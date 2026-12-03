@@ -369,7 +369,7 @@ class SessionService:
                    'remembered': remembered})
         return cookie
 
-    def get(self, cookie: str) -> SessionContext:
+    def get(self, cookie: str, *, record_activity: bool = True) -> SessionContext:
         try:
             hashed = _digest(cookie)
         except ValueError:
@@ -386,16 +386,17 @@ class SessionService:
         if row['native_authority_id'] is not None:
             if self.authority is None:
                 raise SessionRejected()
-            self.authority.authenticate(row['native_authority_id'])
+            self.authority.authenticate(row['native_authority_id'], record_activity=record_activity)
         # Recheck after provider I/O. Logout and browser idle/absolute expiry
         # must win; delegated use of the offline authority cannot slide a cookie.
         with self.access.database.engine.begin() as connection:
-            self._context(connection, hashed)
-            connection.execute(text('''UPDATE c0_sessions
-                SET browser_idle_until=LEAST(expires_at,:now + browser_idle_seconds * interval '1 second')
-                WHERE token_hash=:token AND NOT remembered AND browser_idle_until>:now AND expires_at>:now'''),
-                {'token':hashed,'now':_date(self._now())})
             context = self._context(connection, hashed)
+            if record_activity:
+                connection.execute(text('''UPDATE c0_sessions
+                    SET browser_idle_until=LEAST(expires_at,:now + browser_idle_seconds * interval '1 second')
+                    WHERE token_hash=:token AND NOT remembered AND browser_idle_until>:now AND expires_at>:now'''),
+                    {'token':hashed,'now':_date(self._now())})
+                context = self._context(connection, hashed)
         return replace(context, actor=replace(context.actor, session_binding=SessionBinding(self, hashed)))
 
     def renew_browser(self, cookie):

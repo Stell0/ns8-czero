@@ -252,7 +252,9 @@ def install_auth_routes(app: FastAPI, auth: AppAuth | None, base_path: str) -> t
         if not cookie:
             raise HTTPException(401, "not_authenticated", headers={"WWW-Authenticate": "Bearer"})
         active = configured()
-        context = active.sessions.get(cookie)
+        passive = (not write and request.method == 'GET'
+                   and request.headers.getlist('x-c0-session-check') == ['1'])
+        context = active.sessions.get(cookie, record_activity=not passive)
         if write:
             if request.headers.get("origin") != active.oidc.config.public_origin.rstrip("/"):
                 request.state.c0_auth_reason = 'origin_rejected'
@@ -262,7 +264,7 @@ def install_auth_routes(app: FastAPI, auth: AppAuth | None, base_path: str) -> t
             except PermissionDenied:
                 request.state.c0_auth_reason = 'csrf_rejected'
                 raise
-        if context.remembered:
+        if context.remembered and not passive:
             request.state.remembered_cookie = cookie
         return RequestAccess(context.actor, context.csrf_token, remembered=context.remembered)
 
