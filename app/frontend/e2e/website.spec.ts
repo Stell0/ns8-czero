@@ -250,6 +250,181 @@ test('source replacement defaults to no original retention and retains revision 
   )
 })
 
+test('replacement keeps its source when metadata refresh fails', async ({
+  page,
+}) => {
+  await api(page, 'editor')
+  let failRefresh = false
+  let uploadBody = ''
+  await page.route(
+    (url) => url.pathname === `/api/v1/sources/${source}`,
+    (route) =>
+      route.fulfill(
+        failRefresh
+          ? { status: 503, json: { detail: 'unavailable' } }
+          : {
+              json: {
+                id: source,
+                title: 'Source manual',
+                revision: 3,
+                metadata: {},
+                deleted: false,
+              },
+            },
+      ),
+  )
+  await page.route(
+    (url) => url.pathname === `/api/v1/sources/${source}/extraction`,
+    (route) =>
+      route.fulfill({
+        json: { state: 'queued', run: null, current_available: true },
+      }),
+  )
+  await page.route('**/api/v1/sources/upload?**', async (route) => {
+    uploadBody = route.request().postData() || ''
+    await route.fulfill({
+      status: 202,
+      json: { id: version, source_id: source, state: 'queued' },
+    })
+  })
+  await page.goto(`/sources/${source}?space_id=${shared}`)
+  await page
+    .getByRole('button', { name: 'Upload replacement', exact: true })
+    .click()
+  failRefresh = true
+  await page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `/api/v1/sources/${source}` &&
+      response.status() === 503,
+  )
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'replacement.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from('# Replacement evidence'),
+  })
+  await page.getByRole('dialog').locator('button[type=submit]').click()
+  await expect
+    .poll(() => uploadBody)
+    .toContain('name="source_id"\r\n\r\n' + source)
+  expect(uploadBody).toContain('name="expected_revision"\r\n\r\n3')
+})
+
+test('replacement draft closes on close and space change', async ({ page }) => {
+  await api(page, 'editor')
+  let uploadBody = ''
+  let uploadSpace = ''
+  await page.route(
+    (url) => url.pathname === `/api/v1/sources/${source}`,
+    (route) =>
+      route.fulfill({
+        json: {
+          id: source,
+          title: 'Source manual',
+          revision:
+            new URL(route.request().url()).searchParams.get('space_id') ===
+            privateSpace
+              ? 9
+              : 3,
+          metadata: {},
+          deleted: false,
+        },
+      }),
+  )
+  await page.route('**/api/v1/sources/upload?**', async (route) => {
+    uploadBody = route.request().postData() || ''
+    uploadSpace =
+      new URL(route.request().url()).searchParams.get('space_id') || ''
+    await route.fulfill({
+      status: 202,
+      json: { id: version, source_id: source, state: 'queued' },
+    })
+  })
+  await page.goto(`/sources/${source}?space_id=${shared}`)
+  const replace = page.getByRole('button', {
+    name: 'Upload replacement',
+    exact: true,
+  })
+  await replace.click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await replace.click()
+  await page.evaluate((space) => {
+    const url = new URL(location.href)
+    url.searchParams.set('space_id', space)
+    history.pushState({}, '', url)
+    dispatchEvent(new PopStateEvent('popstate'))
+  }, privateSpace)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(
+    page.getByRole('button', { name: 'Knowledge space Protected' }),
+  ).toBeVisible()
+  await replace.click()
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'replacement.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from('# Protected replacement'),
+  })
+  await page.getByRole('dialog').locator('button[type=submit]').click()
+  await expect.poll(() => uploadSpace).toBe(privateSpace)
+  expect(uploadBody).toContain('name="source_id"\r\n\r\n' + source)
+  expect(uploadBody).toContain('name="expected_revision"\r\n\r\n9')
+})
+
+test('replacement draft closes when exact version selects another source', async ({
+  page,
+}) => {
+  await api(page, 'editor')
+  const otherSource = '66666666-6666-4666-8666-666666666666'
+  const otherVersion = '77777777-7777-4777-8777-777777777777'
+  let uploadBody = ''
+  await page.route(
+    (url) =>
+      url.pathname === `/api/v1/source-versions/${otherVersion}/full-document`,
+    (route) =>
+      route.fulfill({
+        json: {
+          id: otherSource,
+          title: 'Other source',
+          state: 'ready',
+          media_type: 'text/markdown',
+          body: '# Other published evidence',
+          metadata: {},
+          multipart: false,
+          parts: [{ source_id: otherSource, version_id: otherVersion }],
+          original_version_ids: [],
+          revision_id: otherVersion,
+          number: 1,
+          error_code: null,
+        },
+      }),
+  )
+  await page.route('**/api/v1/sources/upload?**', async (route) => {
+    uploadBody = route.request().postData() || ''
+    await route.fulfill({
+      status: 202,
+      json: { id: version, source_id: source, state: 'queued' },
+    })
+  })
+  await page.goto(`/sources/${source}?space_id=${shared}`)
+  await expect(page.locator('article')).toContainText(
+    'Original published document.',
+  )
+  await page
+    .getByRole('button', { name: 'Upload replacement', exact: true })
+    .click()
+  await page.evaluate((selectedVersion) => {
+    const url = new URL(location.href)
+    url.searchParams.set('version', selectedVersion)
+    history.pushState({}, '', url)
+    dispatchEvent(new PopStateEvent('popstate'))
+  }, otherVersion)
+  await expect(page.locator('article')).toContainText(
+    'Other published evidence',
+  )
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(uploadBody).toBe('')
+})
+
 for (const [language, theme, width, message] of [
   ['en', 'light', 1440, 'Missing or incomplete document parts'],
   ['it', 'dark', 390, 'Parti del documento mancanti o incomplete'],
