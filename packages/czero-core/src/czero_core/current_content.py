@@ -58,9 +58,12 @@ def retire_versions(connection, ids):
             SELECT space_id,'document',id,:source,:number,text_hash FROM c0_documents WHERE version_id=:id ON CONFLICT DO NOTHING'''),
             {**parameters,'source':row['source_id'],'number':row['number']})
         # Evidence links retain exact IDs but have no FK into removed content.
-        connection.execute(text('''UPDATE c0_evidence_links SET unavailable=true WHERE chunk_id IN (
-            SELECT c.id FROM c0_chunks c JOIN c0_documents d ON d.id=c.document_id WHERE d.version_id=:id)'''),parameters)
-        connection.execute(text('UPDATE c0_claims SET evidence_stale=true WHERE id IN (SELECT claim_id FROM c0_evidence_links WHERE unavailable)'))
+        connection.execute(text('''WITH retired AS (
+            UPDATE c0_evidence_links SET unavailable=true WHERE space_id=:space AND NOT unavailable AND chunk_id IN (
+                SELECT c.id FROM c0_chunks c JOIN c0_documents d ON d.id=c.document_id WHERE d.version_id=:id)
+            RETURNING space_id,claim_id)
+            UPDATE c0_claims c SET evidence_stale=true FROM retired e
+            WHERE c.space_id=e.space_id AND c.id=e.claim_id AND NOT c.evidence_stale'''),parameters)
         connection.execute(text('''UPDATE c0_annotations a SET evidence_stale=true FROM c0_annotation_revisions r
             WHERE r.annotation_id=a.id AND r.number=a.revision AND EXISTS (
                 SELECT 1 FROM jsonb_array_elements(COALESCE(r.value->'source_references','[]'::jsonb)) ref
