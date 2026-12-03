@@ -124,6 +124,7 @@ class ProjectEvidence:
             if attempt['fencing_generation']!=run['fencing_generation'] or attempt['state'] not in ('invoking','uncertain','result_saved','complete'):
                 raise self.conflict()
             queued=self._find(connection,'queue_v1',attempt['queue_id'])['data']
+            if not self._attempt_scope_current(connection,attempt,queued):raise self.conflict()
             topic=self._find(connection,'topic_v1',queued['topic_id'])['data']
             context=scope_hash(self._manifest(connection)['data']['manifest'],topic)
             return 'attempt:'+attempt_id,queued['topic_id'],queued['question'],context

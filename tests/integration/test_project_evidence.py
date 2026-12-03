@@ -8,9 +8,10 @@ from sqlalchemy import text
 from czero_core.knowledge import KnowledgeService
 from czero_core.projects import ProjectConflict
 from czero_core.project_evidence import clean_markdown
+from czero_core.project_monitoring import scope_hash
 from test_access import access
-from test_projects import project
-from test_project_workflows import setup,claim,admit,reserve,row
+from test_projects import project,topic
+from test_project_workflows import setup,claim,admit,reserve,row,reassign_adjacent
 from test_sources import sources,upload,execute
 
 
@@ -82,6 +83,49 @@ def test_real_result_readback_and_merge_recovery_use_one_attempt(evidence):
     assert row(completed,'queue_v1')['data']['status']=='complete'
     assert service.get_record(owner,'budget_v1','2026-10-25')['data']['used']==1
     assert service.get_record(owner,'result_v1','attempt:'+attempt['attempt_id'])['data']['state']=='published'
+
+
+@pytest.mark.parametrize('reassess',[False,True])
+def test_changed_anchor_rejects_real_result_save(evidence,reassess):
+    service,owner,lease,_,source,_=evidence;topic(service,owner,'other')
+    adjacent=topic(service,owner,'adjacent',classification='adjacent',anchor_ids=['anchor'],
+        direct_contribution='Synthetic adjacent scope',assessment_ref='synthetic:adjacent')
+    admit(service,owner,'stale-result',topic_id='adjacent')
+    attempt=row(reserve(service,owner,lease),'attempt_v1')['data']
+    service.invocation(owner,lease,attempt['attempt_id'],'started',idempotency_key='start-stale-result')
+    _,chunks=source()
+    reassign_adjacent(service,owner,adjacent,'other')
+    if reassess:assert admit(service,owner,'stale-result',topic_id='adjacent',anchor_ids=['other'])['outcome']=='merge'
+    with pytest.raises(ProjectConflict):save(evidence,attempt,result_data(finding(chunks[0])))
+    assert service.list_records(owner,'result_v1')==[]
+
+
+def test_reassessed_anchor_blocks_old_real_result_publication(evidence):
+    service,owner,lease,_,source,_=evidence;topic(service,owner,'other')
+    adjacent=topic(service,owner,'adjacent',classification='adjacent',anchor_ids=['anchor'],
+        direct_contribution='Synthetic adjacent scope',assessment_ref='synthetic:adjacent')
+    admit(service,owner,'old-result',topic_id='adjacent')
+    attempt=row(reserve(service,owner,lease),'attempt_v1')['data']
+    service.invocation(owner,lease,attempt['attempt_id'],'started',idempotency_key='start-old-result')
+    _,chunks=source()
+    saved=row(save(evidence,attempt,result_data(finding(chunks[0]))),'result_v1')
+    wiki=page(evidence,result_reference=saved['id'])
+    reassign_adjacent(service,owner,adjacent,'other')
+    assert admit(service,owner,'old-result',topic_id='adjacent',anchor_ids=['other'])['outcome']=='merge'
+    returned=service.invocation(owner,lease,attempt['attempt_id'],'returned',result_reference=saved['id'],
+        idempotency_key='returned-old-result')
+    assert returned['status']=='BLOCKED'
+    # Model a B-context result saved by the old A attempt before this guard existed.
+    current_topic=service.get_record(owner,'topic_v1','adjacent')['data']
+    context=scope_hash(service.get(owner)['data']['manifest'],current_topic)
+    with service.database.engine.begin() as connection:
+        connection.execute(text('''UPDATE c0_objects SET data=jsonb_set(data,'{scope_hash}',to_jsonb(CAST(:context AS text)))
+            WHERE space_id=:space AND id=CAST(:id AS uuid)'''),
+            {'space':service._space_id,'id':saved['id'],'context':context})
+    with pytest.raises(ProjectConflict):
+        service.publish_result(owner,lease,saved['id'],[wiki['content']['id']],idempotency_key='publish-old-result')
+    assert service.get_record(owner,'result_v1','attempt:'+attempt['attempt_id'])['data']['state']=='awaiting_merge'
+    assert service.get_record(owner,'queue_v1','old-result')['data']['status']=='retry_wait'
 
 
 def test_queued_extraction_and_wrong_claim_passages_cannot_be_result_evidence(evidence):

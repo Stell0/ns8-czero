@@ -111,6 +111,27 @@ def test_invoking_old_anchor_can_record_failure_without_resuming_work(project):
     assert row(failed,'queue_v1')['data']['anchor_ids']==['other']
 
 
+def test_replayed_work_receipts_do_not_authorize_old_anchor(project):
+    service,owner=setup(project);topic(service,owner,'other')
+    adjacent=topic(service,owner,'adjacent',classification='adjacent',anchor_ids=['anchor'],
+        direct_contribution='Synthetic adjacent scope',assessment_ref='synthetic:adjacent')
+    lease=claim(service,owner)
+    admit(service,owner,'replayed-anchor',topic_id='adjacent')
+    attempt=row(service.reserve(owner,lease,idempotency_key='reserve-old-anchor'),'attempt_v1')['data']
+    service.invocation(owner,lease,attempt['attempt_id'],'started',idempotency_key='start-old-anchor')
+    reassign_adjacent(service,owner,adjacent,'other')
+    assert admit(service,owner,'replayed-anchor',topic_id='adjacent',anchor_ids=['other'])['outcome']=='merge'
+    with pytest.raises(ProjectConflict):
+        service.reserve(owner,lease,idempotency_key='reserve-old-anchor')
+    with pytest.raises(ProjectConflict):
+        service.invocation(owner,lease,attempt['attempt_id'],'started',idempotency_key='start-old-anchor')
+    failed=service.invocation(owner,lease,attempt['attempt_id'],'failed',error_code='synthetic_reconciled',
+        idempotency_key='reconcile-replayed-anchor')
+    assert row(failed,'attempt_v1')['data']['state']=='failed'
+    assert service.invocation(owner,lease,attempt['attempt_id'],'failed',error_code='synthetic_reconciled',
+        idempotency_key='reconcile-replayed-anchor')==failed
+
+
 @pytest.mark.parametrize('timing',['return_before_change','return_after_change','return_after_reassessment'])
 def test_old_anchor_result_does_not_block_new_scope_reservation(project,monkeypatch,timing):
     service,owner=setup(project);topic(service,owner,'other')

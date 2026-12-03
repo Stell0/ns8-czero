@@ -102,8 +102,19 @@ class ProjectWorkflows:
         def checked(connection,current):
             run=self._lease(connection,current,lease)
             return execute(connection,current,run)
+        def replay_guard(connection,current,saved):
+            if operation=='attempt_reserve':
+                if saved.get('outcome') not in ('attempt_reserved','reservation_resumed') or saved.get('status') not in ('SAVED','ACCEPTED_PENDING_MERGE'):
+                    return
+                attempts=[row for row in saved['records'] if row.get('type_name')==PREFIX+'attempt_v1']
+                if len(attempts)!=1:raise self.conflict()
+                attempt_id=attempts[0]['data']['attempt_id']
+            else:attempt_id=payload['attempt_id']
+            attempt=self._attempt(connection,{'run_id':lease['run_id']},attempt_id)['data']
+            if not self._attempt_scope_current(connection,attempt):raise self.conflict()
         return mutate(self.database,authorize,actor,'project.'+operation,
-            {**payload,'lease':lease},key,checked,conflict=self.conflict,lock_objects=True)
+            {**payload,'lease':lease},key,checked,conflict=self.conflict,lock_objects=True,
+            authorize_replay=replay_guard if operation=='attempt_reserve' or operation=='invocation' and payload.get('state')=='started' else None)
 
     def claim_run(self,actor,workflow_type,lease_owner,config_version,*,cycle_key='',local_cycle_date='',
                   scheduled_for='',lease_seconds=300,connector_id='',idempotency_key):
@@ -496,6 +507,10 @@ class ProjectWorkflows:
         topic=self._topic_scope(connection,queue['topic_id'],one_off=queue['origin']=='user')
         return (bool(topic) and set(admission['candidate']['anchor_ids'])==set(queue['anchor_ids'])==set(topic['anchor_ids'])
             and self._lineage_allowed(connection,queue['parent_ids'],by_id if by_id is not None else {}))
+
+    def _attempt_scope_current(self,connection,attempt,queue=None):
+        if queue is None:queue=self._find(connection,'queue_v1',attempt['queue_id'])['data']
+        return set(attempt['anchor_ids'])==set(queue['anchor_ids']) and self._queue_current(connection,queue)
 
     def reserve(self,actor,lease,*,resume_attempt_id='',idempotency_key):
         if resume_attempt_id:identifier(resume_attempt_id)
