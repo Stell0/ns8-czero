@@ -161,7 +161,11 @@ export const useSession = defineStore('session', () => {
     try {
       const [me, found] = await Promise.all([
         request<Profile>('me', {}, false),
-        request<Space>(`spaces/${selected!.id}`, {}, false),
+        request<Space>(
+          `spaces/${selected!.id}`,
+          { headers: { 'X-C0-Session-Match': previous?.csrf_token || '' } },
+          false,
+        ),
       ])
       if (current !== sequence || !ready.value) return
       if (!sameAuthority(me, found, previous, selected)) await load()
@@ -179,6 +183,10 @@ export const useSession = defineStore('session', () => {
         cause instanceof StaleResponse
       )
         return
+      if (cause instanceof ApiError && cause.code === 'session_changed') {
+        await load()
+        return
+      }
       error.value = cause
     }
   }

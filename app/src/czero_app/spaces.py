@@ -92,7 +92,7 @@ def install_space_routes(app, database, auth, read_context, write_context):
         except SpaceConflict: raise HTTPException(409, 'space_conflict') from None
         except ValueError: raise HTTPException(422, 'invalid_space_request') from None
 
-    def catalogue_context(request: Request, context: RequestAccess = Depends(read_context)):
+    def session_context(request: Request, context: RequestAccess = Depends(read_context)):
         expected = request.headers.getlist('x-c0-session-match')
         if expected:
             current = context.csrf_token
@@ -103,7 +103,7 @@ def install_space_routes(app, database, auth, read_context, write_context):
 
     @app.get('/api/v1/spaces', response_model=SpacesView)
     @operation('spaces_list', 'Discover authorized spaces and effective roles; omitted content selectors use the legacy shared space.', Role.READER, SpacesView)
-    def spaces(limit: int = 100, offset: int = 0, context: RequestAccess = Depends(catalogue_context)):
+    def spaces(limit: int = 100, offset: int = 0, context: RequestAccess = Depends(session_context)):
         return invoke(service.list, context.actor, limit=limit, offset=offset)
 
     @app.post('/api/v1/spaces', response_model=SpaceView, status_code=201)
@@ -113,7 +113,7 @@ def install_space_routes(app, database, auth, read_context, write_context):
 
     @app.get('/api/v1/spaces/{space_id}', response_model=SpaceView)
     @operation('spaces_get', 'Inspect an authorized space and the current effective role.', Role.READER, SpaceView, space_field='space_id')
-    def get(space_id: UUID, context: RequestAccess = Depends(read_context)):
+    def get(space_id: UUID, context: RequestAccess = Depends(session_context)):
         return invoke(service.get, context.actor, space_id)
 
     @app.get('/api/v1/spaces/{space_id}/grants', response_model=GrantsView)
