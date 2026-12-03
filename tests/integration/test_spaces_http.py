@@ -42,6 +42,31 @@ async def create_space(client, fixture):
     return result
 
 
+def test_absent_grant_clear_http_keeps_revision_zero(space_http):
+    async def check():
+        app, owner, member, *_ = space_http[0]
+        app.state.auth.access.admit_readers = True
+        app.state.auth.access.resolve(app.state.auth.oidc.verify_access_token(member))
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                headers={'Authorization': 'Bearer ' + owner}) as client:
+            private = await create_space(client, space_http)
+            account = next(a for a in (await client.get('/api/v1/access/accounts')).json()['accounts']
+                           if a['username'] == 'member')
+            path = '/api/v1/spaces/' + private['id'] + '/grants/' + account['id']
+            request = {'role': None, 'expected_revision': 0, 'idempotency_key': uuid4().hex}
+            first = await client.put(path, json=request)
+            assert first.status_code == 200 and first.json()['revision'] == 0
+            assert (await client.put(path, json=request)).json() == first.json()
+            assert (await client.get('/api/v1/spaces/' + private['id'] + '/grants')).json() == {'grants': []}
+            created = await client.put(path, json={'role': 'reader', 'expected_revision': 0,
+                                                  'idempotency_key': uuid4().hex})
+            assert created.status_code == 200 and created.json()['revision'] == 1
+            stale = await client.put(path, json={'role': None, 'expected_revision': 0,
+                                                'idempotency_key': uuid4().hex})
+            assert stale.status_code == 409 and stale.json() == {'detail': 'space_conflict'}
+    asyncio.run(check())
+
+
 def test_catalogue_page_is_bound_to_bootstrap_browser_session(space_http, monkeypatch):
     from urllib.parse import parse_qs, urlsplit
 
