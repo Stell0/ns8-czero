@@ -42,10 +42,13 @@ for (const theme of ['light', 'dark']) {
         }),
       )
       await page.route('**/access/accounts?**', (route) =>
-        route.fulfill({ json: { accounts: [] } }),
+        route.fulfill({
+          json: { accounts: [], has_more: false, next_cursor: null },
+        }),
       )
-      await page.route(`**/spaces/${privateSpace}/grants?**`, (route) =>
-        route.fulfill({ json: { grants: [] } }),
+      await page.route(
+        `**/spaces/${privateSpace}/grants/selected?**`,
+        (route) => route.fulfill({ json: { grants: [] } }),
       )
       await page.route(`**/spaces/${privateSpace}`, (route) => {
         verified++

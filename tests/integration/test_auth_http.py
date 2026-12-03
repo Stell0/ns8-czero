@@ -99,6 +99,59 @@ def test_rest_roles_and_negative_token_authorization(application):
     asyncio.run(check())
 
 
+def test_account_pages_reach_every_persisted_account(application):
+    async def check():
+        app, owner, _, _, database, issuer = application
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                headers={'Authorization': 'Bearer ' + owner}) as client:
+            assert (await client.get('/api/v1/me')).status_code == 200
+            people = [{'id': uuid4(), 'key': uuid4(), 'issuer': issuer,
+                       'subject': f'person-{number:04d}',
+                       'username': f'person-{number:04d}',
+                       'display_name': f'Person {number:04d}'}
+                      for number in range(1001)]
+            with database.engine.begin() as connection:
+                connection.execute(text('''INSERT INTO c0_accounts
+                    (id,account_key,issuer,subject,username,display_name)
+                    VALUES (:id,:key,:issuer,:subject,:username,:display_name)'''), people)
+            old = (await client.get('/api/v1/access/accounts?limit=1000')).json()
+            assert len(old['accounts']) == 1000 and 'has_more' not in old
+            assert not any(row['username'] == 'person-1000' for row in old['accounts'])
+            seen, after = set(), None
+            renamed = max(people, key=lambda person: person['key'])
+            changed_name = False
+            while True:
+                response = await client.get('/api/v1/access/accounts', params={
+                    'page_size': 100, **({'after': after} if after else {})})
+                assert response.status_code == 200
+                page = response.json()
+                assert page['accounts']
+                ids = {row['id'] for row in page['accounts']}
+                assert not seen.intersection(ids)
+                seen.update(ids)
+                if not page['has_more']:
+                    assert page['next_cursor'] is None
+                    break
+                if not changed_name:
+                    with database.engine.begin() as connection:
+                        connection.execute(text('''UPDATE c0_accounts SET username=:username,
+                            display_name=:name WHERE id=:id'''),
+                            {'id': renamed['id'], 'username': 'person-0000',
+                             'name': 'Person 0000'})
+                    changed_name = True
+                after = page['next_cursor']
+                assert after == page['accounts'][-1]['account_key']
+            assert len(seen) == 1002
+            assert str(people[-1]['id']) in seen
+            assert str(renamed['id']) in seen
+            for params in ({'page_size': 0}, {'page_size': 101},
+                           {'page_size': 100, 'after': ''},
+                           {'page_size': 100, 'after': 'invalid'},
+                           {'after': str(uuid4())}):
+                assert (await client.get('/api/v1/access/accounts', params=params)).status_code == 422
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize('target,expected', [
     ('admin/advanced', '/admin/advanced'),
     ('wiki/33333333-3333-4333-8333-333333333333?space_id=22222222-2222-4222-8222-222222222222&revision=3',

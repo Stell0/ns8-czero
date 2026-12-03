@@ -13,10 +13,12 @@ test('unchanged grants cannot be saved', async ({ page }) => {
         accounts: [
           { id: alice, username: 'Alice', role: 'editor', is_owner: false },
         ],
+        has_more: false,
+        next_cursor: null,
       },
     }),
   )
-  await page.route(`**/spaces/${privateSpace}/grants?**`, (route) =>
+  await page.route(`**/spaces/${privateSpace}/grants/selected?**`, (route) =>
     route.fulfill({ json: { grants: [] } }),
   )
   await page.route(`**/spaces/${privateSpace}/grants/${alice}`, (route) => {
@@ -44,10 +46,12 @@ test('a dirty grant keeps its original revision across another save', async ({
           { id: alice, username: 'Alice', role: 'editor', is_owner: false },
           { id: bob, username: 'Bob', role: 'editor', is_owner: false },
         ],
+        has_more: false,
+        next_cursor: null,
       },
     }),
   )
-  await page.route(`**/spaces/${privateSpace}/grants?**`, (route) =>
+  await page.route(`**/spaces/${privateSpace}/grants/selected?**`, (route) =>
     route.fulfill({
       json: {
         grants: aliceRevision
@@ -57,6 +61,7 @@ test('a dirty grant keeps its original revision across another save', async ({
     }),
   )
   await page.route(`**/spaces/${privateSpace}/grants/*`, (route) => {
+    if (route.request().method() !== 'PUT') return route.fallback()
     const body = route.request().postDataJSON()
     const account = route.request().url().split('/').at(-1)!
     writes.push({ account, expected_revision: body.expected_revision })
@@ -91,4 +96,133 @@ test('a dirty grant keeps its original revision across another save', async ({
     { account: alice, expected_revision: 0 },
   ])
   await expect(page.getByRole('alert')).toContainText('This item changed')
+})
+
+test('a later account keeps its grant and revision across pages', async ({
+  page,
+}) => {
+  await api(page, 'admin')
+  const accounts = Array.from({ length: 1001 }, (_, index) => {
+    const id = `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`
+    return {
+      id,
+      account_key: id,
+      username: `Person ${index.toString().padStart(4, '0')}`,
+      role: 'editor',
+      is_owner: false,
+    }
+  })
+  const last = accounts.at(-1)!
+  let grantRole: string | null = 'reader'
+  let revision = 7
+  const fetched: string[][] = []
+  const writes: { account: string; role: string | null; revision: number }[] =
+    []
+  await page.route('**/access/accounts?**', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    if (!params.has('page_size'))
+      return route.fulfill({ json: { accounts: accounts.slice(0, 1000) } })
+    const limit = Number(params.get('page_size'))
+    const after = params.get('after')
+    const start = after
+      ? accounts.findIndex((item) => item.account_key === after) + 1
+      : 0
+    const rows = accounts.slice(start, start + limit)
+    const has_more = start + limit < accounts.length
+    return route.fulfill({
+      json: {
+        accounts: rows,
+        has_more,
+        next_cursor: has_more ? rows.at(-1)!.account_key : null,
+      },
+    })
+  })
+  await page.route(`**/spaces/${privateSpace}/grants/selected?**`, (route) => {
+    const ids = new URL(route.request().url()).searchParams.getAll(
+      'account_ids',
+    )
+    fetched.push(ids)
+    return route.fulfill({
+      json: {
+        grants: ids.includes(last.id)
+          ? [{ account_id: last.id, role: grantRole, revision }]
+          : [],
+      },
+    })
+  })
+  await page.route(`**/spaces/${privateSpace}/grants?**`, (route) =>
+    route.fulfill({
+      json: { grants: [{ account_id: last.id, role: grantRole, revision }] },
+    }),
+  )
+  await page.route(`**/spaces/${privateSpace}/grants/${last.id}`, (route) => {
+    const body = route.request().postDataJSON()
+    writes.push({
+      account: last.id,
+      role: body.role,
+      revision: body.expected_revision,
+    })
+    if (body.expected_revision !== revision)
+      return route.fulfill({ status: 409, json: { detail: 'space_conflict' } })
+    grantRole = body.role
+    revision++
+    return route.fulfill({
+      json: { account_id: last.id, role: grantRole, revision },
+    })
+  })
+  await page.goto(`/admin/spaces?space_id=${privateSpace}`)
+  const direct = await page.evaluate(async (path) => {
+    const response = await fetch(path)
+    return response.json()
+  }, `/api/v1/spaces/${privateSpace}/grants?limit=100`)
+  expect(direct.grants).toEqual([
+    { account_id: last.id, role: 'reader', revision: 7 },
+  ])
+  await expect(
+    page.getByRole('listitem').filter({ hasText: 'Person 0000' }),
+  ).toBeVisible()
+  for (let pageNumber = 1; pageNumber <= 10; pageNumber++) {
+    const next = page.getByRole('button', { name: 'Next', exact: true })
+    if (!(await next.isVisible())) break
+    if (pageNumber === 1) {
+      await next.focus()
+      await expect(next).toBeFocused()
+      await next.press('Enter')
+    } else await next.click()
+    await expect(
+      page.getByRole('listitem').filter({
+        hasText: `Person ${(pageNumber * 100).toString().padStart(4, '0')}`,
+      }),
+    ).toBeVisible()
+  }
+  let row = page.getByRole('listitem').filter({ hasText: 'Person 1000' })
+  await expect(row).toBeVisible()
+  let choice = row.getByRole('button', { name: /Person 1000/ })
+  await expect(choice).toContainText('Read')
+  await choice.click()
+  await page.getByRole('option', { name: 'Read and write' }).click()
+  await page.getByRole('button', { name: 'Previous', exact: true }).click()
+  await expect(
+    page.getByRole('listitem').filter({ hasText: 'Person 0900' }),
+  ).toBeVisible()
+  last.username = 'Person 0999' // A duplicate display name must not change the grant target.
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  row = page.getByRole('listitem').filter({ hasText: 'Person 0999' })
+  await expect(row).toBeVisible()
+  await expect(row).toContainText('Person 0999')
+  choice = row.getByRole('button', { name: /Person 0999/ })
+  await expect(choice).toContainText('Read and write')
+  const save = row.getByRole('button', { name: 'Save access' })
+  await save.click()
+  await expect.poll(() => writes.length).toBe(1)
+  expect(writes[0]).toEqual({ account: last.id, role: 'editor', revision: 7 })
+  await expect(save).toBeDisabled()
+  await choice.click()
+  await page.getByRole('option', { name: 'No additional grant' }).click()
+  await save.click()
+  await expect.poll(() => writes.length).toBe(2)
+  expect(writes[1]).toEqual({ account: last.id, role: null, revision: 8 })
+  await expect(save).toBeDisabled()
+  expect(fetched.every((ids) => ids.length <= 100)).toBe(true)
+  expect(fetched.at(-1)).toEqual([last.id])
 })

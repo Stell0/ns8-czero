@@ -127,6 +127,37 @@ def test_grant_revision_tombstones_replay_and_unknown_selectors_fail_closed(spac
     assert len(grants) == 1 and grants[0] == revoked
 
 
+def test_filtered_grants_keep_revision_tombstones_and_admin_scope(spaces):
+    from czero_core.api_keys import ApiKeyService
+    service, owner, _ = spaces
+    first, second = member(spaces, Role.EDITOR), member(spaces, Role.READER)
+    private = create(spaces)
+    created = service.set_grant(owner, private['id'], first.user_id, Role.EDITOR,
+                                expected_revision=0, idempotency_key=uuid4().hex)
+    other = service.set_grant(owner, private['id'], second.user_id, Role.READER,
+                              expected_revision=0, idempotency_key=uuid4().hex)
+    revoked = service.set_grant(owner, private['id'], first.user_id, None,
+                                expected_revision=created['revision'], idempotency_key=uuid4().hex)
+    assert service.list_grants(owner, private['id'], account_ids=[first.user_id]) == {'grants': [revoked]}
+    assert service.list_grants(owner, private['id'], account_ids=[second.user_id]) == {'grants': [other]}
+    assert len(service.list_grants(owner, private['id'])['grants']) == 2
+    assert service.list_grants(owner, private['id'], account_ids=[uuid4()]) == {'grants': []}
+    with pytest.raises(PermissionDenied):
+        service.list_grants(first, private['id'], account_ids=[first.user_id])
+    with pytest.raises(PermissionDenied):
+        service.list_grants(owner, uuid4(), account_ids=[first.user_id])
+    keys = ApiKeyService(service.access, client_id='fixture', client_secret='synthetic',
+                         resource='https://c0.example.test/mcp')
+    token = keys.create(owner, name='Read only', scopes={'c0:read'},
+                        space_ids=[private['id']])['key']
+    limited = keys.verify(token, resource=keys.resource).actor
+    with pytest.raises(ScopeDenied):
+        service.list_grants(limited, private['id'], account_ids=[first.user_id])
+    for ids in ([], ['invalid'], [uuid4()] * 101):
+        with pytest.raises(ValueError):
+            service.list_grants(owner, private['id'], account_ids=ids)
+
+
 def test_absent_grant_clear_is_revision_zero_noop_and_keeps_key(spaces):
     from czero_core.api_keys import ApiKeyService
     service, owner, _ = spaces

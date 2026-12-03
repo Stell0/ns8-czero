@@ -7,7 +7,7 @@ from copy import copy
 from dataclasses import replace
 from uuid import UUID, uuid4
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.exc import IntegrityError
 
 from .identity import PermissionDenied, Role
@@ -258,15 +258,26 @@ class SpaceService:
         payload = {'name': name, **({'readable_by_all': True} if readable_by_all else {})}
         return self._mutate(actor, 'space.create', payload, idempotency_key, execute)
 
-    def list_grants(self, actor, space_id, *, limit=100, offset=0):
+    def list_grants(self, actor, space_id, *, limit=100, offset=0, account_ids=None):
         _paging(limit, offset)
         identifier = space_uuid(space_id)
+        if account_ids is not None:
+            if not isinstance(account_ids, (list, tuple)) or not 1 <= len(account_ids) <= 100:
+                raise ValueError('invalid_account_ids')
+            account_ids = tuple(space_uuid(account) for account in account_ids)
         with self.database.engine.connect() as c:
             self._actor(c, actor, Role.ADMIN)
             self.authorize(c, actor, Role.ADMIN, space_id=identifier)
-            rows = c.execute(text('''SELECT * FROM c0_space_grants WHERE space_id=:space
-                ORDER BY account_id LIMIT :limit OFFSET :offset'''),
-                {'space': identifier, 'limit': limit, 'offset': offset}).mappings().all()
+            query = 'SELECT * FROM c0_space_grants WHERE space_id=:space'
+            if account_ids is not None:
+                query += ' AND account_id IN :account_ids'
+            query += ' ORDER BY account_id LIMIT :limit OFFSET :offset'
+            statement = text(query)
+            params = {'space': identifier, 'limit': limit, 'offset': offset}
+            if account_ids is not None:
+                statement = statement.bindparams(bindparam('account_ids', expanding=True))
+                params['account_ids'] = account_ids
+            rows = c.execute(statement, params).mappings().all()
             return snapshot({'grants': [dict(row) for row in rows]})
 
     def set_grant(self, actor, space_id, account_id, role, *, expected_revision, idempotency_key):
