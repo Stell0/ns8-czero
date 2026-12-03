@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport,AsyncClient
+from czero_core.identity import Role
 from czero_core.worker import Worker
 from test_auth_http import application,ORIGIN
 from test_sources_http import source_http
@@ -43,4 +44,65 @@ def test_whole_document_rest_discovery_history_original_and_archive(source_http)
             assert (await client.delete('/api/v1/sources/'+version['source_id'],params={'expected_revision':1})).status_code==200
             assert all(row['id']!=version['source_id'] for row in (await client.get('/api/v1/source-documents')).json()['documents'])
             assert (await client.get(path,params={'revision_id':version['id']})).json()['body']==body
+    asyncio.run(check())
+
+
+def test_exact_pending_replacement_never_returns_current_body(source_http):
+    async def check():
+        fixture, created = source_http
+        app, owner, member, _, database, _ = fixture
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN) as client:
+            client.headers['Authorization'] = 'Bearer ' + owner
+            old_body = b'# Original\n\nCurrent evidence.\n'
+            first = await client.post('/api/v1/sources/upload',
+                data={'title': 'Exact selection', 'media_type': 'text/markdown', 'retain_original': 'true'},
+                files={'file': ('original.md', old_body, 'text/markdown')})
+            assert first.status_code == 202
+            current = first.json()
+            created.append(current['source_id'])
+            exact = '/api/v1/source-versions/{}/full-document'
+            initial = await client.get(exact.format(current['id']))
+            assert initial.status_code == 200
+            assert initial.json()['revision_id'] == current['id']
+            assert initial.json()['state'] == 'incomplete' and initial.json()['body'] is None
+            Worker(database, app.state.jobs.registry).tick()
+            ready = await client.get(exact.format(current['id']))
+            assert ready.status_code == 200 and ready.json()['body'] == old_body.decode()
+
+            new_body = b'# Replacement\n\nPending evidence.\n'
+            replacement = await client.post('/api/v1/sources/upload',
+                data={'title': 'Exact selection', 'media_type': 'text/markdown', 'retain_original': 'true',
+                      'source_id': current['source_id'], 'expected_revision': '1'},
+                files={'file': ('replacement.md', new_body, 'text/markdown')})
+            assert replacement.status_code == 202
+            pending_id = replacement.json()['id']
+            pending = await client.get(exact.format(pending_id))
+            assert pending.status_code == 200
+            assert pending.json()['revision_id'] == pending_id
+            assert pending.json()['state'] == 'incomplete' and pending.json()['body'] is None
+            assert (await client.get(exact.format(current['id']))).json()['body'] == old_body.decode()
+            stable = await client.get('/api/v1/source-documents/' + current['source_id'])
+            assert stable.status_code == 200 and stable.json()['body'] == old_body.decode()
+            assert (await client.get('/api/v1/me',
+                headers={'Authorization': 'Bearer ' + member})).status_code == 403
+            access = app.state.auth.access
+            owner_actor = access.resolve(app.state.auth.oidc.verify_access_token(owner))
+            account = next(row for row in access.list_accounts(owner_actor) if row['username'] == 'member')
+            access.set_role(owner_actor, account['id'], Role.READER)
+            client.headers['Authorization'] = 'Bearer ' + member
+            reader_pending = await client.get(exact.format(pending_id))
+            assert reader_pending.status_code == 200
+            assert reader_pending.json()['revision_id'] == pending_id
+            assert reader_pending.json()['state'] == 'incomplete' and reader_pending.json()['body'] is None
+            assert (await client.get('/api/v1/source-versions/' + pending_id + '/original')).status_code == 404
+            assert (await client.get('/api/v1/source-versions/' + pending_id + '/document')).status_code == 404
+            client.headers['Authorization'] = 'Bearer ' + owner
+            assert (await client.get(exact.format(pending_id),
+                params={'space_id': str(uuid4())})).status_code == 403
+            assert (await client.get(exact.format(uuid4()))).status_code == 404
+
+            Worker(database, app.state.jobs.registry).tick()
+            published = await client.get(exact.format(pending_id))
+            assert published.status_code == 200 and published.json()['body'] == new_body.decode()
+            assert (await client.get(exact.format(current['id']))).status_code == 410
     asyncio.run(check())

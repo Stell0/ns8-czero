@@ -187,11 +187,11 @@ class DocumentService(SpaceBound):
             raise ContentSuperseded()
         return self._composite(connection, parent, parent, current_id)
 
-    def _single(self, connection, source, revision_id):
+    def _single(self, connection, source, revision_id, *, allow_staging=False):
         if revision_id and _uuid(revision_id)!=source['current_version_id']:
             from .current_content import check_retired
             check_retired(connection,self._space(connection),'source_version',_uuid(revision_id))
-            raise SourceNotFound()
+            if not allow_staging:raise SourceNotFound()
         version = connection.execute(text('''SELECT v.*,d.id AS document_id,d.text_hash,
             CASE WHEN octet_length(d.body)<=:maximum THEN d.body END AS body
             FROM c0_source_versions v LEFT JOIN c0_documents d ON d.space_id=v.space_id AND d.version_id=v.id
@@ -317,7 +317,7 @@ class DocumentService(SpaceBound):
         if rows:return self._read(connection,rows[0]['id'])
         # Staging may report readiness, but never exposes bytes in this reader.
         source=self._source(connection,version['source_id'])
-        result=single or self._single(connection,source,version_id if source['current_version_id']==_uuid(version_id) else None)
+        result=single or self._single(connection,source,version_id,allow_staging=True)
         part=connection.execute(text('''SELECT id FROM c0_objects WHERE space_id=:space
             AND type_name IN (:current,:history) AND data @> CAST(:identity AS jsonb) LIMIT 1'''),
             {'space':self._space(connection),'current':'c0_project_source_sync_v1','history':RECEIPT,'identity':identity}).scalar_one_or_none()
