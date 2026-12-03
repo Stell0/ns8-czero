@@ -86,7 +86,7 @@ def test_real_result_readback_and_merge_recovery_use_one_attempt(evidence):
 
 
 @pytest.mark.parametrize('reassess',[False,True])
-def test_changed_anchor_rejects_real_result_save(evidence,reassess):
+def test_changed_anchor_reconciles_real_result_without_new_scope(evidence,reassess):
     service,owner,lease,_,source,_=evidence;topic(service,owner,'other')
     adjacent=topic(service,owner,'adjacent',classification='adjacent',anchor_ids=['anchor'],
         direct_contribution='Synthetic adjacent scope',assessment_ref='synthetic:adjacent')
@@ -96,8 +96,18 @@ def test_changed_anchor_rejects_real_result_save(evidence,reassess):
     _,chunks=source()
     reassign_adjacent(service,owner,adjacent,'other')
     if reassess:assert admit(service,owner,'stale-result',topic_id='adjacent',anchor_ids=['other'])['outcome']=='merge'
-    with pytest.raises(ProjectConflict):save(evidence,attempt,result_data(finding(chunks[0])))
-    assert service.list_records(owner,'result_v1')==[]
+    saved=row(save(evidence,attempt,result_data(finding(chunks[0]))),'result_v1')
+    current_topic=service.get_record(owner,'topic_v1','adjacent')['data']
+    assert saved['data']['scope_hash']!=scope_hash(service.get(owner)['data']['manifest'],current_topic)
+    returned=service.invocation(owner,lease,attempt['attempt_id'],'returned',result_reference=saved['id'],
+        idempotency_key='returned-stale-result')
+    assert returned['status']=='BLOCKED'
+    assert row(returned,'attempt_v1')['data']['result_reference']==saved['id']
+    assert service.invocation(owner,lease,attempt['attempt_id'],'returned',result_reference=saved['id'],
+        idempotency_key='returned-stale-result')==returned
+    wiki=page(evidence,result_reference=saved['id'])
+    with pytest.raises(ProjectConflict):
+        service.publish_result(owner,lease,saved['id'],[wiki['content']['id']],idempotency_key='publish-stale-result')
 
 
 def test_reassessed_anchor_blocks_old_real_result_publication(evidence):
