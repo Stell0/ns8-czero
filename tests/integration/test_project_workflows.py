@@ -111,6 +111,40 @@ def test_invoking_old_anchor_can_record_failure_without_resuming_work(project):
     assert row(failed,'queue_v1')['data']['anchor_ids']==['other']
 
 
+@pytest.mark.parametrize('timing',['return_before_change','return_after_change','return_after_reassessment'])
+def test_old_anchor_result_does_not_block_new_scope_reservation(project,monkeypatch,timing):
+    service,owner=setup(project);topic(service,owner,'other')
+    adjacent=topic(service,owner,'adjacent',classification='adjacent',anchor_ids=['anchor'],
+        direct_contribution='Synthetic adjacent scope',assessment_ref='synthetic:adjacent')
+    lease=claim(service,owner)
+    admit(service,owner,'returned-anchor',topic_id='adjacent')
+    old=row(reserve(service,owner,lease),'attempt_v1')['data']
+    service.invocation(owner,lease,old['attempt_id'],'started',idempotency_key='start-returned-anchor')
+    if timing!='return_before_change':
+        reassign_adjacent(service,owner,adjacent,'other')
+    if timing=='return_after_reassessment':
+        assert admit(service,owner,'returned-anchor',topic_id='adjacent',anchor_ids=['other'])['outcome']=='merge'
+    # Result storage is covered separately; this isolates queue policy after validation.
+    monkeypatch.setattr(service,'_research_result',lambda *_args,**_kwargs: None)
+    result_reference=str(uuid4())
+    returned=service.invocation(owner,lease,old['attempt_id'],'returned',result_reference=result_reference,
+        idempotency_key='return-old-anchor')
+    if timing=='return_before_change':
+        assert returned['status']=='ACCEPTED_PENDING_MERGE'
+        reassign_adjacent(service,owner,adjacent,'other')
+    else:assert returned['status']=='BLOCKED'
+    if timing!='return_after_reassessment':
+        assert admit(service,owner,'returned-anchor',topic_id='adjacent',anchor_ids=['other'])['outcome']=='merge'
+    queue=service.get_record(owner,'queue_v1','returned-anchor')['data']
+    assert (queue['anchor_ids'],queue['status'],queue['result_reference'])==(['other'],'retry_wait','')
+    assert service.get_record(owner,'attempt_v1',old['attempt_id'])['data']['result_reference']==result_reference
+    with pytest.raises(ProjectConflict):
+        service.complete_research(owner,lease,old['attempt_id'],commit_references=[result_reference],
+            idempotency_key='complete-old-anchor')
+    fresh=row(reserve(service,owner,lease),'attempt_v1')['data']
+    assert (fresh['queue_id'],fresh['anchor_ids'],fresh['slot'])==('returned-anchor',['other'],2)
+
+
 def test_ordinary_budget_and_replay_do_not_replenish(project):
     service,owner=setup(project);lease=claim(service,owner)
     for index in range(7):admit(service,owner,'ordinary-'+str(index))

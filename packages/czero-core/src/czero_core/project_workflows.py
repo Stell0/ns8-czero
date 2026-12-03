@@ -437,12 +437,16 @@ class ProjectWorkflows:
                 'target_id':target['data']['stable_id'] if target else candidate['stable_id'] if disposition in ('admit','defer_capacity') else '',
                 'candidate':candidate,'config_version':manifest['data']['version'],'decided_at':now.isoformat()})
             if disposition=='merge':
-                # A fresh scope assessment may revalidate existing pending work; it
-                # never replaces causal roots, depth, attempts, result or urgency.
+                # A fresh assessment keeps causal roots, attempts, stored results
+                # and urgency; an old-scope result cannot remain the current one.
                 values=data_of(target)
                 if values['topic_id']==candidate['topic_id'] and values['status'] not in ('archived','complete'):
+                    changed=set(values['anchor_ids'])!=set(candidate['anchor_ids'])
                     values['admission_ref']=str(admission['id'])
                     values['anchor_ids']=candidate['anchor_ids']
+                    if changed and values['status']=='awaiting_merge':
+                        values.update(status='blocked' if values['attempt_count']>=config['research']['max_attempts'] else 'retry_wait',
+                            result_reference='',retry_after=now.isoformat())
                     target=self._save(connection,current,'queue_v1',values['stable_id'],values,previous=target)
                 return receipt('QUEUED',disposition,admission,target,budget)
             if disposition not in ('admit','defer_capacity'):
@@ -589,10 +593,17 @@ class ProjectWorkflows:
             allowed={'started':('reserved',),'returned':('invoking','uncertain'),
                 'uncertain':('invoking','uncertain'),'failed':('reserved','invoking','uncertain')}
             if attempt['state'] not in allowed[state]:raise self.conflict()
+            stale=False
             if state=='returned':
                 if not result_reference:raise ValueError('stored_result_required')
                 self._research_result(connection,attempt_id,result_reference)
-                queue.update(status='awaiting_merge',result_reference=result_reference,retry_after='')
+                stale=(not self._queue_current(connection,queue)
+                    or set(attempt['anchor_ids'])!=set(queue['anchor_ids']))
+                if stale:
+                    maximum=self._manifest(connection)['data']['manifest']['research']['max_attempts']
+                    queue.update(status='blocked' if queue['attempt_count']>=maximum else 'retry_wait',
+                        result_reference='',retry_after=self.clock().isoformat())
+                else:queue.update(status='awaiting_merge',result_reference=result_reference,retry_after='')
                 attempt.update(state='result_saved',result_reference=result_reference)
             elif result_reference:raise ValueError('unexpected_result_reference')
             elif state=='started':attempt['state']='invoking'
@@ -609,7 +620,7 @@ class ProjectWorkflows:
             attempt['invocation_ref']=str(observation['id'])
             saved=self._save(connection,current,'attempt_v1',attempt_id,attempt,previous=previous)
             saved_queue=self._save(connection,current,'queue_v1',queue['stable_id'],queue,previous=queue_row)
-            return receipt('ACCEPTED_PENDING_MERGE' if state=='returned' else 'BLOCKED' if state in ('failed','uncertain') else 'SAVED',
+            return receipt('ACCEPTED_PENDING_MERGE' if state=='returned' and not stale else 'BLOCKED' if state in ('returned','failed','uncertain') else 'SAVED',
                 'invocation_'+state,observation,saved,saved_queue)
         return self._workflow_mutate(actor,'invocation',payload,idempotency_key,lease,execute)
 
