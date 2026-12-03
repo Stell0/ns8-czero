@@ -10,8 +10,9 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from czero_core.current_content import ContentSuperseded
+from czero_core.api_keys import ApiKeyService
 from czero_core.annotations import AnnotationService, ContentTarget
+from czero_core.current_content import ContentSuperseded
 from czero_core.identity import Actor, PermissionDenied, Role
 from czero_core.operations import ScopeDenied
 from czero_core.wiki import KnowledgeConflict, KnowledgeNotFound
@@ -174,6 +175,57 @@ def test_source_annotations_keep_original_provenance_and_require_ready_verificat
     sources[0].delete(wiki[1], version['source_id'], expected_revision=1)
     assert annotations.get(wiki[1], target, 'verification')['target_archived']
     assert annotations.get(wiki[1], target, 'verification')['value'] == result['value']
+
+
+def test_staged_source_annotations_require_version_read_authority(spaces, sources, annotations, wiki):
+    private = create(spaces)
+    selected_sources = sources[0].in_space(private['id'])
+    selected_annotations = annotations.in_space(private['id'])
+    scoped_sources = (selected_sources, sources[1], sources[2], sources[3])
+    version = upload(scoped_sources, data=b'Unpublished source observation')
+    with selected_sources.database.engine.connect() as connection:
+        current_version = connection.execute(text('SELECT current_version_id FROM c0_sources WHERE id=:id'),
+            {'id': version['source_id']}).scalar_one()
+    assert current_version != version['id']
+    target = ContentTarget('source_version', version['id'], version['number'])
+    owner = spaces[1]
+    stored = write(selected_annotations, owner, target, 'applicability',
+                   {'status': 'unpublished', 'extensions': {'note': 'private draft'}})
+    reader = member(spaces, Role.READER)
+    editor = member(spaces, Role.EDITOR)
+    for actor, role in ((reader, Role.READER), (editor, Role.EDITOR)):
+        spaces[0].set_grant(owner, private['id'], actor.user_id, role,
+                            expected_revision=0, idempotency_key=uuid4().hex)
+
+    keys = ApiKeyService(spaces[0].access, client_id='fixture', client_secret='synthetic', resource=RESOURCE)
+    read_key = keys.create(editor, name='Staged annotation reader', scopes={'c0:read'},
+                           space_ids=[private['id']])['key']
+    delegated_editor = keys.verify(read_key, resource=RESOURCE).actor
+    assert selected_annotations.get(editor, target, 'applicability')['value'] == stored['value']
+    assert selected_annotations.history(editor, target, 'applicability')['revisions'][0]['value'] == stored['value']
+    assert selected_sources.versions(reader, version['source_id']) == []
+    for actor in (reader, delegated_editor):
+        with pytest.raises(KnowledgeNotFound):
+            selected_annotations.get(actor, target, 'applicability')
+        with pytest.raises(KnowledgeNotFound):
+            selected_annotations.history(actor, target, 'applicability')
+    with pytest.raises(KnowledgeNotFound):
+        annotations.get(reader, target, 'applicability')
+    with pytest.raises(KnowledgeNotFound):
+        selected_annotations.get(reader, ContentTarget('source_version', uuid4(), 1), 'applicability')
+
+    execute(scoped_sources, 'source.extract', version['id'])
+    assert selected_annotations.get(reader, target, 'applicability')['value'] == stored['value']
+    assert selected_annotations.history(reader, target, 'applicability')['revisions'][0]['value'] == stored['value']
+    replacement = upload(scoped_sources, data=b'Replacement source observation',
+                         source_id=version['source_id'], expected_revision=1)
+    execute(scoped_sources, 'source.extract', replacement['id'])
+    retired = selected_annotations.get(reader, target, 'applicability')
+    assert retired['value'] == stored['value'] and retired['status'] == 'stale'
+    assert retired['target_archived']
+    assert selected_annotations.history(reader, target, 'applicability')['revisions'][0]['value'] == stored['value']
+    selected_sources.delete(owner, version['source_id'], expected_revision=2)
+    assert selected_annotations.get(reader, target, 'applicability')['target_archived']
 
 
 def test_claim_annotation_targets_do_not_change_assertions_or_transfer_after_revision(knowledge, annotations, wiki):

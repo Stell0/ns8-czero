@@ -244,17 +244,34 @@ class AnnotationService(WikiService):
                 'target_current': current, 'target_archived': live is None or live['archived'],
                 'current_content_revision': live['current_revision'] if live else None}
 
+    def _read_target(self, connection, current, target):
+        if target.kind != 'source_version':
+            return
+        # Reads use one snapshot so publication cannot change between this
+        # visibility check and the annotation binding below.
+        live = self._live(connection, target)
+        if live is None or live['current_revision'] == target.revision:
+            return
+        try:
+            SourceService._read_version(self, connection, current, target.id)
+        except SourceNotFound:
+            raise KnowledgeNotFound() from None
+
     def get(self, actor, target, namespace):
         target, namespace = _target(target), _namespace(namespace)
         with self.database.engine.connect() as connection:
-            self._authorize(connection, actor)
+            connection.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
+            current = self._authorize(connection, actor)
+            self._read_target(connection, current, target)
             return snapshot(self._entry(connection, target, namespace))
 
     def history(self, actor, target, namespace, *, limit=50, offset=0):
         target, namespace = _target(target), _namespace(namespace)
         page(limit, offset)
         with self.database.engine.connect() as connection:
-            self._authorize(connection, actor)
+            connection.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
+            current = self._authorize(connection, actor)
+            self._read_target(connection, current, target)
             binding, _ = self._binding(connection, target)
             rows = connection.execute(text('''SELECT r.id,r.number,r.value,r.actor_id,r.created_at
                 FROM c0_annotations a JOIN c0_annotation_revisions r

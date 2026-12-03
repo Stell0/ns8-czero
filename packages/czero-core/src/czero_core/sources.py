@@ -632,13 +632,17 @@ class SourceService(SpaceBound):
             return {'type_name': 'chunk', 'data': data}
         def document(connection, actor, key):
             bound = self.in_space(actor.space_id) if actor.space_id is not None else self
-            bound._authorize(connection, actor)
+            current = bound._authorize(connection, actor)
             space = bound._space(connection)
             row = connection.execute(text('SELECT id,version_id,text_hash,char_length(body) AS characters FROM c0_documents WHERE space_id=:space AND id=:id'),
                 {'space': space, 'id': key}).mappings().one_or_none()
             if row is None:
                 from .current_content import check_retired
                 check_retired(connection, space, 'document', key)
+                return None
+            try:
+                bound._read_version(connection, current, row['version_id'])
+            except SourceNotFound:
                 return None
             return {'type_name': 'document', 'data': {'version_id': str(row['version_id']),
                 'text_hash': row['text_hash'], 'characters': row['characters']}}

@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import text
 
 from czero_core.identity import PermissionDenied, Role
+from czero_core.sources import SourceNotFound
 from test_auth_http import ORIGIN, application
 from test_mcp_http import RESOURCE, transport
 from test_spaces_http import space_http
@@ -137,5 +138,76 @@ def test_exact_typed_source_reference_mcp(transport, reference_generations, kind
                                 assert result.structured_content is None
                                 if not denied:
                                     assert result.meta['c0/error'] == {'code': code_or_version, 'status': status}
+
+    asyncio.run(check())
+
+
+def test_staged_document_reference_hides_metadata_until_publication(transport, space_http, monkeypatch, tmp_path):
+    app, child, _, _, _, issue, owner_token, member_token = transport
+    access, spaces = app.state.auth.access, app.state.spaces
+    owner = access.resolve(app.state.auth.oidc.verify_access_token(owner_token))
+    member_identity = app.state.auth.oidc.verify_access_token(member_token)
+    with pytest.raises(PermissionDenied):
+        access.resolve(member_identity)
+    member_id = next(row['id'] for row in access.list_accounts(owner) if row['username'] == 'member')
+    access.set_role(owner, member_id, Role.EDITOR)
+    selected = spaces.create(owner, 'Staged reference ' + uuid4().hex, idempotency_key=uuid4().hex)
+    space_http[1].append(selected['id'])
+    spaces.set_grant(owner, selected['id'], member_id, Role.READER,
+                     expected_revision=0, idempotency_key=uuid4().hex)
+    source = app.state.sources.in_space(selected['id'])
+    monkeypatch.setattr(source.originals, 'root', tmp_path / 'sources')
+    body = 'Synthetic staged body.'
+    version = source.ingest(owner, BytesIO(body.encode()), title='Staged fixture',
+                            filename='staged.txt', media_type='text/plain',
+                            metadata={'parent_external_id': 'synthetic-parent'})
+    with source.database.engine.begin() as connection:
+        extracted = app.state.jobs.registry.get('source.extract').execute(
+            connection, {'version_id': str(version['id'])})
+    assert extracted['state'] == 'ready'
+    with source.database.engine.connect() as connection:
+        assert connection.execute(text('SELECT current_version_id FROM c0_sources WHERE id=:id'),
+                                  {'id': version['source_id']}).scalar_one() is None
+    with pytest.raises(SourceNotFound):
+        source.document(access.resolve(member_identity), version['id'])
+
+    case = {'space_id': selected['id'], 'kind': 'document', 'type_name': 'document',
+            'resource_id': extracted['document_id']}
+    path = f"/api/v1/references/document/{case['resource_id']}"
+
+    async def check():
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=ORIGIN) as http:
+            reader = await http.get(path, params={'space_id': selected['id'], 'type_name': 'document'},
+                                    headers={'Authorization': 'Bearer ' + member_token})
+            owner_result = await http.get(path, params={'space_id': selected['id'], 'type_name': 'document'},
+                                          headers={'Authorization': 'Bearer ' + owner_token})
+            assert owner_result.status_code == 200
+            assert owner_result.json()['data']['version_id'] == str(version['id'])
+            assert owner_result.json()['data']['characters'] == len(body)
+            spaces.set_grant(owner, selected['id'], member_id, Role.EDITOR,
+                             expected_revision=1, idempotency_key=uuid4().hex)
+            editor = await http.get(path, params={'space_id': selected['id'], 'type_name': 'document'},
+                                    headers={'Authorization': 'Bearer ' + member_token})
+            assert editor.status_code == 200 and editor.json()['data'] == owner_result.json()['data']
+            delegated = issue(member_identity, {'c0:read'})
+            async with child.router.lifespan_context(child):
+                async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=ORIGIN,
+                        headers={'Authorization': 'Bearer ' + delegated.access_token}) as client:
+                    async with Client(streamable_http_client(RESOURCE, http_client=client), mode='auto') as sdk:
+                        scoped = await sdk.call_tool('references_get', case)
+            assert (reader.status_code, scoped.is_error) == (404, True)
+            assert reader.json() == {'detail': 'object_not_found'}
+            assert scoped.content[0].text == 'object_not_found'
+            assert scoped.structured_content is None
+            assert scoped.meta['c0/error'] == {'code': 'object_not_found', 'status': 404}
+            with source.database.engine.begin() as connection:
+                from czero_core.current_content import publish_versions
+                publish_versions(connection, [version['id']])
+            spaces.set_grant(owner, selected['id'], member_id, Role.READER,
+                             expected_revision=2, idempotency_key=uuid4().hex)
+            current = await http.get(path, params={'space_id': selected['id'], 'type_name': 'document'},
+                                     headers={'Authorization': 'Bearer ' + member_token})
+            assert current.status_code == 200
+            assert current.json()['data'] == owner_result.json()['data']
 
     asyncio.run(check())
