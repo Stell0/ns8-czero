@@ -125,7 +125,13 @@ class ProjectEvidence:
                 raise self.conflict()
             queued=self._find(connection,'queue_v1',attempt['queue_id'])['data']
             topic=self._find(connection,'topic_v1',queued['topic_id'])['data']
-            context=scope_hash(self._manifest(connection)['data']['manifest'],topic)
+            if self._attempt_scope_current(connection,attempt,queued):
+                context=scope_hash(self._manifest(connection)['data']['manifest'],topic)
+            elif attempt['state'] in ('invoking','uncertain'):
+                # Record an in-flight return against its frozen attempt, never the new topic scope.
+                context=digest(['retired_attempt_scope_v1',str(self._space_id),attempt_id,
+                    attempt['queue_id'],run['config_version'],attempt['anchor_ids']])
+            else:raise self.conflict()
             return 'attempt:'+attempt_id,queued['topic_id'],queued['question'],context
         cycle=self._monitor_row(connection,run,cycle_id)['data']
         topic=self._find(connection,'topic_v1',cycle['topic_id'])['data']
@@ -251,7 +257,7 @@ class ProjectEvidence:
             if result['run_id']!=run_row['data']['run_id'] or result['scope_hash']!=context:raise self.conflict()
             if result['attempt_id']:
                 attempt=self._attempt(connection,run_row['data'],result['attempt_id'])['data']
-                if not self._queue_current(connection,self._find(connection,'queue_v1',attempt['queue_id'])['data']):raise self.conflict()
+                if not self._attempt_scope_current(connection,attempt):raise self.conflict()
             if result['state']=='published':
                 publication=self._project_resource(connection,'result_publication_v1',result['publication_reference'])['data']
                 if publication['wiki_revision_ids']==wiki_revision_ids:
