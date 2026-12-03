@@ -115,6 +115,57 @@ def test_retention_failure_retry_and_modified_original_quarantine(sources):
     assert service.originals.path(corrupt['id']).exists()
 
 
+def test_reindex_requires_retention_even_before_original_cleanup(sources):
+    service, owner, _, _ = sources
+    temporary = upload(sources, b'Temporary original', retain_original=False)
+    execute(sources, 'source.extract', temporary['id'])
+    assert service.versions(owner, temporary['source_id'])[0]['original_present']
+    with pytest.raises(ValueError, match='original_unavailable'):
+        service.reindex(owner, temporary['source_id'], expected_revision=1, idempotency_key=uuid4().hex)
+    execute(sources, 'source.cleanup', temporary['id'])
+    with pytest.raises(ValueError, match='original_unavailable'):
+        service.reindex(owner, temporary['source_id'], expected_revision=1, idempotency_key=uuid4().hex)
+
+    retained = upload(sources, b'Retained original', retain_original=True)
+    execute(sources, 'source.extract', retained['id'])
+    replacement = service.reindex(owner, retained['source_id'], expected_revision=1, idempotency_key=uuid4().hex)
+    assert replacement['id'] != retained['id']
+
+
+@pytest.mark.parametrize(('first_media', 'next_media', 'first_retain', 'next_retain'), [
+    ('text/plain', 'text/plain', False, True),
+    ('text/plain', 'text/plain', True, False),
+    ('text/plain', 'text/markdown', True, True),
+])
+def test_equal_text_publishes_changed_source_policy(sources, first_media, next_media, first_retain, next_retain):
+    service, owner, _, _ = sources
+    first = upload(sources, b'same\n', media_type=first_media, retain_original=first_retain)
+    execute(sources, 'source.extract', first['id'])
+    replacement = upload(sources, b'same\r\n', source_id=first['source_id'], expected_revision=1,
+                         media_type=next_media, retain_original=next_retain)
+    assert replacement['id'] != first['id']
+    assert execute(sources, 'source.extract', replacement['id'])['state'] == 'ready'
+    current = service.versions(owner, first['source_id'])[0]
+    assert current['id'] == replacement['id']
+    assert current['media_type'] == next_media
+    assert current['retain_original'] == next_retain
+
+
+def test_equal_text_reuses_current_with_matching_source_policy(sources):
+    service, owner, _, _ = sources
+    first = upload(sources, b'same\n', retain_original=True)
+    execute(sources, 'source.extract', first['id'])
+    replacement = upload(sources, b'same\r\n', source_id=first['source_id'], expected_revision=1,
+                         retain_original=True)
+    assert execute(sources, 'source.extract', replacement['id'])['state'] == 'unchanged'
+    assert service.versions(owner, first['source_id'])[0]['id'] == first['id']
+
+    changed = upload(sources, b'different\n', source_id=first['source_id'], expected_revision=2,
+                     retain_original=True)
+    assert execute(sources, 'source.extract', changed['id'])['state'] == 'ready'
+    assert service.versions(owner, first['source_id'])[0]['id'] == changed['id']
+
+
 def test_extraction_rollback_and_cleanup_crash_recovery(sources, monkeypatch):
     service, owner, registry, _ = sources
     row = upload(sources)
