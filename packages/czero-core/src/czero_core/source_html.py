@@ -81,9 +81,19 @@ def parse_page(raw, url):
     return soup, links
 
 
+def canonical_relation(value):
+    tokens=value.split() if isinstance(value,str) else value or ()
+    return any(token.lower()=='canonical' for token in tokens)
+
+
+def canonical_link(soup):
+    for link in soup.find_all('link',href=True):
+        if canonical_relation(link.get('rel')):return link
+
+
 def extract(raw, url, config, *, extractor=None, page=None):
     soup, links = parse_page(raw, url) if page is None else page
-    canonical=soup.select_one('link[rel~=canonical][href]')
+    canonical=canonical_link(soup)
     canonical=boundary(normalize(canonical['href'],url),config) if canonical else url
     def partition(value):
         parsed=urlsplit(value)
