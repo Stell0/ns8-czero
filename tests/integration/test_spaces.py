@@ -127,6 +127,55 @@ def test_grant_revision_tombstones_replay_and_unknown_selectors_fail_closed(spac
     assert len(grants) == 1 and grants[0] == revoked
 
 
+def test_absent_grant_clear_is_revision_zero_noop_and_keeps_key(spaces):
+    from czero_core.api_keys import ApiKeyService
+    service, owner, _ = spaces
+    actor = member(spaces, Role.READER)
+    private = create(spaces, readable_by_all=True)
+    keys = ApiKeyService(service.access, client_id='fixture', client_secret='synthetic', resource=RESOURCE)
+    token = keys.create(actor, name='Read research', scopes={'c0:read'}, space_ids=[private['id']])['key']
+    request = {'expected_revision': 0, 'idempotency_key': uuid4().hex}
+    cleared = service.set_grant(owner, private['id'], actor.user_id, None, **request)
+    assert cleared['role'] is None and cleared['revision'] == 0
+    assert service.set_grant(owner, private['id'], actor.user_id, None, **request) == cleared
+    again = service.set_grant(owner, private['id'], actor.user_id, None,
+                              expected_revision=0, idempotency_key=uuid4().hex)
+    assert again['revision'] == 0
+    assert service.list_grants(owner, private['id'])['grants'] == []
+    assert keys.verify(token, resource=RESOURCE).actor.user_id == actor.user_id
+    created = service.set_grant(owner, private['id'], actor.user_id, Role.READER,
+                                expected_revision=0, idempotency_key=uuid4().hex)
+    assert created['revision'] == 1
+    with pytest.raises(SpaceConflict):
+        service.set_grant(owner, private['id'], actor.user_id, None,
+                          expected_revision=0, idempotency_key=uuid4().hex)
+
+
+def test_absent_grant_clear_keeps_oauth_until_a_real_change(grants):
+    tokens, _, client, owner_session, _, app, member_token = grants
+    access = tokens.access
+    access.admit_readers = True
+    member_actor = access.resolve(app.state.auth.oidc.verify_access_token(member_token))
+    native = SessionContext(member_actor, owner_session.expires_at, 'fixture-only-csrf')
+    pair = redeem(tokens, client, issue(tokens, client, native, scopes={'c0:read'}))
+    service = SpaceService(access.database, access)
+    space = service.create(owner_session.actor, 'No-op grant ' + uuid4().hex,
+                           idempotency_key=uuid4().hex, readable_by_all=True)
+    try:
+        assert tokens.verify(pair.access_token, resource=RESOURCE).actor.user_id == member_actor.user_id
+        cleared = service.set_grant(owner_session.actor, space['id'], member_actor.user_id, None,
+                                    expected_revision=0, idempotency_key=uuid4().hex)
+        assert cleared['revision'] == 0
+        assert tokens.verify(pair.access_token, resource=RESOURCE).actor.user_id == member_actor.user_id
+        service.set_grant(owner_session.actor, space['id'], member_actor.user_id, Role.READER,
+                          expected_revision=0, idempotency_key=uuid4().hex)
+        with pytest.raises(GrantRejected):
+            tokens.verify(pair.access_token, resource=RESOURCE)
+    finally:
+        with access.database.engine.begin() as c:
+            c.execute(text('DELETE FROM c0_spaces WHERE id=:id'), {'id': UUID(space['id'])})
+
+
 def test_two_administrators_cannot_overwrite_a_grant_revision(spaces):
     service, owner, _ = spaces
     admin = member(spaces, Role.ADMIN); editor = member(spaces, Role.EDITOR)

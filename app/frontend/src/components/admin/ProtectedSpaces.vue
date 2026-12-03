@@ -18,6 +18,7 @@ const session = useSession(),
   audience = ref('restricted'),
   existingAudience = ref('restricted'),
   choices = ref<Record<string, string>>({}),
+  grantRevisions = ref<Record<string, number>>({}),
   audienceRevision = ref(0)
 let observedAudience = 'restricted',
   observedSpace = ''
@@ -80,18 +81,38 @@ const { data, error, isPending, refetch } = useResource(
   },
   () => !!session.space && !session.space.shared,
 )
-const observed = new Map<string, string>()
+const observed = ref<Record<string, { role: string; revision: number }>>({})
+watch(
+  () => session.space?.id,
+  () => {
+    choices.value = {}
+    grantRevisions.value = {}
+    observed.value = {}
+  },
+  { flush: 'sync' },
+)
 watch(data, (accounts) => {
+  const nextObserved: typeof observed.value = {}
   for (const account of accounts || []) {
     const role = account.grant?.role || 'none'
+    const revision = account.grant?.revision ?? 0
     if (
-      !(account.id in choices.value) ||
-      choices.value[account.id] === observed.get(account.id)
-    )
+      !(account.id in grantRevisions.value) ||
+      choices.value[account.id] === role
+    ) {
       choices.value[account.id] = role
-    observed.set(account.id, role)
+      delete grantRevisions.value[account.id]
+    }
+    nextObserved[account.id] = { role, revision }
   }
+  observed.value = nextObserved
 })
+function chooseGrant(account: string, role: string) {
+  choices.value[account] = role
+  if (role === observed.value[account]?.role)
+    delete grantRevisions.value[account]
+  else grantRevisions.value[account] ??= observed.value[account]?.revision ?? 0
+}
 const draft = useDraftGuard([name, audience, existingAudience])
 const create = useMutation({
   mutation: async () => {
@@ -137,19 +158,27 @@ const saveAudience = useMutation({
 })
 const save = useMutation({
   mutation: async (account: string) => {
-    const old = data.value?.find((item) => item.id === account)?.grant
+    const space = session.space?.id
+    const choice = choices.value[account]
+    if (
+      !space ||
+      !observed.value[account] ||
+      choice === observed.value[account].role
+    )
+      return
     await request(
-      `spaces/${session.space!.id}/grants/${account}`,
+      `spaces/${space}/grants/${account}`,
       {
         method: 'PUT',
-        data: replay.data(`spaces/${session.space!.id}/grants/${account}`, {
-          role:
-            choices.value[account] === 'none' ? null : choices.value[account],
-          expected_revision: old?.revision || 0,
+        data: replay.data(`spaces/${space}/grants/${account}`, {
+          role: choice === 'none' ? null : choice,
+          expected_revision:
+            grantRevisions.value[account] ?? observed.value[account].revision,
         }),
       },
       false,
     )
+    if (session.space?.id !== space) return
     replay.clear()
     await refetch()
   },
@@ -218,7 +247,7 @@ const save = useMutation({
           class="flex flex-wrap items-end gap-4"
         >
           <NeListbox
-            v-model="choices[account.id]"
+            :model-value="choices[account.id]"
             :label="account.username"
             :disabled="
               account.role === 'admin' ||
@@ -232,11 +261,16 @@ const save = useMutation({
             ]"
             :no-options-label="t('common.options')"
             :optional-label="t('common.optional')"
+            @update:model-value="chooseGrant(account.id, $event)"
           /><NeButton
             v-if="account.role !== 'admin' && !account.is_owner"
             kind="secondary"
             :loading="save.isLoading.value"
-            :disabled="save.isLoading.value"
+            :disabled="
+              save.isLoading.value ||
+              !observed[account.id] ||
+              choices[account.id] === observed[account.id].role
+            "
             @click="save.mutate(account.id)"
             >{{ t('admin.grant') }}</NeButton
           >

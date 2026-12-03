@@ -293,8 +293,8 @@ class NativeWebsite:
         row='main li:has(button[aria-labelledby]):has-text("c0member") '
         self.select('c0member',choice)
         self.click('Save access',row)
-        # The actual post-save readback must settle before another revision.
-        self.run('Wait For Elements State',self.button('Save access',row),'enabled','timeout=30s')
+        # The actual post-save readback settles with the unchanged Save disabled.
+        self.run('Wait For Elements State',self.button('Save access',row),'disabled','timeout=30s')
 
     def spaces(self, module_id):
         owner_context=self.fresh();self.login()

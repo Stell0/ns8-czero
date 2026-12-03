@@ -295,6 +295,9 @@ class SpaceService:
                 {'space': identifier, 'account': account}).mappings().one_or_none()
             if (old['revision'] if old else 0) != expected_revision:
                 raise SpaceConflict()
+            if old is None and value is None:
+                return {'space_id': identifier, 'account_id': account, 'role': None,
+                        'revision': 0, 'updated_at': c.execute(text('SELECT now()')).scalar_one()}
             if old and old['role'] == value:
                 return dict(old)
             if old is None:
