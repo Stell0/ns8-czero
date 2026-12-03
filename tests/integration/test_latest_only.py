@@ -8,10 +8,12 @@ from sqlalchemy import text
 
 from czero_core.current_content import ContentSuperseded
 from czero_core.documents import DocumentService
+from czero_core.identity import PermissionDenied, Role
 from test_access import access
 from test_sources import sources,upload,execute
 from test_wiki import wiki,create_page,create_entity
 from test_knowledge import knowledge,evidence
+from test_spaces import spaces,create,member
 from test_knowledge_http import knowledge_http
 from test_auth_http import application
 from test_spaces_http import space_http
@@ -120,6 +122,48 @@ def test_claim_publication_race_invalidates_evidence_after_committed_claim(knowl
     current=service.get_claim(actor,assertion['id'])
     assert current['evidence_stale'] and current['evidence'][0]['status']=='superseded'
     assert current['evidence'][0]['body'] is None
+
+
+def test_source_retirement_only_updates_claims_with_newly_retired_evidence(spaces,knowledge):
+    claims,wiki,sources=knowledge;owner=wiki[1]
+    private=create(spaces)
+    private_sources=(sources[0].in_space(private['id']),*sources[1:])
+    private_wiki=(wiki[0].in_space(private['id']),*wiki[1:])
+    private_claims=claims.in_space(private['id'])
+
+    private_version=upload(private_sources,b'Private old evidence')
+    execute(private_sources,'source.extract',private_version['id'])
+    private_document=private_sources[0].document(owner,private_version['id'])
+    private_chunk=private_sources[0].chunks(owner,private_document['id'])[0]
+    private_entity=create_entity(private_wiki)
+    private_claim=private_claims.create_claim(owner,private_entity['id'],'fact',{'private':True},
+        evidence_chunk_ids=[str(private_chunk['id'])],metadata={'scope':'private'},idempotency_key=uuid4().hex)
+    replacement=upload(private_sources,b'Private new evidence',source_id=private_version['source_id'],expected_revision=1)
+    execute(private_sources,'source.extract',replacement['id'])
+    assert private_claims.get_claim(owner,private_claim['id'])['evidence_stale']
+
+    shared_version=upload(sources,b'Shared old evidence')
+    execute(sources,'source.extract',shared_version['id'])
+    shared_document=sources[0].document(owner,shared_version['id'])
+    shared_chunk=sources[0].chunks(owner,shared_document['id'])[0]
+    shared_entity=create_entity(wiki)
+    shared_claim=claims.create_claim(owner,shared_entity['id'],'fact',{'shared':True},
+        evidence_chunk_ids=[str(shared_chunk['id'])],idempotency_key=uuid4().hex)
+    outsider=member(spaces,Role.EDITOR)
+    with pytest.raises(PermissionDenied):
+        private_claims.get_claim(outsider,private_claim['id'])
+
+    def private_storage():
+        with claims.database.engine.connect() as connection:
+            return connection.execute(text('SELECT to_jsonb(c),c.xmin::text FROM c0_claims c WHERE c.id=:id'),
+                {'id':private_claim['id']}).one()
+
+    before=private_storage()
+    replacement=upload(sources,b'Shared new evidence',source_id=shared_version['source_id'],expected_revision=1)
+    execute(sources,'source.extract',replacement['id'])
+    assert claims.get_claim(owner,shared_claim['id'])['evidence_stale']
+    assert private_claims.get_claim(owner,private_claim['id'])['metadata']=={'scope':'private'}
+    assert private_storage()==before
 
 
 def test_exact_native_content_upgrade_verifier_uses_signed_http(knowledge_http,space_http):
