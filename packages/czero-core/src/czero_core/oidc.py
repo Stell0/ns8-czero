@@ -203,16 +203,19 @@ class OidcClient:
         if not isinstance(code, str) or not code.isascii() or not 1 <= len(code) <= 4096:
             raise TokenRejected()
         metadata = self._discovery()
+        provider_failure = None
         try:
             with self._oauth_client(background=login.background or login.remembered) as client:
                 result = client.fetch_token(metadata["token_endpoint"], grant_type="authorization_code",
                     code=code, code_verifier=login.code_verifier)
         except OAuthError as error:
-            if error.error in ('invalid_grant', 'access_denied'):
-                raise TokenRejected() from None
-            raise OidcUnavailable() from None
+            provider_failure = 'rejected' if error.error in ('invalid_grant', 'access_denied') else 'unavailable'
         except (httpx2.HTTPError, OAuth2Error, ValueError):
-            raise OidcUnavailable() from None
+            provider_failure = 'unavailable'
+        if provider_failure == 'rejected':
+            raise TokenRejected()
+        if provider_failure:
+            raise OidcUnavailable()
         try:
             verifier = self._token_verifier()
             identity = verifier.verify_id_token(result["id_token"], nonce=login.nonce, access_token=result["access_token"])

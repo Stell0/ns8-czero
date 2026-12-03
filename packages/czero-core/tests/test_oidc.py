@@ -186,6 +186,7 @@ def test_token_endpoint_errors_have_fixed_diagnostics(provider, code, error_type
     assert str(caught.value) in ('invalid_token', 'authentication_unavailable')
     assert 'PRIVATE provider detail' not in repr(caught.value)
     assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
     tokens.pop('error')
     assert client.exchange('unit-only-code', LoginSecrets(nonce, verifier)).username == 'owner'
 
@@ -197,8 +198,9 @@ def test_token_endpoint_limits_decoded_bytes_without_content_length(provider, si
     if accepted:
         assert client.exchange('unit-only-code', LoginSecrets(nonce, verifier)).username == 'owner'
     else:
-        with pytest.raises(OidcUnavailable, match='^authentication_unavailable$'):
+        with pytest.raises(OidcUnavailable, match='^authentication_unavailable$') as caught:
             client.exchange('unit-only-code', LoginSecrets(nonce, verifier))
+        assert caught.value.__cause__ is None and caught.value.__context__ is None
 
 
 def test_token_endpoint_rejects_unsolicited_compression(provider):
