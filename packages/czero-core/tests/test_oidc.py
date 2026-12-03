@@ -1,6 +1,7 @@
 # Copyright (C) 2026 C0 contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 import json
+import gzip
 import errno
 import socket
 import time
@@ -108,13 +109,29 @@ def provider():
         if request.url.path.endswith("certs"):
             return httpx2.Response(200, json={"keys": [key.as_dict(private=False)]})
         if request.url.path.endswith("token"):
+            if tokens.get('error'):
+                return httpx2.Response(400,
+                    json={'error': tokens['error'], 'error_description': 'PRIVATE provider detail'})
             body = parse_qs(request.content.decode())
             assert body["grant_type"] == ["authorization_code"]
             assert body["code_verifier"] == [verifier]
             assert body["redirect_uri"] == [ORIGIN + "/auth/callback"]
             assert request.headers["authorization"].startswith("Basic ")
-            return httpx2.Response(200, json={"access_token": tokens["Bearer"], "id_token": tokens["ID"],
-                                              "token_type": "Bearer", "expires_in": 300, **tokens.get('extra', {})})
+            result = {"access_token": tokens["Bearer"], "id_token": tokens["ID"],
+                      "token_type": "Bearer", "expires_in": 300, **tokens.get('extra', {})}
+            if tokens.get('compressed'):
+                return httpx2.Response(200, headers={'content-encoding': 'gzip'},
+                    stream=httpx2.ByteStream(gzip.compress(json.dumps(result).encode())))
+            if size := tokens.get('response_size'):
+                assert request.headers['accept-encoding'] == 'identity'
+                result['padding'] = ''
+                encoded = json.dumps(result, separators=(',', ':')).encode()
+                result['padding'] = 'x' * (size - len(encoded))
+                encoded = json.dumps(result, separators=(',', ':')).encode()
+                assert len(encoded) == size
+                return httpx2.Response(200, headers={'content-type': 'application/json'},
+                    stream=httpx2.ByteStream(encoded))
+            return httpx2.Response(200, json=result)
         return httpx2.Response(404)
     config = OidcConfig(ISSUER, "czero1", secret, ORIGIN)
     client = OidcClient(config, transport=httpx2.MockTransport(handle))
@@ -155,6 +172,42 @@ def test_exchange_validates_both_tokens_and_returned_identity(provider):
     assert client.verify_access_token(tokens["Bearer"]).account_key == identity.account_key
     with pytest.raises(TokenRejected):
         client.exchange("unit-only-code", LoginSecrets("wrong-nonce", verifier))
+
+
+@pytest.mark.parametrize('code,error_type', [
+    ('invalid_grant', TokenRejected), ('temporarily_unavailable', OidcUnavailable),
+    ('invalid_client', OidcUnavailable),
+])
+def test_token_endpoint_errors_have_fixed_diagnostics(provider, code, error_type):
+    client, _, _, nonce, verifier, tokens = provider
+    tokens['error'] = code
+    with pytest.raises(error_type) as caught:
+        client.exchange('unit-only-code', LoginSecrets(nonce, verifier))
+    assert str(caught.value) in ('invalid_token', 'authentication_unavailable')
+    assert 'PRIVATE provider detail' not in repr(caught.value)
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+    tokens.pop('error')
+    assert client.exchange('unit-only-code', LoginSecrets(nonce, verifier)).username == 'owner'
+
+
+@pytest.mark.parametrize('size,accepted', [(65536, True), (65537, False)])
+def test_token_endpoint_limits_decoded_bytes_without_content_length(provider, size, accepted):
+    client, _, _, nonce, verifier, tokens = provider
+    tokens['response_size'] = size
+    if accepted:
+        assert client.exchange('unit-only-code', LoginSecrets(nonce, verifier)).username == 'owner'
+    else:
+        with pytest.raises(OidcUnavailable, match='^authentication_unavailable$') as caught:
+            client.exchange('unit-only-code', LoginSecrets(nonce, verifier))
+        assert caught.value.__cause__ is None and caught.value.__context__ is None
+
+
+def test_token_endpoint_rejects_unsolicited_compression(provider):
+    client, _, _, nonce, verifier, tokens = provider
+    tokens['compressed'] = True
+    with pytest.raises(OidcUnavailable, match='^authentication_unavailable$'):
+        client.exchange('unit-only-code', LoginSecrets(nonce, verifier))
 
 
 @pytest.mark.parametrize("field", ["issuer", "token_endpoint", "jwks_uri", "authorization_endpoint", "end_session_endpoint"])

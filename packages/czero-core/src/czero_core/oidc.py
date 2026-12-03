@@ -11,7 +11,7 @@ import threading
 import time
 from urllib.parse import urlencode, urlsplit
 
-from authlib.integrations.httpx_client import OAuth2Client
+from authlib.integrations.httpx_client import OAuth2Client, OAuthError
 from authlib.oauth2.rfc6749.errors import OAuth2Error
 import httpx2
 
@@ -28,6 +28,28 @@ class OfflineUnavailable(ValueError):
 class OidcUnavailable(ValueError):
     def __init__(self):
         super().__init__("authentication_unavailable")
+
+
+class _BoundedTokenClient(OAuth2Client):
+    def post(self, url, **kwargs):
+        # Authlib still builds the grant and applies client authentication and
+        # response hooks; only its eager HTTPX response read is bounded here.
+        kwargs['headers'] = {**(kwargs.get('headers') or {}), 'Accept-Encoding': 'identity'}
+        with self.stream('POST', url, **kwargs) as response:
+            if response.status_code >= 500:
+                response.raise_for_status()
+            if response.headers.get('content-encoding', 'identity').lower() != 'identity':
+                raise OidcUnavailable()
+            chunks, length = [], 0
+            parts = (response.content,) if response.is_stream_consumed else response.iter_raw(chunk_size=65537)
+            for chunk in parts:
+                length += len(chunk)
+                if length > 65536:
+                    raise OidcUnavailable()
+                chunks.append(chunk)
+            return httpx2.Response(response.status_code, headers=response.headers,
+                content=b''.join(chunks), request=response.request,
+                extensions=response.extensions, history=response.history)
 
 
 def _origin(value: str) -> tuple[str, str]:
@@ -162,7 +184,7 @@ class OidcClient:
             return self._verifier
 
     def _oauth_client(self, *, background=False) -> OAuth2Client:
-        return OAuth2Client(self.config.client_id, self.config.client_secret,
+        return _BoundedTokenClient(self.config.client_id, self.config.client_secret,
             scope="openid profile offline_access" if background else "openid profile", redirect_uri=self.config.callback_uri,
             code_challenge_method="S256", timeout=3.0, follow_redirects=False, transport=self._transport)
 
@@ -181,12 +203,19 @@ class OidcClient:
         if not isinstance(code, str) or not code.isascii() or not 1 <= len(code) <= 4096:
             raise TokenRejected()
         metadata = self._discovery()
+        provider_failure = None
         try:
             with self._oauth_client(background=login.background or login.remembered) as client:
                 result = client.fetch_token(metadata["token_endpoint"], grant_type="authorization_code",
                     code=code, code_verifier=login.code_verifier)
+        except OAuthError as error:
+            provider_failure = 'rejected' if error.error in ('invalid_grant', 'access_denied') else 'unavailable'
         except (httpx2.HTTPError, OAuth2Error, ValueError):
-            raise OidcUnavailable() from None
+            provider_failure = 'unavailable'
+        if provider_failure == 'rejected':
+            raise TokenRejected()
+        if provider_failure:
+            raise OidcUnavailable()
         try:
             verifier = self._token_verifier()
             identity = verifier.verify_id_token(result["id_token"], nonce=login.nonce, access_token=result["access_token"])

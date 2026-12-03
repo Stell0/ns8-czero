@@ -61,6 +61,10 @@ def renewing_app(monkeypatch, request):
                 'token_endpoint':issuer+'/token', 'jwks_uri':issuer+'/keys',
                 'end_session_endpoint':issuer+'/logout', 'introspection_endpoint':issuer+'/check'})
         assert request.headers['authorization'].startswith('Basic ')
+        if path.endswith('/token') and state.get('token_error'):
+            code = state['token_error']
+            return httpx2.Response(400,
+                json={'error':code, 'error_description':'PRIVATE provider detail'})
         body = parse_qs(request.content.decode())
         if state['status'] != 200:
             return httpx2.Response(state['status'], json={'error':'temporarily_unavailable','error_description':'PRIVATE provider detail'})
@@ -90,6 +94,16 @@ def renewing_app(monkeypatch, request):
             result['refresh_expires_in']=state['refresh_seconds']
             context['refresh_deadline']=clock[0]+state['refresh_seconds']
             state['provider_session_until']=context['refresh_deadline']
+        if path.endswith('/token') and state.get('token_response_size'):
+            result['padding']=''
+            encoded=json.dumps(result,separators=(',',':')).encode()
+            result['padding']='x'*(state['token_response_size']-len(encoded))
+            encoded=json.dumps(result,separators=(',',':')).encode()
+            assert len(encoded)==state['token_response_size']
+            response=httpx2.Response(200,headers={'content-type':'application/json'},
+                stream=httpx2.ByteStream(encoded))
+            assert 'content-length' not in response.headers
+            return response
         return httpx2.Response(200,json=result)
     def provider(config):
         client = OidcClient(config, transport=httpx2.MockTransport(handle))
@@ -130,6 +144,48 @@ async def login(client, state):
     me = await client.get('/api/v1/me')
     assert me.status_code == 200
     return me.json()
+
+
+@pytest.mark.parametrize('code,status,reason', [
+    ('invalid_grant',401,'provider_rejected'),
+    ('temporarily_unavailable',503,'provider_unavailable'),
+])
+def test_token_provider_error_is_fixed_and_consumes_login_attempt(renewing_app, code, status, reason):
+    async def check():
+        app,_,_,state=renewing_app
+        async with OAuthBrowser(transport=ASGITransport(app=app),base_url=ORIGIN) as client:
+            started=await client.get('/auth/login')
+            fields=parse_qs(urlsplit(started.headers['location']).query)
+            state['nonce']=fields['nonce'][0]
+            state['token_error']=code
+            params={'code':'private-code','state':fields['state'][0]}
+            failed=await client.get('/auth/callback',params=params)
+            assert failed.status_code==status
+            assert reason in failed.text and 'PRIVATE provider detail' not in failed.text
+            assert client.cookies.get('c0_session') is None
+            replay=await client.get('/auth/callback',params=params)
+            assert replay.status_code==400
+            state.pop('token_error')
+            assert (await client.get('/auth/sign-in')).status_code==200
+            assert (await login(client,state))['id']
+    asyncio.run(check())
+
+
+def test_oversized_token_response_fails_before_session_creation(renewing_app):
+    async def check():
+        app,_,_,state=renewing_app
+        async with OAuthBrowser(transport=ASGITransport(app=app),base_url=ORIGIN) as client:
+            started=await client.get('/auth/login')
+            fields=parse_qs(urlsplit(started.headers['location']).query)
+            state['nonce']=fields['nonce'][0]
+            state['token_response_size']=65537
+            failed=await client.get('/auth/callback',params={'code':'private-code','state':fields['state'][0]})
+            assert failed.status_code==503 and 'provider_unavailable' in failed.text
+            assert client.cookies.get('c0_session') is None
+            state.pop('token_response_size')
+            assert (await client.get('/auth/sign-in')).status_code==200
+            assert (await login(client,state))['id']
+    asyncio.run(check())
 
 
 async def pair(client, saved, state):
