@@ -25,6 +25,7 @@ import { ApiError, request } from '../api/client'
 import {
   knowledge,
   type FullDocument,
+  type Source,
   type Version,
   type Citation,
 } from '../api/knowledge'
@@ -44,6 +45,7 @@ const offset = computed(() => Math.max(0, Number(route.query.offset) || 0))
 const query = computed(() => String(route.query.query || ''))
 const filter = ref(query.value),
   upload = ref(false),
+  replacement = ref<Source>(),
   confirm = ref(false)
 const reviewVersion = ref<Version>()
 const list = useResource(
@@ -216,12 +218,26 @@ const retryable = computed(() => {
   )
 })
 const replay = new ReplayIdentity()
-watch([id, () => session.generation], () => {
-  upload.value = false
+watch([() => route.fullPath, () => session.generation], () => {
+  closeUpload()
   confirm.value = false
   reviewVersion.value = undefined
   replay.clear()
 })
+function closeUpload() {
+  upload.value = false
+  replacement.value = undefined
+}
+function openUpload() {
+  const selected = source.data.value
+  if (
+    !session.canWrite ||
+    (id.value && (!selected || selected.id !== sourceId.value))
+  )
+    return
+  replacement.value = id.value && selected ? { ...selected } : undefined
+  upload.value = true
+}
 async function retryQueued() {
   reviewVersion.value = undefined
   await reload()
@@ -299,7 +315,7 @@ onUnmounted(() => {
   clearTimeout(timer)
 })
 async function uploaded(version: Version) {
-  upload.value = false
+  closeUpload()
   if (id.value) await reload()
   else await router.push(`/sources/${version.source_id}`)
 }
@@ -321,7 +337,7 @@ async function uploaded(version: Version) {
       <NeButton
         v-if="session.canWrite && (!id || source.data.value)"
         kind="primary"
-        @click="upload = true"
+        @click="openUpload"
         >{{ t(id ? 'sources.replace' : 'sources.upload') }}</NeButton
       >
       <NeButton
@@ -610,8 +626,8 @@ async function uploaded(version: Version) {
     </ResourceState>
     <SourceUpload
       v-if="upload && session.canWrite"
-      :source="id ? source.data.value : undefined"
-      @close="upload = false"
+      :source="replacement"
+      @close="closeUpload"
       @uploaded="uploaded"
     />
     <PdfRetry
