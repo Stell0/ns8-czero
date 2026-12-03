@@ -442,6 +442,7 @@ class ProjectWorkflows:
                 values=data_of(target)
                 if values['topic_id']==candidate['topic_id'] and values['status'] not in ('archived','complete'):
                     values['admission_ref']=str(admission['id'])
+                    values['anchor_ids']=candidate['anchor_ids']
                     target=self._save(connection,current,'queue_v1',values['stable_id'],values,previous=target)
                 return receipt('QUEUED',disposition,admission,target,budget)
             if disposition not in ('admit','defer_capacity'):
@@ -482,14 +483,15 @@ class ProjectWorkflows:
         if previous['data']['run_id']!=run['run_id']:raise self.conflict()
         return previous
 
-    def _queue_current(self,connection,queue):
+    def _queue_current(self,connection,queue,*,manifest=None,by_id=None):
         admission=connection.execute(text('''SELECT data FROM c0_objects
             WHERE space_id=:space AND id=CAST(:id AS uuid) AND type_name=:type'''),
             {'space':self._space_id,'id':queue['admission_ref'],'type':PREFIX+'admission_v1'}).scalar_one_or_none()
-        if not admission or admission['config_version']!=self._manifest(connection)['data']['version']:
+        if not admission or admission['config_version']!=(manifest or self._manifest(connection))['data']['version']:
             return False
-        return (bool(self._topic_scope(connection,queue['topic_id'],one_off=queue['origin']=='user'))
-            and self._lineage_allowed(connection,queue['parent_ids'],{}))
+        topic=self._topic_scope(connection,queue['topic_id'],one_off=queue['origin']=='user')
+        return (bool(topic) and set(admission['candidate']['anchor_ids'])==set(queue['anchor_ids'])==set(topic['anchor_ids'])
+            and self._lineage_allowed(connection,queue['parent_ids'],by_id if by_id is not None else {}))
 
     def reserve(self,actor,lease,*,resume_attempt_id='',idempotency_key):
         if resume_attempt_id:identifier(resume_attempt_id)
@@ -500,12 +502,15 @@ class ProjectWorkflows:
             if resume_attempt_id:
                 previous=self._attempt(connection,run,resume_attempt_id);attempt=data_of(previous)
                 queue=self._find(connection,'queue_v1',attempt['queue_id'])
-                if attempt['state']=='reserved' and not self._queue_current(connection,queue['data']):
+                stale=(not self._queue_current(connection,queue['data'],manifest=manifest)
+                    or set(attempt['anchor_ids'])!=set(queue['data']['anchor_ids']))
+                if stale and attempt['fencing_generation']==run['fencing_generation']:
                     return receipt('BLOCKED','scope_reassessment_required',previous,queue)
                 if attempt['state']=='invoking' and attempt['fencing_generation']!=run['fencing_generation']:
                     attempt['state']='uncertain'
                 attempt['fencing_generation']=run['fencing_generation']
                 previous=self._save(connection,current,'attempt_v1',resume_attempt_id,attempt,previous=previous)
+                if stale:return receipt('BLOCKED','scope_reassessment_required',previous,queue)
                 status='ACCEPTED_PENDING_MERGE' if attempt['state']=='result_saved' else 'BLOCKED' if attempt['state'] in ('uncertain','failed') else 'SAVED'
                 return receipt(status,'reservation_resumed',previous,queue)
             if run['workflow_type']=='daily':self._monitoring_ready(connection,run)
@@ -514,16 +519,13 @@ class ProjectWorkflows:
             try:rows=self._queue_rows(connection,active_only=True)
             except QueueInventoryBound:return receipt('BLOCKED','active_inventory_requires_review',budget)
             eligible=[];blocked=[]
+            by_id={row['data']['stable_id']:row for row in rows}
             for row in rows:
                 q=row['data']
                 if q['status'] not in ('pending','retry_wait','deferred'):continue
                 if q['attempt_count']>=config['research']['max_attempts']:continue
                 if any(q[k] and timestamp(q[k])>now for k in ('not_before','retry_after')):continue
-                admission=connection.execute(text('SELECT data FROM c0_objects WHERE id=CAST(:id AS uuid) AND space_id=:space'),
-                    {'id':q['admission_ref'],'space':self._space_id}).scalar_one()
-                if (admission['config_version']!=manifest['data']['version'] or not self._topic_scope(connection,q['topic_id'],one_off=q['origin']=='user')):
-                    continue
-                if not self._lineage_allowed(connection,q['parent_ids'],{r['data']['stable_id']:r for r in rows}):continue
+                if not self._queue_current(connection,q,manifest=manifest,by_id=by_id):continue
                 if q['status']=='deferred' and q['defer_reason'] not in ('daily_budget',''):
                     active=sum(active_work(other['data']) for other in rows)
                     if active>=config['research']['max_active_items']:continue
@@ -540,13 +542,14 @@ class ProjectWorkflows:
                 eligible.append(row)
             if not eligible:return receipt('BLOCKED','no_eligible_research',budget,*blocked[:99])
             service_counts={str(row['id']):row['served'] for row in connection.execute(text('''
-                SELECT candidate.id,COALESCE(sum((history.data->>'attempt_count')::int),0) AS served
-                FROM c0_objects candidate JOIN c0_objects history
-                    ON history.space_id=candidate.space_id AND history.type_name=candidate.type_name
+                SELECT candidate.id,count(history.id) AS served
+                FROM c0_objects candidate LEFT JOIN c0_objects history
+                    ON history.space_id=candidate.space_id AND history.type_name=:attempt_type
                     AND history.data->'anchor_ids' ?| ARRAY(SELECT jsonb_array_elements_text(candidate.data->'anchor_ids'))
                 WHERE candidate.space_id=:space AND candidate.type_name=:type
                     AND candidate.id=ANY(CAST(:ids AS uuid[])) GROUP BY candidate.id'''),
-                {'space':self._space_id,'type':PREFIX+'queue_v1','ids':[str(row['id']) for row in eligible]}).mappings()}
+                {'space':self._space_id,'type':PREFIX+'queue_v1','attempt_type':PREFIX+'attempt_v1',
+                    'ids':[str(row['id']) for row in eligible]}).mappings()}
             # Urgency always wins; ageing and per-anchor service break ordinary
             # ties without rewriting stored priority or inherited expansion depth.
             def ranking(row):
@@ -581,7 +584,8 @@ class ProjectWorkflows:
             run=run_row['data'];previous=self._attempt(connection,run,attempt_id);attempt=data_of(previous)
             queue_row=self._find(connection,'queue_v1',attempt['queue_id']);queue=data_of(queue_row)
             if attempt['fencing_generation']!=run['fencing_generation']:raise self.conflict()
-            if state=='started' and not self._queue_current(connection,queue):raise self.conflict()
+            if state=='started' and (not self._queue_current(connection,queue)
+                    or set(attempt['anchor_ids'])!=set(queue['anchor_ids'])):raise self.conflict()
             allowed={'started':('reserved',),'returned':('invoking','uncertain'),
                 'uncertain':('invoking','uncertain'),'failed':('reserved','invoking','uncertain')}
             if attempt['state'] not in allowed[state]:raise self.conflict()
@@ -615,7 +619,8 @@ class ProjectWorkflows:
             previous=self._attempt(connection,run_row['data'],attempt_id);attempt=data_of(previous)
             queue_row=self._find(connection,'queue_v1',attempt['queue_id']);queue=data_of(queue_row)
             if attempt['fencing_generation']!=run_row['data']['fencing_generation'] or attempt['state']!='result_saved':raise self.conflict()
-            if not self._queue_current(connection,queue):raise self.conflict()
+            if (not self._queue_current(connection,queue)
+                    or set(attempt['anchor_ids'])!=set(queue['anchor_ids'])):raise self.conflict()
             if not commit_references:raise ValueError('verified_commit_references_required')
             self._references(connection,commit_references)
             result=self._research_result(connection,attempt_id,attempt['result_reference'],published=True)
