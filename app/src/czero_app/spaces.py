@@ -6,7 +6,7 @@ from secrets import compare_digest
 from typing import Literal
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import QueryParams
 from starlette.responses import JSONResponse
@@ -120,6 +120,11 @@ def install_space_routes(app, database, auth, read_context, write_context):
     @operation('space_grants_list', 'Admin: inspect revisioned Reader/Editor grants. Shared policy is fixed; Admin access is implicit.', Role.ADMIN, GrantsView, space_field='space_id')
     def grants(space_id: UUID, limit: int = 100, offset: int = 0, context: RequestAccess = Depends(read_context)):
         return invoke(service.list_grants, context.actor, space_id, limit=limit, offset=offset)
+
+    @app.get('/api/v1/spaces/{space_id}/grants/selected', response_model=GrantsView)
+    def selected_grants(space_id: UUID, account_ids: list[UUID] = Query(...),
+                        context: RequestAccess = Depends(read_context)):
+        return invoke(service.list_grants, context.actor, space_id, account_ids=account_ids)
 
     @app.put('/api/v1/spaces/{space_id}/grants/{account_id}', response_model=GrantView)
     @operation('space_grants_set', 'Admin: set or revoke a space grant at its current revision (zero creates). Changes revoke affected delegated tokens; regrant cannot revive them.', Role.ADMIN, GrantView, read_only=False, space_field='space_id')
