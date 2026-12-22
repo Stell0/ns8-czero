@@ -49,10 +49,14 @@ def test_selective_context_guidance_and_stable_workflow_identity(live,browser,ro
     expected={'research','structured-research','selective-context','cross-space-navigation'}
     if effective != 'reader':
         expected |= {'knowledge-compiler', 'evidence', 'update', 'investigation', 'consolidate',
-                     'automatic-source-evidence'}
+                     'automatic-source-evidence', 'space-automation'}
     workflows=browser.locator('details[data-workflow]')
     expect(workflows).to_have_count(len(expected))
     assert set(workflows.evaluate_all("nodes => nodes.map(node => node.dataset.workflow)"))==expected
+    if effective != 'reader':
+        automation=browser.locator('details[data-workflow="space-automation"]')
+        automation.locator('summary').click()
+        expect(automation).to_contain_text('No saved setting installs a task.')
     navigation=browser.locator('details[data-workflow="cross-space-navigation"]')
     for theme in ('light','dark'):
         browser.emulate_media(color_scheme=theme)

@@ -549,7 +549,7 @@ class NativeWebsite:
             self.run('Wait For Elements State','details[data-task="status"]','visible','timeout=30s')
             self.run('Get Element Count','details[data-task]','==',2 if role=='reader' else 15)
             expected={'research','structured-research','selective-context','cross-space-navigation'}
-            if role!='reader':expected|={'knowledge-compiler','evidence','update','investigation','consolidate','automatic-source-evidence'}
+            if role!='reader':expected|={'knowledge-compiler','evidence','update','investigation','consolidate','automatic-source-evidence', 'space-automation'}
             self.run('Get Element Count','details[data-workflow]','==',len(expected))
             actual=self.browser.evaluate_javascript(None,
                 '() => Array.from(document.querySelectorAll("details[data-workflow]"), node => node.dataset.workflow)')
@@ -559,6 +559,8 @@ class NativeWebsite:
             self.run('Get Text','details[data-workflow="cross-space-navigation"]','contains','independently authorized API')
             self.run('Get Element Count','details[data-workflow="knowledge-compiler"]','==',0 if role=='reader' else 1)
             if role!='reader':
+                self.run('Click','details[data-workflow="space-automation"] summary')
+                self.run('Get Text','details[data-workflow="space-automation"]','contains','No saved setting installs a task.')
                 self.run('Click','details[data-workflow="knowledge-compiler"] summary')
                 self.run('Get Text','details[data-workflow="knowledge-compiler"]','contains','enabled policy')
                 self.run('Get Text','details[data-workflow="knowledge-compiler"]','contains','compilation_verify')
