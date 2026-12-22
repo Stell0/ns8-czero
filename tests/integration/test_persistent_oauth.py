@@ -315,3 +315,79 @@ def test_policy_change_does_not_extend_previously_consented_inactivity(persisten
 @pytest.mark.parametrize('seconds',[False,0,59,31536001,'2592000'])
 def test_connection_policy_bounds(seconds):
     with pytest.raises(ValueError):ConnectionPolicy(seconds)
+
+
+def test_overlapping_access_shares_only_inflight_native_check(persistent,monkeypatch):
+    from concurrent.futures import Future
+    from threading import Event
+    from czero_core import oauth_grants
+    f = persistent
+    pair = f['issue']()
+    entered, follower = Event(), Event()
+    check = f['authority'].check
+    class ObservedCheck(Future):
+        def result(self, *args, **kwargs):
+            follower.set()
+            return super().result(*args, **kwargs)
+    def delayed(credential):
+        entered.set()
+        assert follower.wait(5)
+        return check(credential)
+    monkeypatch.setattr(oauth_grants,'Future',ObservedCheck)
+    monkeypatch.setattr(f['authority'],'check',delayed)
+    start = len(f['calls'])
+    def verify():
+        return f['grants'].verify(pair.access_token,resource=RESOURCE)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(verify)
+        assert entered.wait(5)
+        second = pool.submit(verify)
+        assert first.result().actor.user_id == second.result().actor.user_id
+    assert len(f['calls'])==start+1
+    assert verify().actor.is_owner and len(f['calls'])==start+2
+    assert not f['grants']._active_checks
+    f['failure'][0] = RenewalUnavailable()
+    with pytest.raises(RenewalUnavailable):
+        verify()
+    assert not f['grants']._active_checks
+    f['failure'][0] = None
+    assert verify().actor.is_owner
+
+
+def test_continuous_renewal_over_one_hour_on_controlled_clock(persistent):
+    f = persistent
+    pair = f['issue']()
+    for _ in range(16):
+        for _ in range(4):
+            f['current'][0] += 60
+            current = f['grants'].verify(pair.access_token,resource=RESOURCE)
+            with f['database'].engine.connect() as c:
+                assert f['access'].checked_actor(c,current.actor).is_owner
+        old = pair
+        pair = refresh(f,pair)
+        with pytest.raises(GrantRejected):
+            f['grants'].verify(old.access_token,resource=RESOURCE)
+
+
+def test_captured_access_during_provider_outage_is_retryable(persistent):
+    f = persistent
+    token = f['issue']().access_token
+    def verify():
+        return f['grants'].verify(token, resource=RESOURCE)
+    actor = verify().actor
+    f['failure'][0] = RenewalUnavailable()
+    with pytest.raises(RenewalUnavailable):
+        verify()
+    with f['database'].engine.connect() as connection:
+        with pytest.raises(RenewalUnavailable):
+            f['access'].checked_actor(connection, actor)
+    f['failure'][0] = None
+    assert verify().actor.user_id == actor.user_id
+    with f['database'].engine.connect() as connection:
+        assert f['access'].checked_actor(connection, actor).user_id == actor.user_id
+    f['failure'][0] = RenewalRejected()
+    with pytest.raises(GrantRejected):
+        verify()
+    with f['database'].engine.connect() as connection:
+        with pytest.raises(PermissionDenied):
+            f['access'].checked_actor(connection, actor)

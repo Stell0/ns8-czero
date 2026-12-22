@@ -19,8 +19,13 @@ class Database:
             raise ValueError("A valid CZERO_DATABASE_URL is required") from None
         if parsed.drivername != "postgresql+psycopg":
             raise ValueError("C0 requires PostgreSQL with the psycopg driver")
-        self.engine = create_engine(parsed, pool_pre_ping=True, pool_size=5,
-            max_overflow=2, pool_timeout=2, hide_parameters=True,
+        size = int(os.getenv("CZERO_DB_POOL_SIZE", "16"))
+        overflow = int(os.getenv("CZERO_DB_MAX_OVERFLOW", "4"))
+        timeout = int(os.getenv("CZERO_DB_POOL_TIMEOUT", "10"))
+        if not (1 <= size <= 128 and 0 <= overflow <= 64 and 1 <= timeout <= 60):
+            raise ValueError("invalid_database_capacity")
+        self.engine = create_engine(parsed, pool_pre_ping=True, pool_size=size,
+            max_overflow=overflow, pool_timeout=timeout, hide_parameters=True,
             connect_args={"connect_timeout": 2, "options": "-c statement_timeout=5000 -c c0.content_protocol=1"})
 
     def health(self) -> dict[str, str]:

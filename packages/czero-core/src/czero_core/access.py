@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 
 from .database import Database
-from .identity import Actor, PermissionDenied, Role, VerifiedIdentity
+from .identity import Actor, CredentialRejected, PermissionDenied, Role, VerifiedIdentity
 from .spaces import require_scope
 
 
@@ -107,7 +107,7 @@ class AccessService:
             try:
                 delegated = actor.delegation.validate(connection)
             except GrantRejected:
-                raise PermissionDenied() from None
+                raise CredentialRejected() from None
             if delegated.actor.user_id != current.user_id or delegated.issuer != self.issuer:
                 raise PermissionDenied()
             current = replace(current, delegation=actor.delegation,
@@ -120,7 +120,7 @@ class AccessService:
             try:
                 row = actor.api_key_binding.validate(connection)
             except TokenRejected:
-                raise PermissionDenied() from None
+                raise CredentialRejected() from None
             if row['account_id'] != current.user_id or actor.api_key_binding.service.access.issuer != self.issuer:
                 raise PermissionDenied()
             personal_editor = current.personal_editor and connection.execute(text('''SELECT EXISTS(
