@@ -31,13 +31,13 @@ def test_result_limit_is_byte_bounded_and_does_not_truncate_evidence():
         _json({'value':'x' * MAX_RESPONSE_BYTES})
 
 
-def test_transport_concurrency_rejects_ninth_without_queueing():
+def test_transport_queues_one_burst_and_bounds_overload():
     async def check():
         release, full = asyncio.Event(), asyncio.Event()
         active = [0]
         async def app(scope, receive, send):
             active[0] += 1
-            if active[0] == 8:
+            if active[0] == 32:
                 full.set()
             await release.wait()
             await JSONResponse({'ok':True})(scope, receive, send)
@@ -51,10 +51,12 @@ def test_transport_concurrency_rejects_ninth_without_queueing():
                 messages.append(message)
             await limited(scope, receive, send)
             return messages
-        tasks = [asyncio.create_task(request()) for _ in range(8)]
+        tasks = [asyncio.create_task(request()) for _ in range(64)]
         await asyncio.wait_for(full.wait(), timeout=5)
         rejected = await request()
+        assert active[0] == 32
         assert rejected[0]['status'] == 503
+        assert (b'retry-after', b'5') in rejected[0]['headers']
         assert rejected[1]['body'] == b'{"error":"server_busy"}'
         assert (b'cache-control', b'no-store') in rejected[0]['headers']
         release.set()
@@ -105,4 +107,29 @@ def test_unavailable_after_pending_sdk_error_keeps_service_failure_response():
         await TransportLimits(app)({'type':'http','method':'POST','path':'/mcp'},receive,send)
         assert len(messages)==2 and messages[0]['status']==503
         assert messages[1]['body']==b'{"error":"service_unavailable"}'
+    asyncio.run(check())
+
+
+def test_queue_timeout_and_cancellation_release_admission(monkeypatch):
+    monkeypatch.setenv('CZERO_MCP_CONCURRENCY', '1')
+    monkeypatch.setenv('CZERO_MCP_QUEUE', '1')
+    monkeypatch.setenv('CZERO_MCP_WAIT_SECONDS', '0.02')
+    async def check():
+        ready = asyncio.Event()
+        async def hold(*_):
+            ready.set()
+            await asyncio.Event().wait()
+        limited = TransportLimits(hold)
+        messages = []
+        async def send(message):
+            messages.append(message)
+        scope = {'type':'http'}
+        held = asyncio.create_task(limited(scope, None, send))
+        await ready.wait()
+        await limited(scope, None, send)
+        assert messages[0]['status'] == 503
+        held.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await held
+        assert not limited.capacity.locked() and not limited.admission.locked()
     asyncio.run(check())

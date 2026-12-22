@@ -20,7 +20,7 @@ REASONS = frozenset({
     'origin_rejected', 'draft_mismatch', 'draft_unavailable', 'grant_limit', 'completed',
     'metadata_changed', 'metadata_rejected', 'refresh_replay', 'rotation_limit', 'native_authority_rejected',
     'grant_rejected', 'credential_rejected', 'dependency_unavailable', 'discovery_challenge',
-    'code_exchanged', 'refresh_rotated', 'onboarding_unavailable', 'tool_error',
+    'code_exchanged', 'refresh_rotated', 'onboarding_unavailable', 'tool_error', 'server_busy', 'permission_denied', 'insufficient_scope',
 })
 
 

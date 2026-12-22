@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Explicit delegated grants for trusted consent and OAuth transport adapters."""
 import base64
+from concurrent.futures import Future
+from threading import Lock
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
@@ -124,6 +126,8 @@ class OAuthGrantService:
         self.resource = resource
         self._now = now
         self.authority = authority
+        self._active_checks = {}
+        self._checks_lock = Lock()
         if authority is not None:
             from .renewal import NativeAuthorityService
             if (not isinstance(authority, NativeAuthorityService) or authority.access is not access
@@ -159,6 +163,32 @@ class OAuthGrantService:
             return None
         # Prior issued generations identify replay, never authorization.
         return {'grant_id': grant['id'], 'consumed': True, 'expires_at': grant['idle_until']}
+
+    def _check_access_authority(self, identifier):
+        """Share only overlapping provider I/O, never a token, grant or actor.
+
+        Each caller still validates its own token before and after the provider
+        check. Code exchanges and refresh rotations are never combined.
+        """
+        with self._checks_lock:
+            check = self._active_checks.get(identifier)
+            if check is None:
+                check = self._active_checks[identifier] = Future()
+                leader = True
+            else:
+                leader = False
+        if not leader:
+            return check.result()
+        try:
+            self.authority.authenticate(identifier, record_activity=False)
+        except BaseException as error:
+            check.set_exception(error)
+            raise
+        else:
+            check.set_result(None)
+        finally:
+            with self._checks_lock:
+                del self._active_checks[identifier]
 
     def _prepare(self, value, kind, client_id, resource):
         # Provider work precedes the grant transaction/locks. Captured Core
@@ -203,7 +233,10 @@ class OAuthGrantService:
                 raise GrantRejected()
             from .renewal import RenewalRejected
             try:
-                self.authority.authenticate(row['native_authority_id'], record_activity=False)
+                if kind == 'access':
+                    self._check_access_authority(row['native_authority_id'])
+                else:
+                    self.authority.authenticate(row['native_authority_id'], record_activity=False)
             except RenewalRejected:
                 raise GrantRejected('native_authority_rejected') from None
             return row

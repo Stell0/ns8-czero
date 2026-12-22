@@ -57,6 +57,19 @@ describe('access boundary', () => {
     )
     expect(localStorage.length).toBe(0)
   })
+  it('retries one transient GET and never replays a write', async () => {
+    const busy = { response: { status: 503, headers: { 'retry-after': '0' } } }
+    transport.request
+      .mockRejectedValueOnce(busy)
+      .mockResolvedValueOnce({ data: 'available' })
+    await expect(request('wiki/pages')).resolves.toBe('available')
+    expect(transport.request).toHaveBeenCalledTimes(2)
+    transport.request.mockRejectedValueOnce(busy)
+    await expect(
+      request('space/automation', { method: 'PUT' }),
+    ).rejects.toMatchObject({ status: 503 })
+    expect(transport.request).toHaveBeenCalledTimes(3)
+  })
   it('clears protected observers on access loss', async () => {
     const cleared = vi.fn(),
       release = boundary.onClear(cleared)

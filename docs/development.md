@@ -106,6 +106,31 @@ REST/MCP knowledge tools. Retain stopped restores and previous image identities;
 never automatically roll an application back after a possible data migration.
 Run focused hosting/backup tests and full native lifecycle acceptance.
 
+### MCP capacity and connection diagnostics
+
+The HTTP transport admits up to `CZERO_MCP_CONCURRENCY` active requests (32)
+plus `CZERO_MCP_QUEUE` waiters (32) per process. Waiting is bounded by
+`CZERO_MCP_WAIT_SECONDS` (5). A full or expired queue returns HTTP 503
+`server_busy` with Retry-After. The ordinary SQL pool size is
+`CZERO_DB_POOL_SIZE` (16), with `CZERO_DB_MAX_OVERFLOW` (4) and
+`CZERO_DB_POOL_TIMEOUT` (10 seconds). Size all processes against the actual
+PostgreSQL connection limit and memory budget. MCP limits simultaneous database
+users to the ordinary pool capacity, leaving overflow for other requests.
+
+Match the request ID across the proxy, HTTP response and C0 logs. Separate
+the handshake HTTP status from `c0/error` in a successful HTTP tool envelope.
+A missing bearer can cause the expected discovery challenge. Invalid credentials
+require checking the grant lifecycle. For insufficient scope, verify the approved
+app and current consent. For denied access, verify the role and exact space.
+For a transient read failure, honor Retry-After and retry once. Reconcile
+uncertain writes and refresh outcomes before attempting another operation.
+Never log tokens or prompts.
+
+For a disposable load run with the local verification environment, use
+`CZERO_MCP_LOAD_CALLS=10000 python -m pytest -qs tests/integration/test_mcp_http.py::test_concurrent_reads_verify_once_per_http_request`.
+This exercises the local ASGI stack and PostgreSQL. Verify the actual external
+connector, proxy and identity provider separately across an unattended renewal.
+
 ### Identity and access
 
 Follow [workspace access](workspace-access.md) and [API-key contracts](api-keys.md).

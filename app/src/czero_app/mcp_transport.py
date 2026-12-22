@@ -9,10 +9,11 @@ import asyncio
 from functools import partial
 import json
 import logging
+import os
 import re
 from urllib.parse import urlsplit
 
-from anyio import to_thread
+from anyio import CapacityLimiter, to_thread
 from .context_errors import CONTEXT_OPERATIONS,mcp_context_error
 from fastapi import HTTPException
 from mcp.server import Server
@@ -23,11 +24,15 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.exceptions import MCPError
 from mcp import types
-from pydantic import AnyHttpUrl, Field
+from pydantic import AnyHttpUrl, Field, PrivateAttr
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import JSONResponse
 
 from czero_core.identity import PermissionDenied, TokenRejected
+try:
+    from czero_core.identity import CredentialRejected
+except ImportError:  # Older released Core reports these as permission denials.
+    CredentialRejected = TokenRejected
 from czero_core.oauth_grants import GrantRejected
 from czero_core.renewal import RenewalUnavailable
 from czero_app.auth_events import mark
@@ -54,6 +59,8 @@ RESOURCES = {
 
 class PrivateAccessToken(AccessToken):
     token: str = Field(repr=False)
+    # Private to this SDK request and never serialized in claims or logs.
+    _principal: object = PrivateAttr(default=None)
 
 
 class TransportUnavailable(Exception):
@@ -105,7 +112,13 @@ async def oauth_tool_metadata(ctx, call_next):
 class TransportLimits:
     def __init__(self, app):
         self.app = app
-        self.capacity = asyncio.BoundedSemaphore(8)
+        active = int(os.getenv('CZERO_MCP_CONCURRENCY', '32'))
+        queued = int(os.getenv('CZERO_MCP_QUEUE', '32'))
+        self.timeout = float(os.getenv('CZERO_MCP_WAIT_SECONDS', '5'))
+        if not (1 <= active <= 256 and 0 <= queued <= 512 and 0 < self.timeout <= 30):
+            raise ValueError('invalid_mcp_capacity')
+        self.capacity = asyncio.BoundedSemaphore(active)
+        self.admission = asyncio.BoundedSemaphore(active + queued)
 
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http':
@@ -142,13 +155,24 @@ class TransportLimits:
                 bad_start = None
                 return
             await send(message)
-        if self.capacity.locked():
-            return await JSONResponse({'error': 'server_busy'}, status_code=503)(scope, receive, private_send)
-        async with self.capacity:
+        async def unavailable(code):
+            mark('server_busy' if code == 'server_busy' else 'dependency_unavailable')
+            await JSONResponse({'error': code}, status_code=503,
+                headers={'Retry-After': '5'})(scope, receive, private_send)
+        if self.admission.locked():
+            return await unavailable('server_busy')
+        async with self.admission:
+            try:
+                async with asyncio.timeout(self.timeout):
+                    await self.capacity.acquire()
+            except TimeoutError:
+                return await unavailable('server_busy')
             try:
                 await self.app(scope, receive, private_send)
             except TransportUnavailable:
-                await JSONResponse({'error': 'service_unavailable'}, status_code=503)(scope, receive, private_send)
+                await unavailable('service_unavailable')
+            finally:
+                self.capacity.release()
 
 
 def create_mcp_app(registry, grants, *, issuer_url, api_keys=None, features=None):
@@ -159,10 +183,16 @@ def create_mcp_app(registry, grants, *, issuer_url, api_keys=None, features=None
     if issuer_url != parsed.scheme + '://' + parsed.netloc + '/oauth':
         raise ValueError('invalid_mcp_issuer')
 
+    # Limit simultaneous MCP database users to the ordinary pool capacity.
+    # Overflow stays available to non-MCP callers (token rotation, readiness).
+    database = getattr(getattr(grants, 'access', None), 'database', None)
+    pool = getattr(getattr(database, 'engine', None), 'pool', None)
+    database_slots = CapacityLimiter(pool.size() if hasattr(pool, 'size') else 16)
+
     async def verified(value):
         try:
             verifier = api_keys if value.startswith('c0k_') and len(value) != 43 and api_keys is not None else grants
-            return await to_thread.run_sync(partial(verifier.verify, value, resource=resource))
+            return await to_thread.run_sync(partial(verifier.verify, value, resource=resource), limiter=database_slots)
         except (SQLAlchemyError, RenewalUnavailable):
             raise TransportUnavailable() from None
 
@@ -174,29 +204,32 @@ def create_mcp_app(registry, grants, *, issuer_url, api_keys=None, features=None
             except (GrantRejected, TokenRejected, PermissionDenied) as error:
                 mark(getattr(error, 'reason', 'credential_rejected'))
                 return None
-            return PrivateAccessToken(token=value, client_id=current.client_id,
+            token = PrivateAccessToken(token=value, client_id=current.client_id,
                 subject=str(current.actor.user_id), scopes=sorted(current.scopes),
                 expires_at=int(current.expires_at.timestamp()) if current.expires_at else None, resource=resource,
                 claims={'iss': issuer_url})
+            token._principal = current
+            return token
 
-    async def principal():
+    def principal():
         token = get_access_token()
-        if token is None:
+        if not isinstance(token, PrivateAccessToken) or token._principal is None:
             raise PermissionDenied()
-        # Revocation/expiry is checked again at the operation boundary.
-        return await verified(token.token)
+        # Core validates the bound token, expiry and membership again inside
+        # each operation transaction. No second provider call is necessary.
+        return token._principal
 
     async def describe(*, include_scope_upgrades=False):
-        current = await principal()
+        current = principal()
         # Discovery may show a role-eligible operation requiring fresh consent.
         # Execution and resource discovery always use the token's actual scopes.
         scopes = SCOPES if include_scope_upgrades and getattr(current.actor, 'api_key_binding', None) is None else current.scopes
-        return await to_thread.run_sync(partial(registry.describe, current.actor, scopes=scopes))
+        return await to_thread.run_sync(partial(registry.describe, current.actor, scopes=scopes), limiter=database_slots)
 
     async def execute(name, arguments):
-        current = await principal()
+        current = principal()
         return await to_thread.run_sync(partial(registry.execute, name, current.actor,
-            arguments, scopes=current.scopes))
+            arguments, scopes=current.scopes), limiter=database_slots)
 
     async def tools(ctx, params):
         return types.ListToolsResult(tools=[types.Tool(name=item['name'], description=item['description'],
@@ -210,7 +243,7 @@ def create_mcp_app(registry, grants, *, issuer_url, api_keys=None, features=None
     async def call(ctx, params):
         is_api_key = False
         try:
-            is_api_key = getattr((await principal()).actor, 'api_key_binding', None) is not None
+            is_api_key = getattr(principal().actor, 'api_key_binding', None) is not None
             result = await execute(params.name, params.arguments or {})
             encoded = _json(result)
             return types.CallToolResult(content=[types.TextContent(type='text', text=encoded)],
@@ -222,11 +255,12 @@ def create_mcp_app(registry, grants, *, issuer_url, api_keys=None, features=None
                 'error="insufficient_scope", error_description="Additional OAuth scope is required", '
                 f'scope="{error.scope}"')
             metadata = {'mcp/www_authenticate':[challenge]} if not is_api_key else {}
-            if params.name in REFERENCE_OPERATIONS | KNOWLEDGE_OPERATIONS | SPACE_OPERATIONS | PROJECT_OPERATIONS | CONTEXT_OPERATIONS | COMPILATION_OPERATIONS:
-                metadata['c0/error'] = {'code':'insufficient_scope', 'status':403}
+            metadata['c0/error'] = {'code':'insufficient_scope', 'status':403}
             return types.CallToolResult(is_error=True,
                 content=[types.TextContent(type='text', text='insufficient_scope')], meta=metadata)
-        except (PermissionDenied, GrantRejected, TokenRejected):
+        except (GrantRejected, TokenRejected, CredentialRejected):
+            message, status = 'invalid_token', 401
+        except PermissionDenied:
             message, status = 'permission_denied', 403
         except AutomaticSourceError as error:
             return types.CallToolResult(is_error=True,
@@ -264,7 +298,7 @@ def create_mcp_app(registry, grants, *, issuer_url, api_keys=None, features=None
         except Exception as error:
             logging.getLogger('czero.mcp').error('Operation failed (%s)', type(error).__name__)
             message, status = 'service_unavailable', 503
-        metadata = {'c0/error':{'code':message, 'status':status}} if params.name in REFERENCE_OPERATIONS | KNOWLEDGE_OPERATIONS | SPACE_OPERATIONS | PROJECT_OPERATIONS | CONTEXT_OPERATIONS | COMPILATION_OPERATIONS else None
+        metadata = {'c0/error':{'code':message, 'status':status}}
         return types.CallToolResult(is_error=True, content=[types.TextContent(type='text', text=message)], meta=metadata)
 
     tool_counts = module_tool_counts()
@@ -276,7 +310,10 @@ def create_mcp_app(registry, grants, *, issuer_url, api_keys=None, features=None
         request = ctx.request
         reference = getattr(getattr(request, 'state', None), 'c0_request_id', None)
         if result.is_error and reference:
-            mark('tool_error')
+            code = (result.meta.get('c0/error') or {}).get('code')
+            mark({'invalid_token':'credential_rejected', 'permission_denied':'permission_denied',
+                  'insufficient_scope':'insufficient_scope', 'service_unavailable':'dependency_unavailable'
+                  }.get(code, 'tool_error'))
             result.meta = {**(result.meta or {}), 'c0/request_id': reference}
             status = (result.meta.get('c0/error') or {}).get('status')
             logging.getLogger('uvicorn.error.czero.requests').info(
