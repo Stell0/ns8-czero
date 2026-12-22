@@ -206,7 +206,12 @@ class SpaceService:
                     WHERE o.space_id=s.id AND o.active AND a.id=:account) AS personal_owner
                 FROM c0_spaces s WHERE s.id=:id'''),
                             {'id': identifier,'account':current.user_id}).mappings().one()
-            return snapshot({**row, 'role': current.role.value})
+            result = {**row, 'role': current.role.value}
+            if not row['shared']:
+                from .space_automation import SpaceAutomation
+                service = SpaceAutomation(self.database, self.access).in_space(identifier)
+                result['automation'] = service.summary(c)
+            return snapshot(result)
 
     def _mutate(self, actor, operation, payload, key, execute):
         if not isinstance(key, str) or not _KEY.fullmatch(key):

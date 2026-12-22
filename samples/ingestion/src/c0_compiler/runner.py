@@ -153,7 +153,7 @@ class Runner:
         if policy['space_id'] != space['id']: raise C0Error('policy_binding_mismatch')
         self.request_seconds=min(self.config['timeout_seconds'],policy['data']['request_seconds'])
         self.project=None
-        if not space['shared'] and 'project_get' in self.client.operations:
+        if not space['shared'] and (space.get('automation') or {}).get('legacy',True) and 'project_get' in self.client.operations:
             try: self.project=self.call('project_get')
             except C0Error as exc:
                 if not str(exc).startswith('project_not_found:'): raise

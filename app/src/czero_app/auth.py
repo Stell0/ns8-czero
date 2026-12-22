@@ -28,7 +28,7 @@ from czero_core.renewal import ConnectionPolicy, NativeAuthorityService, Renewal
 
 LOGIN_PATHS = frozenset(('account', 'agents', 'admin', 'admin/advanced', 'admin/spaces',
                          'admin/work', 'wiki', 'sources', 'search', 'automatic-sources',
-                         'tables', 'projects', 'explore'))
+                         'tables', 'projects', 'automation', 'explore'))
 UUID_ROUTE = r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
 LOGIN_DETAIL = re.compile(
     rf'(?:wiki|sources|evidence)/{UUID_ROUTE}|'

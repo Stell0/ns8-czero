@@ -3,6 +3,11 @@ name: c0-projects
 description: Inspect or maintain research projects, topic monitoring, queues, reports and migration workflows in the connected C0 instance. Use when the user refers to C0 projects or WikiPlant-style research automation.
 ---
 
+For new space automations use space_automation_get and the
+[scheduling reference](../../references/scheduling.md). Only use this legacy
+workflow for a confirmed legacy binding or an explicit history request.
+A missing project is normal for an ordinary space.
+
 Read the [instance binding](../../references/instance.md) and [project workflow reference](../../references/projects.md). Keep the existing connected C0 app; never replace or create an app simply because a project operation is missing.
 
 Check `get_profile`, `spaces_list`, and the live available tool catalog before selecting a project. The project's stable ID equals an explicitly selected protected `space_id`. If `project_get` is missing, report that the connection's project tools need discovery/refresh; no generic `objects_*`, raw SQL, REST workaround, another C0 connection or fallback to Shared may substitute for protected project policy. If the project is absent, do not initialize it without explicit user authorization.

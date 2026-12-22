@@ -144,3 +144,23 @@ def legacy_table_input(schema, operation):
         assert key not in projected.get('required', [])
         assert structural_schema(projected['properties'].pop(key)) == expected
     return projected
+
+
+def legacy_space_context(operation):
+    """Validate additive space selectors separately from the original output."""
+    result = deepcopy(operation)
+    out = result['output_schema']
+    if result['name'] == 'spaces_get':
+        value = out['properties'].pop('automation')
+        assert structural_schema(value) == {'anyOf':[
+            {'type':'object','additionalProperties':{'type':'boolean'}},{'type':'null'}], 'default':None}
+        assert 'automation' not in out['required']
+    elif result['name'].startswith('wiki_pages_'):
+        if result['name']=='wiki_pages_list':
+            assert out['properties']['pages']['items']['$ref']=='#/$defs/ScopedSummary'
+            out['properties']['pages']['items']['$ref']='#/$defs/PageSummary'
+            out['$defs']['PageSummary']=out['$defs'].pop('ScopedSummary')
+            out=out['$defs']['PageSummary']
+        assert structural_schema(out['properties'].pop('space_id')) == {'type':'string','format':'uuid'}
+        out['required'].remove('space_id')
+    return result

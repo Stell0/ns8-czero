@@ -230,7 +230,9 @@ def test_stale_space_audience_revision_is_a_conflict(space_http, transport, mode
                             result = await sdk.call_tool('space_access_set', {'space_id':space['id'], 'data':stale})
                             assert result.is_error
                             assert result.meta['c0/error'] == {'code':code, 'status':status}
-            assert (await rest.get(path)).json() == changed.json()
+            result = (await rest.get(path)).json()
+            assert result.pop('automation') == dict(legacy=False,wiki=False,research=False,report=False)
+            assert result == changed.json()
 
     asyncio.run(check())
 

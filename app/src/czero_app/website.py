@@ -21,6 +21,7 @@ class Website:
         self.automatic_sources = False
         self.website_pdf_attachments = False
         self.ingestion_diagnostics = False
+        self.space_automation = False
 
     def render(self, boot=None, *, status_code=200):
         path = self.directory / 'index.html'
@@ -29,7 +30,7 @@ class Website:
         value = json.dumps(boot or {}, ensure_ascii=True).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
         body = path.read_text().replace('<base href="/" />', '<base href="' + escape(self.base_path + '/', quote=True) + '" />')
         features = {'automatic-sources': self.automatic_sources, 'website-pdf-attachments': self.website_pdf_attachments,
-                    'ingestion-diagnostics': self.ingestion_diagnostics}
+                    'ingestion-diagnostics': self.ingestion_diagnostics, 'space-automation':self.space_automation}
         tags = ''.join(f'<meta name="c0-{name}" content="{str(available).lower()}">' for name, available in features.items())
         body = body.replace('</head>', tags + '</head>', 1)
         body = body.replace('<!--C0_BOOT-->', '<script id="c0-boot" type="application/json">' + value + '</script>')
@@ -41,7 +42,7 @@ class Website:
             return self.render()
 
         for path in ('/', '/search', '/wiki', '/wiki/{identifier}', '/sources', '/sources/{identifier}',
-                     '/automatic-sources', '/evidence/{identifier}', '/tables', '/tables/{identifier}', '/projects', '/explore', '/explore/{kind}', '/explore/{kind}/{identifier}',
+                     '/automatic-sources', '/evidence/{identifier}', '/tables', '/tables/{identifier}', '/projects', '/automation', '/explore', '/explore/{kind}', '/explore/{kind}/{identifier}',
                      '/account', '/agents', '/admin', '/admin/spaces', '/admin/advanced', '/admin/work'):
             app.add_api_route(path, page, methods=['GET'], include_in_schema=False)
 

@@ -30,7 +30,7 @@ from test_compilation import checkpoint
 pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL URL required')
 RELEASE = 'a85dac044bc4b38e0bb581111cda4a04a104124a'
 MONITORING_REVISION = '0049_monitor_receipt_lookup'
-REVISION = '0050_compilation_integrity'
+REVISION = '0051_space_automation'
 OFFSET_CHECK = 'c0_compilation_dependencies_paired_offsets'
 COUNTER_CHECK = 'c0_compilation_runs_budget_integer_counters'
 COUNTER_LIMITS = {'requests': 1000000, 'charged_tokens': 1000000000000,

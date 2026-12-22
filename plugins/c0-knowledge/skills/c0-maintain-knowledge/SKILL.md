@@ -13,6 +13,14 @@ Read existing content and original evidence before editing. Make only the reques
 
 Tool schemas and current server capabilities govern the request. Not every mutation accepts an idempotency key. Do not repeat an uncertain ordinary create automatically; inspect stored results first. An unchanged replay-protected request keeps its key; a changed request gets a new one.
 
+For direct edits, keep the exact returned space_id through wiki_pages_list,
+wiki_pages_resolve and wiki_pages_get. Use wiki_pages_upsert with a stable slug,
+the current expected_revision for an update or no revision for create-only.
+Preserve existing metadata, authored material and original source citations.
+Read back content.id, content.number and content.content_hash. On a conflict,
+reload before proposing a new edit. Never use this direct path to bypass review
+of an automatic proposal.
+
 Read back saved current content, revision counters and evidence links. Superseded automatic bodies are removed; keep authored quotations and report expired evidence as stale/unavailable. An expired exact citation or superseded replay returns `content_superseded` (410), requiring current readback and reconciliation. Report exactly what changed, the selected space, saved identities/revisions and any incomplete work. Queued extraction is not successful ingestion of usable evidence. Permission denial needs an authorized grant; insufficient OAuth scope needs fresh explicit consent if the user's role and approved client permit it.
 
 For requested source-to-Wiki compilation, use [the compiler protocol](../../references/compiler.md)

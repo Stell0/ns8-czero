@@ -191,25 +191,30 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
         payload = {'data': data, 'expected_revision': expected_revision,
             'authorization_hash': digest(authorization_ref) if authorization_ref else ''}
         def execute(connection, current):
-            old = self._policy(connection)
-            if old['revision'] != expected_revision:
-                raise CompilationConflict()
-            wider = (data['enabled'] and not old['data']['enabled'] or
-                data['retrieval_feedback'] and not old['data']['retrieval_feedback'] or
-                data['publication_mode'] == 'automatic_supported' and old['data']['publication_mode'] != 'automatic_supported' or
-                data['profile_id'] != old['data']['profile_id'] or
-                bool(set(data['allowed_target_kinds']) - set(old['data']['allowed_target_kinds'])))
-            if wider and not authorization_ref:
-                raise ValueError('compilation_enablement_reference_required')
-            if old['revision'] and data == old['data']:
-                return {'outcome': 'unchanged', 'policy': snapshot(old)}
-            row = connection.execute(text('''INSERT INTO c0_compilation_policies(space_id,revision,data,actor_id,updated_at)
-                VALUES(:space,1,CAST(:data AS jsonb),:actor,:now) ON CONFLICT(space_id) DO UPDATE
-                SET revision=c0_compilation_policies.revision+1,data=EXCLUDED.data,actor_id=EXCLUDED.actor_id,
-                    updated_at=EXCLUDED.updated_at RETURNING *'''),
-                {'space': self._space_id, 'data': _json(data), 'actor': current.user_id, 'now': self.clock()}).mappings().one()
-            return {'outcome': 'saved', 'policy': snapshot(dict(row))}
+            return self._save_policy(connection, current, data, expected_revision, authorization_ref)
         return self._mutate(actor, 'policy_set', payload, idempotency_key, execute, admin=True)
+
+    def _save_policy(self, connection, current, data, expected_revision, authorization_ref):
+        """Under the content mutex, including atomic space settings changes."""
+        old = self._policy(connection)
+        if old['revision'] != expected_revision:
+            raise CompilationConflict()
+        wider = (data['enabled'] and not old['data']['enabled'] or
+            data['retrieval_feedback'] and not old['data']['retrieval_feedback'] or
+            data['publication_mode'] == 'automatic_supported' and old['data']['publication_mode'] != 'automatic_supported' or
+            data['profile_id'] != old['data']['profile_id'] or
+            bool(set(data['allowed_target_kinds']) - set(old['data']['allowed_target_kinds'])))
+        if wider and not authorization_ref:
+            raise ValueError('compilation_enablement_reference_required')
+        if old['revision'] and data == old['data']:
+            return {'outcome': 'unchanged', 'policy': snapshot(old)}
+        row = connection.execute(text('''INSERT INTO c0_compilation_policies(space_id,revision,data,actor_id,updated_at)
+            VALUES(:space,1,CAST(:data AS jsonb),:actor,:now) ON CONFLICT(space_id) DO UPDATE
+            SET revision=c0_compilation_policies.revision+1,data=EXCLUDED.data,actor_id=EXCLUDED.actor_id,
+                updated_at=EXCLUDED.updated_at RETURNING *'''),
+            {'space': self._space_id, 'data': _json(data), 'actor': current.user_id, 'now': self.clock()}).mappings().one()
+        return {'outcome': 'saved', 'policy': snapshot(dict(row))}
+
 
     def _source(self, connection, selection):
         selection = checked(SOURCE_SELECTION, selection)

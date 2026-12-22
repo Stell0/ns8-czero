@@ -53,6 +53,7 @@ def test_complete_m17_validation_and_authority_contract_is_preserved(application
     projected = [contract.legacy_space_audience(item) if item['name'] in ('spaces_list','spaces_get','spaces_create') else item for item in projected]
     projected = [{**item, 'input_schema': contract.legacy_table_input(item['input_schema'], item['name'])}
         if item['name'] in ('object_types_list','objects_list') else item for item in projected]
+    projected = [contract.legacy_space_context(item) for item in projected]
     assert [contract.operation_contract(item) for item in projected]==expected
     assert set(DESCRIPTIONS) == {item['name'] for item in actual}
     schema = app.openapi()
@@ -94,7 +95,7 @@ def test_all_sdk_wire_capability_and_openapi_hints_match_actual_behavior(transpo
                 headers={'Authorization':'Bearer '+owner_token}) as http:
             rest = (await http.get('/agents/capabilities.json')).json()
             rest_by_name = {item['name']:item for item in rest['operations']}
-            assert len(rest_by_name) == TOOL_COUNT and rest['guidance']['version'] == 7
+            assert len(rest_by_name) == TOOL_COUNT and rest['guidance']['version'] == 8
             guidance=json.dumps(rest['guidance'])
             assert 'content_superseded (410)' in guidance
             assert 'preserve revision history' not in guidance

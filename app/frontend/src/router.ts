@@ -42,8 +42,12 @@ export const router = createRouter({
     },
     {
       path: '/projects',
-      component: () => import('./views/ProjectsView.vue'),
-      meta: { title: 'nav.projects' },
+      redirect: '/automation',
+    },
+    {
+      path: '/automation',
+      component: () => import('./views/AutomationView.vue'),
+      meta: { title: 'automation.title' },
     },
     {
       path: '/explore/:kind?/:id?',

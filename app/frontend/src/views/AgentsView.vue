@@ -117,7 +117,11 @@ const compilerContext = useResource(
     }>('compilation/policy')
     if (policy.space_id !== session.space?.id) throw new ApiError(409)
     let project = null
-    if (!session.space.shared && operationNames.value.has('project_get')) {
+    const legacy =
+      !session.space.shared &&
+      (!operationNames.value.has('space_automation_get') ||
+        (await request<{ legacy: boolean }>('space/automation')).legacy)
+    if (legacy && operationNames.value.has('project_get')) {
       try {
         const stored = await request<{
           data: {

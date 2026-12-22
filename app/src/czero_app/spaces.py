@@ -43,6 +43,10 @@ class SpaceView(BaseModel):
     role: Literal['reader','editor','admin']
 
 
+class SpaceDetails(SpaceView):
+    automation: dict[str, bool] | None = None
+
+
 class SpacesView(BaseModel):
     spaces: list[SpaceView]
 
@@ -111,8 +115,8 @@ def install_space_routes(app, database, auth, read_context, write_context):
     def create(data: SpaceCreate, context: RequestAccess = Depends(write_context)):
         return invoke(service.create, context.actor, **data.model_dump())
 
-    @app.get('/api/v1/spaces/{space_id}', response_model=SpaceView)
-    @operation('spaces_get', 'Inspect an authorized space and the current effective role.', Role.READER, SpaceView, space_field='space_id')
+    @app.get('/api/v1/spaces/{space_id}', response_model=SpaceDetails)
+    @operation('spaces_get', 'Inspect an authorized space and the current effective role and automation flags.', Role.READER, SpaceDetails, space_field='space_id')
     def get(space_id: UUID, context: RequestAccess = Depends(session_context)):
         return invoke(service.get, context.actor, space_id)
 
@@ -131,4 +135,6 @@ def install_space_routes(app, database, auth, read_context, write_context):
     @operation('space_access_set', 'Admin: change the authenticated-reader audience at its current revision. Restricting access revokes affected credentials.', Role.ADMIN, SpaceView, read_only=False, space_field='space_id')
     def access(space_id: UUID, data: SpaceAccessUpdate, context: RequestAccess = Depends(write_context)):
         return invoke(service.set_access, context.actor, space_id, **data.model_dump())
+    from .space_automation import install
+    install(app,database,auth,session_context,write_context,invoke)
     return service

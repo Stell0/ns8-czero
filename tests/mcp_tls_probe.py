@@ -593,7 +593,7 @@ async def check(value):
                 for tool in tools:
                     schemes = tool.meta.get('securitySchemes') if tool.meta else None
                     assert isinstance(schemes, list) and len(schemes) == 1, 'Installed tool OAuth metadata missing'
-                    assert schemes[0]['type'] == 'oauth2' and (schemes[0]['scopes'] == ['c0:write','c0:read'] if tool.name == 'cross_space_ref_create' else len(schemes[0]['scopes']) == 1), 'Installed tool OAuth scheme invalid'
+                    assert schemes[0]['type'] == 'oauth2' and (schemes[0]['scopes'] == ['c0:write','c0:read'] if tool.name in ('cross_space_ref_create','space_automation_run') else len(schemes[0]['scopes']) == 1), 'Installed tool OAuth scheme invalid'
                     scope = schemes[0]['scopes'][0]
                     assert scope in {'c0:read','c0:write','c0:admin'}, 'Installed tool OAuth scope invalid'
                     assert scope != 'c0:admin' or role == 'admin', 'Installed Admin tool discovery crossed role'
@@ -603,7 +603,7 @@ async def check(value):
                 capability_response = await http.get('/agents/capabilities.json')
                 assert capability_response.status_code == 200, 'Installed capabilities unavailable'
                 capability = capability_response.json()
-                assert capability['guidance']['version'] == 7, 'Installed tool guidance version mismatch'
+                assert capability['guidance']['version'] == 8, 'Installed tool guidance version mismatch'
                 available = {item['name']:item for item in capability['operations']}
                 expected_hints = {'get_profile':(True,False,True,False),
                     **{name:(True,False,True,False) for name in ('source_document_outline_get','source_document_sections_get','source_document_references_get','context_bundle_get')},

@@ -104,6 +104,10 @@ class ProjectService(ProjectExports, ProjectReleases, ProjectMaintenance, Projec
                 lambda connection,current,run:execute(connection,current),guard=source_binding)
         def authorize(connection,captured,minimum):
             current=(self._admin if admin else self._authorize)(connection,captured,minimum)
+            if operation in ('initialize','configure') and connection.execute(text(
+                    'SELECT 1 FROM c0_space_automation WHERE space_id=:space'),
+                    {'space':self._space_id}).scalar_one_or_none():
+                raise ProjectConflict()
             source_binding(connection)
             return current
         return mutate(self.database,authorize,actor,'project.'+operation,data,key,

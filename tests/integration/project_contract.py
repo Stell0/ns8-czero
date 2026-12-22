@@ -25,7 +25,7 @@ COMPILATION_OPERATIONS = frozenset({'compilation_policy_get', 'compilation_polic
     'compilation_discovery_get','compilation_discover','compilation_assessment_complete',
     'compilation_semantic_select','compilation_semantic_review'})
 REFERENCE_OPERATIONS = frozenset({'cross_space_ref_create','cross_space_refs_list','cross_space_ref_delete'})
-SPACE_ACCESS_OPERATIONS = frozenset({'space_access_set'})
+SPACE_ACCESS_OPERATIONS = frozenset({'space_access_set','space_automation_get','space_automation_update','space_automation_status_get','space_automation_run'})
 AUTOMATIC_SOURCE_OPERATIONS = frozenset({'automatic_sources_list','automatic_sources_save','automatic_sources_preview',
     'automatic_sources_command','automatic_source_runs_list','automatic_source_documents_list'})
 ADDITIVE_OPERATIONS = (AUTOMATIC_SOURCE_OPERATIONS | REFERENCE_OPERATIONS | COMPILATION_OPERATIONS |

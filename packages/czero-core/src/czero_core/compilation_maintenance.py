@@ -50,6 +50,12 @@ class CompilationMaintenance:
         projects = ProjectService(self.database,self.access,clock=self.clock).in_space(self._space_id)
         manifest = projects._find(connection,'manifest_v1','manifest',required=False)
         binding = run['data'].get('project_lease')
+        if manifest:
+            from .space_automation import legacy_required
+            if not legacy_required(connection, self._space_id, manifest):
+                if binding:
+                    raise self.conflict()
+                return None
         if not binding:
             if manifest and run['kind'] in ('daily','weekly'):
                 raise ValueError('compilation_project_lease_required')

@@ -1,7 +1,11 @@
 ---
 name: c0-knowledge-compiler
-description: Compile current original evidence into connected C0 Wiki knowledge using enabled space policy, fenced plans and verified readback. Use for requested bounded compilation, not ordinary search, source ingestion or schedule installation.
+description: Coordinate recurring space research, Wiki and chat reports. Compile current original evidence into connected C0 Wiki knowledge using enabled space policy, fenced plans and verified readback. Use for requested bounded compilation, not ordinary search, source ingestion or schedule installation.
 ---
+
+For a scheduled space task start with [scheduling and recovery](../../references/scheduling.md).
+Read the current space settings and status. Apply the full compilation protocol
+only to Wiki work. Research and chat-only reports are independent of Wiki policy.
 
 Read [the instance binding](../../references/instance.md) and
 [the compiler protocol](../../references/compiler.md). Discover current tools,
