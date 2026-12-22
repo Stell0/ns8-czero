@@ -5,7 +5,9 @@ description: Inspect or maintain research projects, topic monitoring, queues, re
 
 For new space automations use space_automation_get and the
 [scheduling reference](../../references/scheduling.md). Only use this legacy
-workflow for a confirmed legacy binding or an explicit history request.
+workflow for a confirmed legacy binding, an explicit history request or an
+authorized manual operation. If space_automation_controls_schedule is returned,
+keep the project schedule disabled and use space settings for recurrence.
 A missing project is normal for an ordinary space.
 
 Read the [instance binding](../../references/instance.md) and [project workflow reference](../../references/projects.md). Keep the existing connected C0 app; never replace or create an app simply because a project operation is missing.

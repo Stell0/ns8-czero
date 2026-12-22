@@ -55,6 +55,8 @@
     "never": "No runs recorded",
     "last": "Last update · {when} · {state}",
     "states": {
+      "budget": "Budget",
+      "cursor": "Progress saved",
       "complete": "Complete",
       "running": "Running",
       "partial": "Partial",

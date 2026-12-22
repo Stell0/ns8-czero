@@ -15,7 +15,8 @@ Use the installed `/openapi.json` and authenticated `/agents/capabilities.json` 
 | `/oauth/authorize`, `/oauth/consent`, `/oauth/token`, `/oauth/revoke` | Explicit SSO consent, S256, short tokens, rotating refresh and revocation |
 | `/api/v1/profile`, MCP `get_profile` | Stable opaque account identity and supported profile labels |
 | `/api/v1/health` | App/Core versions and database/schema/vector readiness |
-| `/projects`, `/api/v1/project` | Protected project reader and explicit project state; candidate features require matching Core |
+| `/automation`, `/api/v1/space/automation` | Space instructions, Wiki, research, report schedules and execution status with Core schema 0051 |
+| `/projects`, `/api/v1/project` | Read-only project view, history and the separate API for existing project records and manual workflows |
 | `/api/v1/spaces` | Authorized space discovery; explicit selection for content |
 | `/api/v1/oauth/clients`, `/api/v1/oauth/cimd` | Manual clients, self-service Read metadata clients and reviewed additional permissions |
 | `/docs`, `/openapi.json` | Interactive REST documentation and machine-readable schemas |

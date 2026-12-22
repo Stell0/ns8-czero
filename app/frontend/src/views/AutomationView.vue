@@ -87,7 +87,8 @@ const resource = useResource(
   },
   () => available && !!session.space && !session.space.shared,
 )
-const config = computed(() => resource.data.value?.config)
+const latest = computed(() => resource.data.value?.config)
+const config = ref<Configuration>()
 const draft = ref<Settings>()
 const converted = ref(false)
 const history = ref(false)
@@ -96,20 +97,41 @@ const failure = ref<unknown>()
 const saving = ref(false)
 const replay = new ReplayIdentity()
 const guard = useDraftGuard([() => session.generation, () => session.space?.id])
-watch(
-  config,
-  (value) => {
-    draft.value = value ? JSON.parse(JSON.stringify(value.settings)) : undefined
-    converted.value = history.value = saving.value = saved.value = false
-    failure.value = undefined
-    replay.clear()
-  },
-  { immediate: true, flush: 'sync' },
-)
 const dirty = computed(
   () => JSON.stringify(config.value?.settings) !== JSON.stringify(draft.value),
 )
 const admin = computed(() => session.isAdmin && session.space?.role === 'admin')
+watch(
+  [latest, () => session.generation, () => session.account, admin],
+  (
+    [value, generation, account, canEdit],
+    [, priorGeneration, priorAccount, couldEdit],
+  ) => {
+    // Colada refreshes on visibility changes. Keep both the draft and the
+    // revisions it was based on until the operator saves or discards it.
+    if (
+      value &&
+      value.space_id === config.value?.space_id &&
+      generation === priorGeneration &&
+      account === priorAccount &&
+      canEdit === couldEdit &&
+      (saving.value || dirty.value || converted.value)
+    ) {
+      if (
+        !saving.value &&
+        (value.revision !== config.value.revision ||
+          value.project_revision !== config.value.project_revision ||
+          value.policy_revision !== config.value.policy_revision)
+      ) {
+        failure.value = new ApiError(409)
+      }
+      return
+    }
+    history.value = saving.value = saved.value = false
+    discard()
+  },
+  { immediate: true, flush: 'sync' },
+)
 const allowed = computed(() => admin.value && !config.value?.legacy_schedule)
 const enabled = computed(() =>
   features.some((name) => draft.value?.[name].enabled),
@@ -147,8 +169,11 @@ function options(values: string[]) {
   return values.map((id) => ({ id, label: t('automation.' + id) }))
 }
 function discard() {
-  if (config.value)
-    draft.value = JSON.parse(JSON.stringify(config.value.settings))
+  config.value = latest.value
+  draft.value = config.value
+    ? JSON.parse(JSON.stringify(config.value.settings))
+    : undefined
+  replay.clear()
   converted.value = false
   failure.value = undefined
 }
@@ -189,8 +214,10 @@ async function save() {
     )
       throw new ApiError(409)
     await resource.refetch()
-    if (current() && config.value?.revision === result.revision)
+    if (current() && latest.value?.revision === result.revision) {
+      discard()
       saved.value = true
+    }
   } catch (error) {
     if (current()) failure.value = error
   } finally {
@@ -352,7 +379,7 @@ const instructions = computed(() =>
             >{{ t('common.save') }}</NeButton
           >
           <NeButton
-            v-if="dirty"
+            v-if="dirty || converted"
             kind="tertiary"
             :disabled="saving"
             @click.prevent="discard"

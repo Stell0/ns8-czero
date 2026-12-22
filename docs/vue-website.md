@@ -18,7 +18,8 @@ Core 0.38.0, schema 0032 and all REST/MCP contracts remain unchanged.
 | `/wiki`, `/wiki/:id` | Hierarchy, breadcrumbs, article, table of contents, claims, exact evidence and exports |
 | `/sources`, `/sources/:id` | Source library, complete current document, provenance, retained original and extraction status |
 | `/evidence/:id` | Exact citation; superseded evidence stays unavailable |
-| `/projects` | Protected project purpose, topics, synchronization, monitoring and reports |
+| `/automation` | Space settings for Wiki maintenance, research and chat reports. Admins can save settings. Readers can inspect them. Older Core versions show the project reader. |
+| `/projects` | Direct read-only view of protected project purpose, topics, synchronization, monitoring and reports. Also available in the automation history. |
 | `/explore` | Read-only entities, claims, relationships, annotations and structured records |
 | `/account` | Identity, preferences, exact connection disconnect and personal API keys |
 | `/agents` | Instance-bound assistant connection and package downloads |

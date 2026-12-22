@@ -55,6 +55,8 @@
     "never": "Nessuna esecuzione registrata",
     "last": "Ultimo aggiornamento · {when} · {state}",
     "states": {
+      "budget": "Budget",
+      "cursor": "Avanzamento salvato",
       "complete": "Completata",
       "running": "In corso",
       "partial": "Parziale",

@@ -318,8 +318,12 @@ class CompilationMaintenance:
             manifest=self._project_binding(connection,current,run)
             config=self._enabled(connection)['data']
             limit=min(data['limit'],config['max_tasks_per_run'])
-            if manifest:
-                remaining=manifest['maintenance']['max_inventory']-run['data'].get('inventory_scanned',0)
+            inventory_limit = manifest['maintenance']['max_inventory'] if manifest else None
+            if not manifest and run['kind'] in ('daily','weekly'):
+                inventory_limit = connection.execute(text("""SELECT (settings->>'converted_inventory_limit')::int
+                    FROM c0_space_automation WHERE space_id=:space"""), {'space':self._space_id}).scalar_one_or_none()
+            if inventory_limit is not None:
+                remaining=inventory_limit-run['data'].get('inventory_scanned',0)
                 if remaining<=0:
                     return {'outcome':'deferred_project_inventory','run':snapshot(run),'cursor':None,
                         'assessment_task_ids':[],'tasks':[],'next_eligible_at':None,'complete_corpus_coverage':False}

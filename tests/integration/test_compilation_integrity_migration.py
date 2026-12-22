@@ -305,7 +305,7 @@ def _seed_monitoring_receipt(database, ids):
     return pending
 
 
-def test_compilation_upgrade_retries_from_committed_monitoring_revision(released_compilation):
+def test_compilation_upgrade_retries_from_committed_monitoring_revision(released_compilation, released_core_python):
     database, ids = released_compilation
     config = Config()
     config.set_main_option('script_location', str(Path(migrate.__file__).with_name('migrations')))
@@ -313,7 +313,22 @@ def test_compilation_upgrade_retries_from_committed_monitoring_revision(released
         config.attributes['connection'] = connection
         command.upgrade(config, MONITORING_REVISION)
 
-    pending = _seed_monitoring_receipt(database, ids)
+    # Use the installed predecessor for writes while the database is still
+    # at 0049. Candidate project operations require the newer space tables.
+    seed = """
+import json, sys
+from czero_core.database import Database, SCHEMA_REVISION
+assert SCHEMA_REVISION == '0048_consent_flows'
+# Append only after importing the installed Core. The test helpers need pytest.
+sys.path.extend(json.loads(sys.argv[1]))
+from test_compilation_integrity_migration import _seed_monitoring_receipt
+print(json.dumps(_seed_monitoring_receipt(Database(), json.load(sys.stdin))))
+"""
+    result = subprocess.run([str(released_core_python), '-I', '-c', seed,
+        json.dumps([str(Path(__file__).parent), str(Path(pytest.__file__).resolve().parents[1])])],
+        input=json.dumps(ids), capture_output=True, text=True, timeout=60, check=True,
+        env={**os.environ, 'CZERO_DATABASE_URL': database.engine.url.render_as_string(hide_password=False)})
+    pending = json.loads(result.stdout)
     version = text('SELECT version_num FROM alembic_version')
     receipt = text("""SELECT result FROM c0_knowledge_receipts WHERE space_id=:space
                       AND result->>'outcome'='monitoring_awaiting_merge'""")

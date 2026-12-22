@@ -35,7 +35,7 @@ class Wiki(Feature):
 
 class Settings(Strict):
     purpose: str = Field(max_length=4096)
-    scope: str = Field(max_length=4096)
+    scope: str = Field(max_length=56000)
     language: str = Field(min_length=1,max_length=35)
     timezone: str = Field(min_length=1,max_length=100)
     research: Schedule

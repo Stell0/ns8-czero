@@ -49,6 +49,21 @@ def test_signed_space_settings_and_wiki_identity(space_http,transport):
                         assert (await rest.put(url,params=params,json=update)).json()==saved
                         assert (await call('space_automation_get'))['settings']==settings
                         assert (await call('spaces_get'))['automation']['report']
+                        # Manual project configuration stays available, but two
+                        # schedulers must never own automatic work concurrently.
+                        manual={'manifest':{'project_id':space,'space_id':space,'name':'Manual',
+                            'purpose':'Test research','scope':'Synthetic records only'},
+                            'authorization_ref':'manual:test','idempotency_key':uuid4().hex}
+                        created=await call('project_initialize',data=manual)
+                        manifest=created['data']['manifest']
+                        manifest['research']['normal_daily_attempts']=3
+                        manual.update(manifest=manifest,expected_revision=1,idempotency_key=uuid4().hex)
+                        assert (await call('project_configure',data=manual))['revision']==2
+                        manifest['schedule']['enabled']=True
+                        manual.update(expected_revision=2,idempotency_key=uuid4().hex)
+                        conflict=await client.call_tool('project_configure',{**params,'data':manual})
+                        assert conflict.is_error and conflict.meta['c0/error']=={
+                            'code':'space_automation_controls_schedule','status':409}
                         state = await call('space_automation_status_get')
                         assert len(state['due'])==1 and state['due'][0]['feature']=='report'
                         data = {'revision':1,'policy_revision':state['policy_revision'],'feature':'report',

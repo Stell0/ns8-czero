@@ -258,8 +258,8 @@ and provider changes require explicit authority.
 ### Compilation and protected projects
 
 With Core schema `0051_space_automation`, open **Automations** in a selected
-non-Shared space. Existing `/projects` links redirect there. The previous activity
-and records remain available through History. A space without a manifest can
+non-Shared space at `/automation`. Existing `/projects` links open the read-only
+project view directly. The same records are available through History. A space without a manifest can
 independently configure Wiki maintenance, research and chat-only reports.
 Shared retains its existing interfaces. Older released Core builds retain
 the legacy project view until the producer is released and the lock is updated.
@@ -280,6 +280,21 @@ connector restrictions, initialized projects, schedules and run histories retain
 legacy coordination until explicit conversion. Stop the old host and disable
 its requested schedule first. Conversion makes space-wide sources available to
 maintenance and retains earlier records. A blank draft alone needs no project lease.
+
+Before conversion, review the project exclusions appended to the scope, time
+zone, daily time and weekly day and time. The daily time seeds research and
+the weekly time seeds reports. Both features start disabled. Conversion takes
+the lower limits for daily model requests, weekly pages and attempts, and
+preserves the project inventory cap for automated Wiki discovery. Later
+settings saves retain that cap. Administrators may still configure connectors
+and manual research through the project manifest. Keep its schedule disabled.
+The error `space_automation_controls_schedule` means the space now owns
+recurrence. Changing the project no longer rewrites the space instructions.
+
+The current settings revision permits catch-up for scheduled occurrences up
+to eight days old, starting on its first local calendar day. Use the original
+local day from status for claims and retries. The Wiki charges work to the
+current budget windows. A later revision cannot backfill earlier days.
 
 The external assistant reads current instructions at each occurrence and uses
 the [scheduling protocol](../plugins/c0-knowledge/references/scheduling.md).

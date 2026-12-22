@@ -17,6 +17,10 @@ in plugins/c0-knowledge/references/scheduling.md when legacy is false. Keep
 the previous project rules below for legacy workflows and explicit history.
 An empty draft alone cannot claim the Wiki scheduler. Conversion needs Admin
 approval, a stopped host and acknowledgement of the new source scope.
+Preserve exclusions, local schedules and effective compiler limits during
+conversion. Keep manual project configuration available with the old schedule
+disabled. Check delayed occurrences against the original local date and the
+eight-day window for the current space settings revision.
 
 Before executing a project workflow on an existing instance, identify its actual
 published Core, app, schema, immutable source and operation catalog. Compare

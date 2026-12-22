@@ -73,6 +73,7 @@ def test_accepted_contracts_only_add_optional_space_and_lexical_metadata(applica
             assert expected['name'] not in app.state.operations._operations
             continue
         actual=registry.definition(expected['name'])
+        actual=contract.legacy_space_context(actual)
         for key,value in expected.items():
             if key=='description':
                 # M18 intentionally revises presentation; the complete card/wire

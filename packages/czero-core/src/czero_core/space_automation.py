@@ -26,7 +26,7 @@ FEATURE = {'enabled':{'type':'boolean'}, 'prompt':{'type':'string','minLength':1
            'time':CLOCK, 'weekday':{'enum':DAYS}}
 SCHEDULE = record({**FEATURE, 'frequency':{'enum':['daily','weekly']}})
 SETTINGS = record({
-    'purpose':{'type':'string','maxLength':4096}, 'scope':{'type':'string','maxLength':4096},
+    'purpose':{'type':'string','maxLength':4096}, 'scope':{'type':'string','maxLength':56000},
     'language':{'type':'string','minLength':1,'maxLength':35}, 'timezone':{'type':'string','maxLength':100},
     'wiki':record({**FEATURE, 'weekly_time':CLOCK, 'publication_mode':{'enum':['queue_only','automatic_supported']}}),
     'research':SCHEDULE, 'report':SCHEDULE,
@@ -49,30 +49,47 @@ def legacy_required(connection, space_id, manifest):
                           {'space':space_id}).scalar_one_or_none():
         return False
     return bool(config['state']['initialized'] or config['schedule']['enabled'] or config['connector_ids']
+                or config['exclusions']
                 or connection.execute(text("""SELECT 1 FROM c0_objects WHERE space_id=:space
                     AND type_name='c0_project_run_v1' LIMIT 1"""), {'space':space_id}).scalar_one_or_none())
 
 
 def initial(manifest):
     old = manifest['data']['manifest'] if manifest else {}
-    return {'purpose':old.get('purpose',''), 'scope':old.get('scope',''), 'language':old.get('language','it'),
-        'wiki':{'prompt':PROMPTS['wiki'], 'time':'03:00', 'weekly_time':'05:00', 'weekday':'sunday'},
-        'research':{'enabled':False,'prompt':PROMPTS['research'],'time':'02:00','weekday':'sunday','frequency':'daily'},
-        'report':{'enabled':False,'prompt':PROMPTS['report'],'time':'08:00','weekday':'sunday','frequency':'weekly'}}
+    # Allow for the original scope plus all 100 exclusions (512 characters each).
+    scope = old.get('scope','')
+    if old.get('exclusions'):
+        heading = 'Esclusioni' if old['language'].lower().split('-')[0] == 'it' else 'Exclusions'
+        scope += '\n\n' + heading + '\n' + '\n'.join('- ' + item for item in old['exclusions'])
+    schedule = old.get('schedule', {})
+    daily = schedule.get('daily_local_time')
+    weekly = schedule.get('weekly_local_time')
+    weekday = schedule.get('weekly_day','sunday')
+    return {'purpose':old.get('purpose',''), 'scope':scope, 'language':old.get('language','it'),
+        'wiki':{'prompt':PROMPTS['wiki'], 'time':daily or '03:00', 'weekly_time':weekly or '05:00', 'weekday':weekday},
+        'research':{'enabled':False,'prompt':PROMPTS['research'],'time':daily or '02:00','weekday':weekday,'frequency':'daily'},
+        'report':{'enabled':False,'prompt':PROMPTS['report'],'time':weekly or '08:00','weekday':weekday,'frequency':'weekly'}}
 
 
-def due(settings, feature, now):
+def due(settings, feature, now, *, since=None):
     """Local cycle identity survives a DST fold. Never claim a future occurrence."""
     config = settings[feature]
     today = now.astimezone(ZoneInfo(settings['timezone'])).date()
     schedule = {'daily_local_time':config['time'], 'weekly_local_time':config.get('weekly_time', config['time']),
                 'weekly_day':config['weekday']}
     kinds = ['daily','weekly'] if feature == 'wiki' else [config['frequency']]
-    for kind in kinds:
-        if kind == 'weekly' and DAYS[today.weekday()] != config['weekday']:
+    first = since.astimezone(ZoneInfo(settings['timezone'])).date() if since else today - timedelta(days=8)
+    manifest = {'timezone':settings['timezone'], 'schedule':schedule}
+    for offset in range(8, -1, -1):
+        day = today - timedelta(days=offset)
+        if day < first:
             continue
-        if occurrence_on_day({'timezone':settings['timezone'],'schedule':schedule},kind,today.isoformat()) <= now:
-            yield kind, today.isoformat()
+        for kind in kinds:
+            if kind == 'weekly' and DAYS[day.weekday()] != config['weekday']:
+                continue
+            occurrence = occurrence_on_day(manifest, kind, day.isoformat())
+            if now - timedelta(days=8) <= occurrence <= now:
+                yield kind, day.isoformat()
 
 
 class SpaceAutomation(SpaceBound):
@@ -95,13 +112,16 @@ class SpaceAutomation(SpaceBound):
         compiler = self._compiler()._policy(connection)
         manifest = ProjectService(self.database,self.access).in_space(self._space_id)._find(
             connection,'manifest_v1','manifest',required=False)
-        row = connection.execute(text('SELECT revision,settings FROM c0_space_automation WHERE space_id=:space'),
+        row = connection.execute(text('SELECT revision,settings,updated_at FROM c0_space_automation WHERE space_id=:space'),
             {'space':self._space_id}).mappings().one_or_none()
         config = row['settings'] if row else initial(manifest)
-        config['timezone'] = compiler['data']['timezone']
+        config.pop('converted_inventory_limit', None)
+        config['timezone'] = (manifest['data']['manifest']['timezone'] if manifest and not row
+                              else compiler['data']['timezone'])
         config['wiki'].update(enabled=compiler['data']['enabled'], publication_mode=compiler['data']['publication_mode'])
         return {'space_id':str(self._space_id),'revision':row['revision'] if row else 0,
             'policy_revision':compiler['revision'], 'settings':config,
+            'effective_from':row['updated_at'] if row else None,
             'legacy':legacy_required(connection,self._space_id,manifest),
             'project_revision':manifest['revision'] if manifest else 0,
             'legacy_schedule':bool(manifest and manifest['data']['manifest']['schedule']['enabled'])}
@@ -113,11 +133,13 @@ class SpaceAutomation(SpaceBound):
     def get(self, actor):
         with self.database.engine.connect() as connection:
             self._authorize(connection, actor, Role.READER)
-            return self._read(connection)
+            info = self._read(connection)
+            info.pop('effective_from')
+            return info
 
     def update(self, actor, settings, *, expected_revision, policy_revision, project_revision,
                convert_legacy, authorization_ref, idempotency_key):
-        config = checked(SETTINGS, settings, maximum=65536)
+        config = checked(SETTINGS, settings, maximum=327680)
         if (any(type(v) is not int or v < 0 for v in (expected_revision,policy_revision,project_revision))
                 or type(convert_legacy) is not bool or not config['language'].strip()
                 or any(not config[name]['prompt'].strip() for name in PROMPTS)
@@ -139,6 +161,12 @@ class SpaceAutomation(SpaceBound):
             compiler = self._compiler()
             data = compiler._policy(connection)['data']
             stored = snapshot(config)
+            if convert_legacy:
+                project = ProjectService(self.database,self.access).in_space(self._space_id)
+                manifest = project._manifest(connection)['data']['manifest']
+                from .compilation_runs import restrict_project_limits
+                restrict_project_limits(data, manifest)
+                stored['converted_inventory_limit'] = manifest['maintenance']['max_inventory']
             data['timezone'] = stored.pop('timezone')
             for name in ('enabled','publication_mode'):
                 data[name] = stored['wiki'].pop(name)
@@ -148,11 +176,11 @@ class SpaceAutomation(SpaceBound):
                 result = compiler._save_policy(connection,current,policy(data),policy_revision,authorization_ref)
             except CompilationConflict:
                 raise SpaceConflict() from None
-            connection.execute(text("""INSERT INTO c0_space_automation(space_id,revision,settings,actor_id)
-                VALUES(:space,1,CAST(:settings AS jsonb),:account) ON CONFLICT(space_id) DO UPDATE SET
-                settings=EXCLUDED.settings, revision=c0_space_automation.revision+1,
-                actor_id=EXCLUDED.actor_id, updated_at=now()"""),
-                {'space':self._space_id,'settings':json.dumps(stored),'account':current.user_id})
+            connection.execute(text("""INSERT INTO c0_space_automation(space_id,revision,settings,actor_id,updated_at)
+                VALUES(:space,1,CAST(:settings AS jsonb),:account,:now) ON CONFLICT(space_id) DO UPDATE SET
+                settings=c0_space_automation.settings || EXCLUDED.settings, revision=c0_space_automation.revision+1,
+                actor_id=EXCLUDED.actor_id, updated_at=EXCLUDED.updated_at"""),
+                {'space':self._space_id,'settings':json.dumps(stored),'account':current.user_id,'now':self.clock()})
             return {'space_id':str(self._space_id),'revision':expected_revision+1,
                     'policy_revision':result['policy']['revision']}
         return mutate(self.database, lambda c,a,_:self._authorize(c,a,Role.ADMIN),actor,
@@ -184,7 +212,7 @@ class SpaceAutomation(SpaceBound):
                 for name in ('research','wiki','report'):
                     if not settings[name]['enabled']:
                         continue
-                    for kind, day in due(settings,name,now):
+                    for kind, day in due(settings,name,now,since=info['effective_from']):
                         if name == 'wiki':
                             if any(r['kind']==kind and r['cycle_key']==day and r['state']=='complete' for r in wiki):
                                 continue
@@ -216,7 +244,7 @@ class SpaceAutomation(SpaceBound):
             if generation != data['generation'] or row and row['state']=='complete':
                 raise SpaceConflict()
             if action == 'claim':
-                if data['chunk_ids'] or not any(d == data['local_day'] for _,d in due(config,feature,now)):
+                if data['chunk_ids'] or not any(d == data['local_day'] for _,d in due(config,feature,now,since=info['effective_from'])):
                     raise SpaceConflict()
                 if (row and row['state']=='running' and row['epoch']==epoch and row['expires_at']>now
                         and row['config_revision']==info['revision'] and row['policy_revision']==info['policy_revision']):

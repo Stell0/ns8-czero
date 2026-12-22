@@ -15,7 +15,7 @@ PROJECT_OPERATIONS=frozenset({
     'project_queue_retune','project_attempt_reserve','project_invocation_set','project_research_complete',
 })
 PUBLIC_ERRORS=frozenset({(409,'project_conflict'),(404,'project_not_found'),(422,'invalid_project_request'),
-    (409,'project_connection_not_configured'),
+    (409,'project_connection_not_configured'),(409,'space_automation_controls_schedule'),
     (503,'project_core_upgrade_required'),(503,'service_unavailable')})
 
 

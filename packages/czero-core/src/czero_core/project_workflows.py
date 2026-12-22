@@ -139,7 +139,7 @@ class ProjectWorkflows:
             if workflow_type in ('daily','weekly','report_publication') and connection.execute(text(
                     'SELECT 1 FROM c0_space_automation WHERE space_id=:space'),
                     {'space':self._space_id}).scalar_one_or_none():
-                raise self.conflict()
+                raise self.conflict('space_automation_controls_schedule')
             if manifest['data']['version']!=config_version:raise self.conflict()
             today=now.astimezone(ZoneInfo(config['timezone'])).date().isoformat()
             day=local_cycle_date or today
