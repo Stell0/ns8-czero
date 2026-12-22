@@ -32,6 +32,10 @@ class PermissionDenied(ValueError):
         super().__init__("forbidden")
 
 
+class CredentialRejected(PermissionDenied):
+    """A captured credential failed revalidation during an operation."""
+
+
 class Role(StrEnum):
     READER = "reader"
     EDITOR = "editor"

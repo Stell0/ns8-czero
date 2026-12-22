@@ -88,14 +88,32 @@ export async function request<T>(
     const csrf = reviewedCsrf ?? context().csrf
     if (method !== 'GET' && !csrf) throw new ApiError(403)
     try {
-      const response = await http.request<T>({
-        ...options,
-        url: path.startsWith('/') ? localURL(path) : apiURL(path, scoped),
-        signal,
-        headers: {
-          ...options.headers,
-          ...(method === 'GET' ? {} : { 'X-C0-CSRF': csrf }),
-        },
+      const url = path.startsWith('/') ? localURL(path) : apiURL(path, scoped)
+      const send = () =>
+        http.request<T>({
+          ...options,
+          url,
+          signal,
+          headers: {
+            ...options.headers,
+            ...(method === 'GET' ? {} : { 'X-C0-CSRF': csrf }),
+          },
+        })
+      // Retry one explicitly transient read. Keep the original access
+      // epoch. Mutations, OAuth exchanges and permission denials never replay.
+      const response = await send().catch(async (error: unknown) => {
+        if (
+          method !== 'GET' ||
+          !axios.isAxiosError(error) ||
+          ![502, 503, 504].includes(error.response?.status || 0)
+        )
+          throw error
+        const delay = Number(error.response?.headers['retry-after'] ?? 1)
+        if (!Number.isFinite(delay) || delay < 0 || delay > 5) throw error
+        await new Promise((resolve) => setTimeout(resolve, delay * 1000))
+        if (signal.aborted || epoch !== boundary.epoch)
+          throw new StaleResponse()
+        return send()
       })
       return response.data
     } catch (error) {
