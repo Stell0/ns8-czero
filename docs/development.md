@@ -108,14 +108,23 @@ Run focused hosting/backup tests and full native lifecycle acceptance.
 
 ### MCP capacity and connection diagnostics
 
-The HTTP transport admits up to `CZERO_MCP_CONCURRENCY` active requests (32)
-plus `CZERO_MCP_QUEUE` waiters (32) per process. Waiting is bounded by
-`CZERO_MCP_WAIT_SECONDS` (5). A full or expired queue returns HTTP 503
+The process admits a burst of `CZERO_MCP_CONCURRENCY` (32) plus
+`CZERO_MCP_QUEUE` (32) requests. A single queue runs at most the smaller of
+the configured concurrency and the ordinary SQL pool size (16 by default,
+5 on Core 0.55). Waiting for admission to execution is bounded by
+`CZERO_MCP_WAIT_SECONDS` (5). This deadline never interrupts a running call. A full or expired queue returns HTTP 503
 `server_busy` with Retry-After. The ordinary SQL pool size is
 `CZERO_DB_POOL_SIZE` (16), with `CZERO_DB_MAX_OVERFLOW` (4) and
 `CZERO_DB_POOL_TIMEOUT` (10 seconds). Size all processes against the actual
 PostgreSQL connection limit and memory budget. MCP limits simultaneous database
 users to the ordinary pool capacity, leaving overflow for other requests.
+
+These environment overrides apply to standalone application processes.
+The installed NS8 unit passes an explicit list of variables and uses the
+defaults from its packaged application and Core. NS8 Settings has no capacity
+overrides. An expired provider proof during an otherwise valid delegated
+operation yields a temporary failure. Revocation and credential expiry still
+require authentication.
 
 Match the request ID across the proxy, HTTP response and C0 logs. Separate
 the handshake HTTP status from `c0/error` in a successful HTTP tool envelope.

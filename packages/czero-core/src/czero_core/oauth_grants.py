@@ -285,7 +285,7 @@ class OAuthGrantService:
             AND NOT EXISTS (SELECT 1 FROM c0_oauth_tokens t WHERE t.grant_id=g.id)'''),
             {'now': _date(self._now())})
 
-    def _grant(self, connection, identifier, client_id, resource, *, check_native=True):
+    def _grant(self, connection, identifier, client_id, resource, *, check_native=True, retry_stale=False):
         if resource != self.resource or not isinstance(client_id, str):
             raise GrantRejected()
         row = connection.execute(text('''SELECT * FROM c0_oauth_grants WHERE id=:id
@@ -310,7 +310,8 @@ class OAuthGrantService:
                 raise GrantRejected()
             from .renewal import RenewalRejected
             try:
-                self.authority.peek(connection, row['native_authority_id'], account_id=row['account_id'])
+                self.authority.peek(connection, row['native_authority_id'],
+                                    account_id=row['account_id'], retry_stale=retry_stale)
             except RenewalRejected:
                 raise GrantRejected('native_authority_rejected') from None
         return row, actor
@@ -556,7 +557,7 @@ class OAuthGrantService:
         client = self.clients._by_id(connection, row['client_id'])
         if client is None:
             raise GrantRejected()
-        grant, actor = self._grant(connection, row['grant_id'], client['client_id'], resource)
+        grant, actor = self._grant(connection, row['grant_id'], client['client_id'], resource, retry_stale=True)
         scopes = frozenset(grant['scopes'])
         if bind:
             grant, _ = self._record_activity(connection, grant)

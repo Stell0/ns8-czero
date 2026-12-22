@@ -176,18 +176,25 @@ class NativeAuthorityService:
              'seconds': idle_seconds, 'kind': row['authority_kind'], 'connection_seconds': connection_seconds})
         return row['id'], _date(absolute) if absolute is not None else None
 
-    def peek(self, connection, identifier, *, account_id=None):
+    def peek(self, connection, identifier, *, account_id=None, retry_stale=False):
+        now = _date(self._now())
         row = connection.execute(text('''SELECT * FROM c0_native_authority WHERE id=:id
             AND issuer=:issuer AND native_client=:client AND NOT revoked
             AND (expires_at>:now OR (authority_kind IN ('background','remembered') AND expires_at IS NULL))
-            AND idle_until>:now AND verified_until>:now'''),
+            AND idle_until>:now'''),
             {'id': identifier, 'issuer': self.access.issuer, 'client': self.client_id,
-             'now': _date(self._now())}).mappings().one_or_none()
+             'now': now}).mappings().one_or_none()
         if row is None or (account_id is not None and row['account_id'] != account_id):
             raise RenewalRejected()
         if row['authority_kind'] == 'background' and self.connection_policy is None:
             raise RenewalRejected()
         self.access._actor(connection, row['account_id']).require(Role.READER)
+        if row['verified_until'] <= now:
+            # Deferred access may outlive a provider proof. Fail closed without
+            # telling that caller to discard its otherwise valid credential.
+            if retry_stale:
+                raise RenewalUnavailable()
+            raise RenewalRejected()
         return row
 
     @staticmethod

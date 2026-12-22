@@ -367,3 +367,27 @@ def test_continuous_renewal_over_one_hour_on_controlled_clock(persistent):
         pair = refresh(f,pair)
         with pytest.raises(GrantRejected):
             f['grants'].verify(old.access_token,resource=RESOURCE)
+
+
+def test_captured_access_during_provider_outage_is_retryable(persistent):
+    f = persistent
+    token = f['issue']().access_token
+    def verify():
+        return f['grants'].verify(token, resource=RESOURCE)
+    actor = verify().actor
+    f['failure'][0] = RenewalUnavailable()
+    with pytest.raises(RenewalUnavailable):
+        verify()
+    with f['database'].engine.connect() as connection:
+        with pytest.raises(RenewalUnavailable):
+            f['access'].checked_actor(connection, actor)
+    f['failure'][0] = None
+    assert verify().actor.user_id == actor.user_id
+    with f['database'].engine.connect() as connection:
+        assert f['access'].checked_actor(connection, actor).user_id == actor.user_id
+    f['failure'][0] = RenewalRejected()
+    with pytest.raises(GrantRejected):
+        verify()
+    with f['database'].engine.connect() as connection:
+        with pytest.raises(PermissionDenied):
+            f['access'].checked_actor(connection, actor)

@@ -535,3 +535,64 @@ def test_profile_rejects_token_revoked_after_transport_verification(transport,mo
                 assert result['_meta']['c0/request_id']==response.headers['x-c0-request-id']
                 assert pair.access_token not in response.text
     asyncio.run(check())
+
+
+def test_mcp_wait_deadline_includes_database_slots(transport,monkeypatch):
+    from threading import Event
+    app, _, grants, _, pair, *_ = transport
+    entered, release = Event(), Event()
+    monkeypatch.setenv('CZERO_MCP_WAIT_SECONDS', '0.1')
+    monkeypatch.setattr(grants.access.database.engine.pool, 'size', lambda: 1)
+    registry = app.state.operation_catalog.registry
+    original = registry.execute
+    def slow(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(registry, 'execute', slow)
+    child = create_mcp_app(registry, grants, issuer_url=ISSUER)
+    async def check():
+        async with child.router.lifespan_context(child):
+            async with AsyncClient(transport=ASGITransport(app=child),base_url=ORIGIN) as http:
+                async def read():
+                    return await http.post('/mcp',
+                        headers={'Accept':'application/json, text/event-stream','Authorization':'Bearer '+pair.access_token},
+                        json={'jsonrpc':'2.0','id':1,'method':'tools/call',
+                              'params':{'name':'get_profile','arguments':{}}})
+                first = asyncio.create_task(read())
+                try:
+                    assert await asyncio.to_thread(entered.wait, 2)
+                    busy = await asyncio.wait_for(read(), 1)
+                    assert busy.status_code == 503 and busy.json() == {'error':'server_busy'}
+                    assert busy.headers['retry-after'] == '5'
+                finally:
+                    release.set()
+                    await first
+                assert not first.result().json()['result'].get('isError')
+                assert not (await read()).json()['result'].get('isError')
+    asyncio.run(check())
+
+
+def test_stale_proof_after_verification_reports_transient_tool_error(transport,monkeypatch):
+    from czero_core.renewal import RenewalUnavailable
+    app, child, _, _, pair, *_ = transport
+    def stale(*args, **kwargs):
+        raise RenewalUnavailable()
+    monkeypatch.setattr(app.state.operation_catalog.registry, 'execute', stale)
+    async def check():
+        async with child.router.lifespan_context(child):
+            async with AsyncClient(transport=ASGITransport(app=app),base_url=ORIGIN) as http:
+                response = await http.post('/mcp',
+                    headers={'Accept':'application/json, text/event-stream','Authorization':'Bearer '+pair.access_token},
+                    json={'jsonrpc':'2.0','id':1,'method':'tools/call',
+                          'params':{'name':'get_profile','arguments':{}}})
+                result = response.json()['result']
+                assert result['isError']
+                assert result['_meta']['c0/error'] == {'code':'service_unavailable','status':503}
+                assert 'mcp/www_authenticate' not in result['_meta']
+                monkeypatch.setattr(app.state.operation_catalog.registry, 'describe', stale)
+                response = await http.post('/mcp',
+                    headers={'Accept':'application/json, text/event-stream','Authorization':'Bearer '+pair.access_token},
+                    json={'jsonrpc':'2.0','id':2,'method':'tools/list'})
+                assert response.json()['error']['message'] == 'service_unavailable'
+    asyncio.run(check())

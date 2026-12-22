@@ -110,14 +110,17 @@ async def oauth_tool_metadata(ctx, call_next):
 
 
 class TransportLimits:
-    def __init__(self, app):
+    def __init__(self, app, *, pool_size=None):
         self.app = app
         active = int(os.getenv('CZERO_MCP_CONCURRENCY', '32'))
         queued = int(os.getenv('CZERO_MCP_QUEUE', '32'))
         self.timeout = float(os.getenv('CZERO_MCP_WAIT_SECONDS', '5'))
         if not (1 <= active <= 256 and 0 <= queued <= 512 and 0 < self.timeout <= 30):
             raise ValueError('invalid_mcp_capacity')
-        self.capacity = asyncio.BoundedSemaphore(active)
+        # Gate once, before the SDK can start a response. An admitted
+        # request has a worker for verification and execution, even on an
+        # older Core with a smaller pool. Keep the total burst bound.
+        self.capacity = asyncio.BoundedSemaphore(min(active, pool_size or active))
         self.admission = asyncio.BoundedSemaphore(active + queued)
 
     async def __call__(self, scope, receive, send):
@@ -224,7 +227,10 @@ def create_mcp_app(registry, grants, *, issuer_url, api_keys=None, features=None
         # Discovery may show a role-eligible operation requiring fresh consent.
         # Execution and resource discovery always use the token's actual scopes.
         scopes = SCOPES if include_scope_upgrades and getattr(current.actor, 'api_key_binding', None) is None else current.scopes
-        return await to_thread.run_sync(partial(registry.describe, current.actor, scopes=scopes), limiter=database_slots)
+        try:
+            return await to_thread.run_sync(partial(registry.describe, current.actor, scopes=scopes), limiter=database_slots)
+        except RenewalUnavailable:
+            raise MCPError(-32603, 'service_unavailable') from None
 
     async def execute(name, arguments):
         current = principal()
@@ -282,6 +288,8 @@ def create_mcp_app(registry, grants, *, issuer_url, api_keys=None, features=None
                 or mcp_knowledge_error(params.name, error.status_code, error.detail)
                 or mcp_context_error(params.name,error.status_code,error.detail))
             message, status = mapped if mapped is not None else ('invalid_operation_request', 422)
+        except RenewalUnavailable:
+            message, status = 'service_unavailable', 503
         except (OperationRejected, ValueError):
             if params.name in AUTOMATIC_SOURCE_OPERATIONS:
                 payload=source_error_payload()
@@ -354,6 +362,8 @@ def create_mcp_app(registry, grants, *, issuer_url, api_keys=None, features=None
                 result = await execute(operation, arguments)
             return types.ReadResourceResult(contents=[types.TextResourceContents(uri=uri,
                 mime_type='application/json', text=_json(result))])
+        except RenewalUnavailable:
+            raise MCPError(-32603, 'service_unavailable') from None
         except (PermissionDenied, GrantRejected, TokenRejected, OperationRejected, HTTPException, ValueError) as error:
             if isinstance(error, HTTPException) and error.status_code == 410 and error.detail == 'content_superseded':
                 # MCP resource-not-found, with the authorized reason for this exact version.
@@ -376,5 +386,5 @@ def create_mcp_app(registry, grants, *, issuer_url, api_keys=None, features=None
         scopes_supported=sorted(SCOPES), resource_name='Czero')
     path = metadata[0].path
     child.router.routes = [route for route in child.router.routes if route.path != path] + metadata
-    child.add_middleware(TransportLimits)
+    child.add_middleware(TransportLimits, pool_size=database_slots.total_tokens)
     return child
