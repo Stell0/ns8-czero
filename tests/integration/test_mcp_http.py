@@ -578,18 +578,34 @@ def test_stale_proof_after_verification_reports_transient_tool_error(transport,m
     app, child, _, _, pair, *_ = transport
     def stale(*args, **kwargs):
         raise RenewalUnavailable()
-    monkeypatch.setattr(app.state.operation_catalog.registry, 'execute', stale)
+    registry = app.state.operation_catalog.registry
+    current = registry._current
     async def check():
         async with child.router.lifespan_context(child):
             async with AsyncClient(transport=ASGITransport(app=app),base_url=ORIGIN) as http:
-                response = await http.post('/mcp',
-                    headers={'Accept':'application/json, text/event-stream','Authorization':'Bearer '+pair.access_token},
-                    json={'jsonrpc':'2.0','id':1,'method':'tools/call',
-                          'params':{'name':'get_profile','arguments':{}}})
-                result = response.json()['result']
-                assert result['isError']
-                assert result['_meta']['c0/error'] == {'code':'service_unavailable','status':503}
-                assert 'mcp/www_authenticate' not in result['_meta']
+                async def call(name):
+                    return await http.post('/mcp',
+                        headers={'Accept':'application/json, text/event-stream','Authorization':'Bearer '+pair.access_token},
+                        json={'jsonrpc':'2.0','id':1,'method':'tools/call',
+                              'params':{'name':name,'arguments':{}}})
+
+                for name in ('get_profile', 'spaces_list', 'sources_list', 'wiki_pages_list'):
+                    assert not (await call(name)).json()['result']['isError'], name
+                    with monkeypatch.context() as patch:
+                        def expire_after_authorization(*args, **kwargs):
+                            actor = current(*args, **kwargs)
+                            # Exercise the real handler and its validation error mapping.
+                            patch.setattr(app.state.auth.access, 'checked_actor', stale)
+                            return actor
+                        patch.setattr(registry, '_current', expire_after_authorization)
+                        response = await call(name)
+                    result = response.json()['result']
+                    assert result['isError'], name
+                    meta = result['_meta']
+                    assert meta['c0/error'] == {'code':'service_unavailable','status':503}, name
+                    assert meta['c0/request_id'] == response.headers['x-c0-request-id']
+                    assert 'mcp/www_authenticate' not in meta
+                    assert not (await call(name)).json()['result']['isError'], name
                 monkeypatch.setattr(app.state.operation_catalog.registry, 'describe', stale)
                 response = await http.post('/mcp',
                     headers={'Accept':'application/json, text/event-stream','Authorization':'Bearer '+pair.access_token},

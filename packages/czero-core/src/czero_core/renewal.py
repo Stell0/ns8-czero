@@ -24,7 +24,9 @@ class RenewalRejected(ValueError):
         super().__init__('invalid_session')
 
 
-class RenewalUnavailable(ValueError):
+class RenewalUnavailable(Exception):
+    """Transient failure, distinct from ValueError handled as invalid input."""
+
     def __init__(self):
         super().__init__('authentication_unavailable')
 
