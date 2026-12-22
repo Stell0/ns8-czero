@@ -19,6 +19,13 @@ def _json(value):
     return json.dumps(snapshot(value), sort_keys=True, separators=(',', ':'), ensure_ascii=False)
 
 
+def restrict_project_limits(config, project):
+    """Intersect compiler caps for both legacy leases and space conversion."""
+    config['daily_model_requests']=min(config['daily_model_requests'],project['research']['normal_daily_attempts'])
+    config['weekly_pages']=min(config['weekly_pages'],project['maintenance']['semantic_pages_per_week'])
+    config['max_attempts']=min(config['max_attempts'],project['research']['max_attempts'])
+
+
 class CompilationRuns:
     def _epoch(self, connection):
         row = connection.execute(text('''SELECT
@@ -231,9 +238,7 @@ class CompilationRuns:
                 project_data={'project_lease':data['project_lease'],'project_config_version':manifest['data']['version']}
             project=self._project_binding(connection,current,{'kind':data['kind'],'data':project_data})
             if project:
-                config['daily_model_requests']=min(config['daily_model_requests'],project['research']['normal_daily_attempts'])
-                config['weekly_pages']=min(config['weekly_pages'],project['maintenance']['semantic_pages_per_week'])
-                config['max_attempts']=min(config['max_attempts'],project['research']['max_attempts'])
+                restrict_project_limits(config, project)
             if data['kind'] == 'retrieval' and not config['retrieval_feedback']:
                 raise self.disabled()
             today = now.astimezone(ZoneInfo(config['timezone'])).date().isoformat()
@@ -257,8 +262,14 @@ class CompilationRuns:
                 if not live and run['attempts'] >= config['max_attempts']:
                     return {'outcome': 'retry_exhausted', 'run': snapshot(run)}
             else:
-                if data['kind'] in ('daily', 'weekly') and (data['cycle_key'] != today or date.fromisoformat(data['cycle_key']).isoformat() != today):
-                    raise ValueError('current_compilation_cycle_required')
+                if data['kind'] in ('daily', 'weekly') and data['cycle_key'] != today:
+                    # Only a saved independent Wiki schedule authorizes catch-up.
+                    from .space_automation import SpaceAutomation, due
+                    service = SpaceAutomation(self.database,self.access).in_space(self._space_id)
+                    info = service._read(connection)
+                    if (not info['revision'] or info['legacy'] or (data['kind'],data['cycle_key']) not in
+                            due(info['settings'],'wiki',now,since=info['effective_from'])):
+                        raise ValueError('current_compilation_cycle_required')
                 run = None; live = False
             active = connection.execute(text("""SELECT count(*) AS count,
                     min(LEAST(lease_expiry,invocation_deadline)) AS next_eligible_at FROM c0_compilation_runs

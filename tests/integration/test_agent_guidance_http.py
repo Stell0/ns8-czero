@@ -70,7 +70,7 @@ def test_http_openapi_and_sdk_guidance_match_actual_scope_capabilities(transport
             assert public.headers['cache-control']=='no-store'
             schema=(await rest.get('/openapi.json')).json()
             assert {flow['id'] for flow in schema['x-c0-agent-guidance']['workflows']}=={
-                'cross-space-navigation','knowledge-compiler','research','selective-context',
+                'space-automation','cross-space-navigation','knowledge-compiler','research','selective-context',
                 'structured-research','evidence','update','investigation','consolidate','automatic-source-evidence'}
             rest.headers['Authorization']='Bearer '+pair.access_token
             actual=(await rest.get('/agents/capabilities.json')).json()

@@ -84,8 +84,16 @@ class PageView(PageSummary):
     content: RevisionView
 
 
+class ScopedPage(PageView):
+    space_id: UUID
+
+
+class ScopedSummary(PageSummary):
+    space_id: UUID
+
+
 class PagesView(BaseModel):
-    pages: list[PageSummary]
+    pages: list[ScopedSummary]
 
 
 class HistoryView(BaseModel):
@@ -251,6 +259,11 @@ def install_knowledge_routes(app, database, auth, read_context, write_context):
     service = KnowledgeService(database, auth.access if auth else None)
     app.state.knowledge = service
 
+    def shared_space():
+        from czero_core.spaces import SpaceService
+        with database.engine.connect() as connection:
+            return SpaceService.shared_id(connection)
+
     def selected(space_id):
         return service.in_space(space_id) if space_id is not None else service
     def invoke(operation, *args, **kwargs):
@@ -274,56 +287,57 @@ def install_knowledge_routes(app, database, auth, read_context, write_context):
     @app.get('/api/v1/wiki/pages', response_model=PagesView)
     @operation('wiki_pages_list', 'Browse authored Wiki page metadata', Role.READER, PagesView, read_only=True, space_field='space_id')
     def pages(limit: int = 50, offset: int = 0, include_deleted: bool = False, space_id: UUID | None = None, context: RequestAccess = Depends(read_context)):
-        return {'pages': invoke(selected(space_id).list_pages, context.actor, limit=limit, offset=offset, include_deleted=include_deleted)}
+        rows = invoke(selected(space_id).list_pages, context.actor, limit=limit, offset=offset, include_deleted=include_deleted)
+        return {'pages': [{**row, 'space_id': context.actor.space_id} for row in rows]}
 
-    @app.post('/api/v1/wiki/pages', response_model=PageView, status_code=201)
-    @operation('wiki_pages_create', 'Create an authored page with a replay key', Role.EDITOR, PageView, read_only=False, space_field='space_id')
+    @app.post('/api/v1/wiki/pages', response_model=ScopedPage, status_code=201)
+    @operation('wiki_pages_create', 'Create an authored page with a replay key', Role.EDITOR, ScopedPage, read_only=False, space_field='space_id')
     def create(data: PageCreate, space_id: UUID | None = None, context: RequestAccess = Depends(write_context)):
-        return invoke(selected(space_id).create_page, context.actor, **data.model_dump())
+        return {**invoke(selected(space_id).create_page, context.actor, **data.model_dump()), 'space_id': context.actor.space_id}
 
-    @app.get('/api/v1/wiki/pages/resolve', response_model=PageView,
+    @app.get('/api/v1/wiki/pages/resolve', response_model=ScopedPage,
         responses={422:{'model':KnowledgeRequestError}, 404:{'description':'Exact slug not found'}})
     @operation('wiki_pages_resolve', 'Resolve an exact Wiki slug; archived pages require include_deleted',
-        Role.READER, PageView, read_only=True, space_field='space_id')
+        Role.READER, ScopedPage, read_only=True, space_field='space_id')
     def resolve_page(slug: str, include_deleted: bool = False, space_id: UUID | None = None, context: RequestAccess = Depends(read_context)):
-        return invoke(selected(space_id).resolve_page, context.actor, slug, include_deleted=include_deleted)
+        return {**invoke(selected(space_id).resolve_page, context.actor, slug, include_deleted=include_deleted), 'space_id': context.actor.space_id}
 
-    @app.post('/api/v1/wiki/pages/upsert', response_model=PageView,
+    @app.post('/api/v1/wiki/pages/upsert', response_model=ScopedPage,
         responses={422:{'model':KnowledgeRequestError}, 409:{'description':'Revision or retry conflict'},
                    413:{'description':'Serialized request exceeds one MiB'}})
     @operation('wiki_pages_upsert',
         'Create by exact slug only when absent, or update with expected_revision. Never silently overwrites; retry an unchanged request with its original key.',
-        Role.EDITOR, PageView, read_only=False, space_field='space_id')
+        Role.EDITOR, ScopedPage, read_only=False, space_field='space_id')
     def upsert_page(data: PageUpsert, space_id: UUID | None = None, context: RequestAccess = Depends(write_context)):
-        return invoke(selected(space_id).upsert_page, context.actor, **data.model_dump())
+        return {**invoke(selected(space_id).upsert_page, context.actor, **data.model_dump()), 'space_id': context.actor.space_id}
 
-    @app.get('/api/v1/wiki/pages/{page_id}', response_model=PageView)
-    @operation('wiki_pages_get', 'Read current Wiki content; expired revisions return 410', Role.READER, PageView, read_only=True, space_field='space_id')
+    @app.get('/api/v1/wiki/pages/{page_id}', response_model=ScopedPage)
+    @operation('wiki_pages_get', 'Read current Wiki content; expired revisions return 410', Role.READER, ScopedPage, read_only=True, space_field='space_id')
     def page_detail(page_id: UUID, revision: int | None = None, space_id: UUID | None = None, context: RequestAccess = Depends(read_context)):
-        return invoke(selected(space_id).get_page, context.actor, page_id, revision=revision)
+        return {**invoke(selected(space_id).get_page, context.actor, page_id, revision=revision), 'space_id': context.actor.space_id}
 
-    @app.put('/api/v1/wiki/pages/{page_id}', response_model=PageView)
-    @operation('wiki_pages_update', 'Edit a page with revision and replay protection', Role.EDITOR, PageView, read_only=False, space_field='space_id')
+    @app.put('/api/v1/wiki/pages/{page_id}', response_model=ScopedPage)
+    @operation('wiki_pages_update', 'Edit a page with revision and replay protection', Role.EDITOR, ScopedPage, read_only=False, space_field='space_id')
     def edit(page_id: UUID, data: PageUpdate, space_id: UUID | None = None, context: RequestAccess = Depends(write_context)):
-        return invoke(selected(space_id).update_page, context.actor, page_id, **data.model_dump())
+        return {**invoke(selected(space_id).update_page, context.actor, page_id, **data.model_dump()), 'space_id': context.actor.space_id}
 
-    @app.post('/api/v1/wiki/pages/{page_id}/archive', response_model=PageSummary)
-    @operation('wiki_pages_archive', 'Archive a page while retaining revisions', Role.EDITOR, PageSummary, read_only=False, space_field='space_id')
+    @app.post('/api/v1/wiki/pages/{page_id}/archive', response_model=ScopedSummary)
+    @operation('wiki_pages_archive', 'Archive a page while retaining revisions', Role.EDITOR, ScopedSummary, read_only=False, space_field='space_id')
     def archive(page_id: UUID, data: ArchiveRequest, space_id: UUID | None = None, context: RequestAccess = Depends(write_context)):
-        return invoke(selected(space_id).delete_page, context.actor, page_id, **data.model_dump())
+        return {**invoke(selected(space_id).delete_page, context.actor, page_id, **data.model_dump()), 'space_id': context.actor.space_id}
 
     @app.get('/api/v1/wiki/pages/{page_id}/revisions', response_model=HistoryView, include_in_schema=False)
     def history(page_id: UUID, limit: int = 50, offset: int = 0, space_id: UUID | None = None, context: RequestAccess = Depends(read_context)):
         return {'revisions': invoke(selected(space_id).page_history, context.actor, page_id, limit=limit, offset=offset)}
 
-    @app.get('/api/v1/wiki/pages/{page_id}/export', response_model=PageView)
+    @app.get('/api/v1/wiki/pages/{page_id}/export', response_model=ScopedPage)
     def export(page_id: UUID, format: Literal['json', 'markdown'] = 'json', revision: int | None = None,
                space_id: UUID | None = None, context: RequestAccess = Depends(read_context)):
         result = invoke(selected(space_id).export_page, context.actor, page_id, revision=revision, format=format)
         if format == 'markdown':
             return PlainTextResponse(result, media_type='text/markdown', headers={
                 'Content-Disposition': 'attachment; filename="wiki-' + str(page_id) + '.md"', 'X-Content-Type-Options': 'nosniff'})
-        return result
+        return {**result, 'space_id': space_id or result.get('space_id') or shared_space()}
 
     @app.get('/api/v1/entities', response_model=EntitiesView)
     @operation('entities_list', 'Browse knowledge entities', Role.READER, EntitiesView, read_only=True, space_field='space_id')

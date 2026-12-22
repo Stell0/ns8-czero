@@ -58,7 +58,7 @@ const destinations = [
   'wiki',
   'sources',
   'tables',
-  'projects',
+  'automation',
   'explore',
   'agents',
   'account',

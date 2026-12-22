@@ -327,7 +327,9 @@ def install_project_routes(app, database, auth, read_context, write_context, *, 
             return getattr(service.in_space(space_id), method)(actor, **arguments)
         except PermissionDenied:
             raise
-        except ObjectConflict:
+        except ObjectConflict as error:
+            if error.args == ('space_automation_controls_schedule',):
+                raise HTTPException(409, 'space_automation_controls_schedule') from None
             raise HTTPException(409, 'project_conflict') from None
         except ObjectNotFound:
             raise HTTPException(404, 'project_not_found') from None

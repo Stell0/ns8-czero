@@ -11,6 +11,7 @@ from test_projects import project, initialize
 
 @pytest.fixture
 def project_compiler(project):
+    project[1]["schedule"]["enabled"] = True
     initialize(project)
     projects,manifest,owner,_=project
     compiler=CompilationService(projects.database,projects.access,clock=projects.clock).in_space(manifest['space_id'])
@@ -37,7 +38,7 @@ def test_daily_requires_actual_project_host_lease_and_intersects_caps(project_co
     assert discovered['tasks']==[]
     with projects.database.engine.connect() as c:
         assert c.execute(text("SELECT count(*) FROM c0_objects WHERE space_id=:space AND type_name='c0_project_run_v1'"),{'space':compiler._space_id}).scalar_one()==1
-    assert projects.get(owner)['data']['manifest']['schedule']['enabled'] is False
+    assert projects.get(owner)['data']['manifest']['schedule']['enabled'] is True
 
 
 def test_project_lease_expiry_fences_compiler_and_project_review_is_reused(project_compiler):

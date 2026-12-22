@@ -82,6 +82,10 @@ class ProjectWorkflows:
         if type(lease['fencing_generation']) is not int or lease['fencing_generation']<1:
             raise ValueError('invalid_workflow_fence')
         row=self._find(connection,'run_v1',lease['run_id']);run=row['data']
+        if run['workflow_type'] in ('daily','weekly','report_publication') and connection.execute(text(
+                'SELECT 1 FROM c0_space_automation WHERE space_id=:space'),
+                {'space':self._space_id}).scalar_one_or_none():
+            raise self.conflict()
         if (run['lease_owner']!=lease['lease_owner'] or run['lease_actor_id']!=str(actor.user_id)
                 or run['fencing_generation']!=lease['fencing_generation']
                 or run['config_version']!=self._manifest(connection)['data']['version']):
@@ -132,6 +136,10 @@ class ProjectWorkflows:
             'cycle_key':cycle_key,'local_cycle_date':local_cycle_date,'scheduled_for':scheduled_for,'lease_seconds':lease_seconds,'connector_id':connector_id}
         def execute(connection,current):
             manifest=self._manifest(connection);config=manifest['data']['manifest'];now=self.clock()
+            if workflow_type in ('daily','weekly','report_publication') and connection.execute(text(
+                    'SELECT 1 FROM c0_space_automation WHERE space_id=:space'),
+                    {'space':self._space_id}).scalar_one_or_none():
+                raise self.conflict('space_automation_controls_schedule')
             if manifest['data']['version']!=config_version:raise self.conflict()
             today=now.astimezone(ZoneInfo(config['timezone'])).date().isoformat()
             day=local_cycle_date or today

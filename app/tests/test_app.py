@@ -137,7 +137,7 @@ def test_user_templates_have_balanced_elements_and_no_duplicate_attributes(clien
 
 
 @pytest.mark.parametrize('page', ['', 'search', 'wiki', 'wiki/id', 'sources', 'sources/id',
-    'evidence/id', 'projects', 'explore', 'explore/entities/id', 'account', 'agents',
+    'evidence/id', 'projects', 'automation', 'explore', 'explore/entities/id', 'account', 'agents',
     'admin', 'admin/spaces', 'admin/work', 'admin/advanced'])
 def test_compiled_website_routes_preserve_mount_and_local_csp(client, page):
     from html.parser import HTMLParser

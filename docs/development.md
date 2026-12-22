@@ -291,6 +291,52 @@ and provider changes require explicit authority.
 
 ### Compilation and protected projects
 
+With Core schema `0051_space_automation`, open **Automations** in a selected
+non-Shared space at `/automation`. Existing `/projects` links open the read-only
+project view directly. The same records are available through History. A space without a manifest can
+independently configure Wiki maintenance, research and chat-only reports.
+Shared retains its existing interfaces. Older released Core builds retain
+the legacy project view until the producer is released and the lock is updated.
+
+| Operation | REST path with explicit space_id | Authority |
+| --- | --- | --- |
+| space_automation_get | GET /api/v1/space/automation | Read |
+| space_automation_update | PUT /api/v1/space/automation | Manage |
+| space_automation_status_get | GET /api/v1/space/automation/status | Read |
+| space_automation_run | POST /api/v1/space/automation/run | Read and Write |
+
+Read the current revisions and submit the complete settings with the reviewed
+authorization reference and an idempotency key. Settings reuse the actual
+compilation policy for timezone, enablement and publication. Configure advanced
+limits with `compilation_policy_set`. A conflicting revision requires a fresh
+read. Disabled Wiki maintenance also disables retrieval feedback. Existing
+connector restrictions, initialized projects, schedules and run histories retain
+legacy coordination until explicit conversion. Stop the old host and disable
+its requested schedule first. Conversion makes space-wide sources available to
+maintenance and retains earlier records. A blank draft alone needs no project lease.
+
+Before conversion, review the project exclusions appended to the scope, time
+zone, daily time and weekly day and time. The daily time seeds research and
+the weekly time seeds reports. Both features start disabled. Conversion takes
+the lower limits for daily model requests, weekly pages and attempts, and
+preserves the project inventory cap for automated Wiki discovery. Later
+settings saves retain that cap. Administrators may still configure connectors
+and manual research through the project manifest. Keep its schedule disabled.
+The error `space_automation_controls_schedule` means the space now owns
+recurrence. Changing the project no longer rewrites the space instructions.
+
+The current settings revision permits catch-up for scheduled occurrences up
+to eight days old, starting on its first local calendar day. Use the original
+local day from status for claims and retries. The Wiki charges work to the
+current budget windows. A later revision cannot backfill earlier days.
+
+The external assistant reads current instructions at each occurrence and uses
+the [scheduling protocol](../plugins/c0-knowledge/references/scheduling.md).
+C0 stores the research and report cycle identity, evidence references, state
+and expiring lease. Reports remain in the chat. The Wiki uses its own compiler
+runs and publication safeguards. Inspect the first unattended execution
+and compare the saved status against actual source and Wiki revisions.
+
 Follow [compiler contracts](knowledge-compilation/M5.md) and [measured quality
 results](knowledge-compilation/RESULTS.md). Search remains read-only; Readers,
 explicit read-only tasks and missing Write skip feedback. Enabled feedback queues

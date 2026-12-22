@@ -139,6 +139,19 @@ hosted acceptance record identifies the images, available backups, recovery
 and privacy witnesses. Repeat runtime rollout only for a separately approved
 target or a verified regression.
 
+#### Space automations and concurrent MCP reads
+
+Local producer candidate based on `a4ee08af89def31630b813c9fa92e8a620580f9a`.
+The [development contract](docs/development.md#compilation-and-protected-projects)
+covers schema `0051_space_automation`, independent external research and reports,
+Wiki policy integration and legacy migration. [MCP verification](https://github.com/Stell0/ns8-czero/pull/287)
+covers request-local authentication, concurrent native checks and bounded capacity.
+Local testing on temporary PostgreSQL 18 with pgvector completed 10,000 MCP reads
+with credential rotation. The observed 95th percentile was 515 ms. This result
+covers in-process HTTP with a test identity. Full native acceptance, a released
+Core pin, hosted renewal and the source-based quality comparison remain open.
+No live settings, schedule installation or publishing authorization is implied.
+
 #### OAuth browser and connector recovery
 
 [PR 177](https://github.com/Stell0/ns8-czero/pull/177) added browser flow
