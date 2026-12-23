@@ -47,10 +47,10 @@ def proof(fixture):
     return registry.observe(value, expected_revision=client['revision'])
 
 
-def pair(fixture, *, verification=None):
+def pair(fixture, *, verification=None, scopes=frozenset({'c0:read'})):
     service, _, _, value, _, (_, _, _, session, *_) = fixture
     verification = verification or proof(fixture)
-    values = issue(service, {'client_id': value.client_id}, session, verification=verification)
+    values = issue(service, {'client_id': value.client_id}, session, verification=verification, scopes=scopes)
     return redeem(service, {'client_id': value.client_id}, values)
 
 
@@ -356,12 +356,12 @@ def test_valid_metadata_change_observed_while_disabled_still_requires_review(cim
         registry.approval(value.client_id)
 
 
-@pytest.mark.parametrize('operation', ['revoke', 'replay', 'rotation'])
-def test_cimd_token_revocation_finishes_after_inflight_actor_transaction(cimd, operation):
+@pytest.mark.parametrize('operation', ['revoke', 'replay', 'rotation', 'narrow'])
+def test_cimd_token_change_finishes_after_inflight_actor_transaction(cimd, operation):
     from threading import Event
     from time import monotonic
-    service, registry, client, value, _, (_, _, _, session, *_) = cimd
-    tokens = pair(cimd)
+    service, _, _, value, _, (_, _, _, _, clock, *_) = cimd
+    tokens = pair(cimd, scopes={'c0:read', 'c0:write'})
     replay_token = tokens.refresh_token
     if operation == 'replay':
         tokens = service.refresh(replay_token, value.client_id, resource=RESOURCE)
@@ -375,7 +375,8 @@ def test_cimd_token_revocation_finishes_after_inflight_actor_transaction(cimd, o
             with pytest.raises(GrantRejected):
                 service.refresh(replay_token, value.client_id, resource=RESOURCE)
         else:
-            service.refresh(tokens.refresh_token, value.client_id, resource=RESOURCE)
+            service.refresh(tokens.refresh_token, value.client_id, resource=RESOURCE,
+                            scopes={'c0:read'} if operation == 'narrow' else None)
         return 'finished'
     with ThreadPoolExecutor(max_workers=1) as pool:
         with service.access.database.engine.begin() as connection:
@@ -391,5 +392,8 @@ def test_cimd_token_revocation_finishes_after_inflight_actor_transaction(cimd, o
                     break
             assert waiting and not future.done()
         assert future.result(timeout=3) == 'finished'
+    if operation == 'rotation':
+        service.access.authorize(captured, Role.READER)
+        clock[0] += 10
     with pytest.raises(PermissionDenied):
         service.access.authorize(captured, Role.READER)
