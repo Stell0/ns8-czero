@@ -78,10 +78,12 @@ class RequestCorrelation:
                         else:
                             reason = 'dependency_unavailable' if status == 503 else 'unknown' if status >= 400 else 'ok'
                     logging.getLogger('uvicorn.error.czero.requests').info(
-                        'auth route=%s status=%d reason=%s grant=%s generation=%s flow=%s exchange=%s request=%s',
+                        'auth route=%s status=%d reason=%s grant=%s generation=%s flow=%s exchange=%s '
+                        'refresh_in=%s refresh_out=%s expires_in=%s request=%s',
                         path, status, reason, state.get('c0_grant_kind', '-'),
                         state.get('c0_generation_ref', '-'), state.get('c0_flow_ref', '-'),
-                        state.get('c0_exchange_ref', '-'), reference)
+                        state.get('c0_exchange_ref', '-'), state.get('c0_refresh_in', '-'),
+                        state.get('c0_refresh_out', '-'), state.get('c0_expires_in', '-'), reference)
                 if message['status'] >= 400:
                     logging.getLogger('uvicorn.error.czero.requests').info('%s response %s request %s',
                         transport, message['status'], reference)

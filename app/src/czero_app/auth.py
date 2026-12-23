@@ -20,6 +20,10 @@ from czero_app.auth_events import flow_reference
 from czero_core.access import AccessService
 from czero_core.database import Database
 from czero_core.identity import Actor, PermissionDenied, Role, TokenRejected
+try:
+    from czero_core.identity import CredentialRejected
+except ImportError:  # Older released Core reports these as permission denials.
+    CredentialRejected = TokenRejected
 from czero_core.oidc import OidcClient, OidcConfig, OidcUnavailable, OfflineUnavailable
 from czero_core.sessions import LoginStateRejected, SessionRejected, SessionService, REMEMBER_SECONDS
 from czero_core.oauth_grants import GrantRejected
@@ -178,6 +182,8 @@ def install_auth_routes(app: FastAPI, auth: AppAuth | None, base_path: str) -> t
     cookie_scheme = APIKeyCookie(name="c0_session", auto_error=False, scheme_name="SessionCookie")
 
     async def error_response(request, error):
+        if isinstance(error, CredentialRejected):
+            return JSONResponse({"detail": "invalid_token"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
         if isinstance(error, PermissionDenied):
             return JSONResponse({"detail": "forbidden"}, status_code=403)
         if isinstance(error, LoginStateRejected):

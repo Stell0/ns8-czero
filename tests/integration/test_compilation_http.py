@@ -14,6 +14,28 @@ from test_knowledge_http import knowledge_http
 from test_mcp_http import transport
 
 
+def test_rest_compilation_rechecks_revoked_bearer_as_401(transport, monkeypatch):
+    app, _, grants, client, pair, _, owner, _ = transport
+    service = app.state.compilation
+    in_space = service.in_space
+    def revoke_before_query(space_id):
+        grants.revoke(pair.access_token, client['client_id'], resource=grants.resource)
+        return in_space(space_id)
+
+    async def check():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN) as http:
+            spaces = await http.get('/api/v1/spaces', headers={'Authorization':'Bearer ' + owner})
+            params = {'space_id':spaces.json()['spaces'][0]['id']}
+            headers = {'Authorization':'Bearer ' + pair.access_token}
+            path = '/api/v1/compilation/status'
+            assert (await http.get(path, params=params, headers=headers)).status_code == 200
+            monkeypatch.setattr(service, 'in_space', revoke_before_query)
+            response = await http.get(path, params=params, headers=headers)
+            assert response.status_code == 401 and response.json()['detail'] == 'invalid_token'
+            assert response.headers['www-authenticate'] == 'Bearer'
+    asyncio.run(check())
+
+
 def test_rest_and_both_mcp_modes_use_core_policy_and_fixed_errors(knowledge_http, transport):
     app, owner, _, _, database, _ = knowledge_http
     async def check():

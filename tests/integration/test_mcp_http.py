@@ -514,6 +514,85 @@ def test_concurrent_reads_verify_once_per_http_request(transport, monkeypatch):
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("name", ["get_profile", "spaces_list", "wiki_pages_list", "wiki_pages_get",
+                                  "compilation_status_get"])
+@pytest.mark.parametrize("phase", ["verified", "authorized"])
+def test_mcp_reads_across_refresh_rotation(transport, monkeypatch, name, phase):
+    """Rotate twice between bearer verification and the handler's transaction."""
+    from threading import Event
+    app, child, grants, client, first, _, owner_token, _ = transport
+    target, method = ((grants, 'verify') if phase == 'verified'
+                      else (app.state.operation_catalog.registry, '_current'))
+    original = getattr(target, method)
+
+    async def check():
+        async with child.router.lifespan_context(child), AsyncClient(
+                transport=ASGITransport(app=app), base_url=ORIGIN) as http:
+            arguments = {}
+            owner = {'Authorization': 'Bearer ' + owner_token}
+            if name in ('wiki_pages_get', 'compilation_status_get'):
+                spaces = await http.get('/api/v1/spaces', headers=owner)
+                arguments['space_id'] = spaces.json()['spaces'][0]['id']
+            if name == 'wiki_pages_get':
+                page = await http.post('/api/v1/wiki/pages', headers=owner, json={
+                    'slug':'rotation-' + uuid4().hex, 'title':'Rotation', 'body':'Authored text.',
+                    'idempotency_key':'rotation-' + uuid4().hex})
+                assert page.status_code == 201
+                arguments['page_id'] = page.json()['id']
+
+            async def read(access):
+                response = await http.post('/mcp',
+                    headers={'Accept':'application/json, text/event-stream','Authorization':'Bearer '+access},
+                    json={'jsonrpc':'2.0','id':1,'method':'tools/call',
+                          'params':{'name':name,'arguments':arguments}})
+                assert response.status_code == 200
+                return response.json()['result']
+
+            async def rotate(token, **fields):
+                response = await http.post('/oauth/token', data={
+                    'grant_type':'refresh_token', 'client_id':client['client_id'],
+                    'refresh_token':token, 'resource':RESOURCE, **fields})
+                assert response.status_code == 200
+                return response.json()
+
+            async def during_read(access, refresh, *, narrow=False):
+                reached, release = Event(), Event()
+                def pause(*args, **kwargs):
+                    value = original(*args, **kwargs)
+                    reached.set()
+                    assert release.wait(15)
+                    return value
+                with monkeypatch.context() as patch:
+                    patch.setattr(target, method, pause)
+                    pending = asyncio.create_task(read(access))
+                    try:
+                        assert await asyncio.to_thread(reached.wait, 10)
+                        if narrow:
+                            new = await rotate(refresh, scope='c0:read')
+                        else:
+                            other = await rotate(refresh)
+                            new = await rotate(other['refresh_token'])
+                    finally:
+                        release.set()
+                    return await pending, new
+
+            result, latest = await during_read(first.access_token, first.refresh_token)
+            # Also cover the same bearer first reaching the server after rotation.
+            for value in (result, await read(first.access_token), await read(latest['access_token'])):
+                assert not value['isError']
+                if name == 'wiki_pages_get':
+                    assert value['structuredContent'] == page.json()
+            if name == 'compilation_status_get':
+                denied, narrowed = await during_read(latest['access_token'], latest['refresh_token'], narrow=True)
+                assert denied['isError']
+                assert denied['_meta']['c0/error'] == {'code':'invalid_token','status':401}
+                assert not (await read(narrowed['access_token']))['isError']
+                arguments['space_id'] = str(uuid4())
+                foreign = await read(narrowed['access_token'])
+                assert foreign['_meta']['c0/error'] == {'code':'permission_denied','status':403}
+    asyncio.run(check())
+
+
 def test_profile_rejects_token_revoked_after_transport_verification(transport,monkeypatch):
     app, child, grants, client, pair, *_ = transport
     verify = grants.verify

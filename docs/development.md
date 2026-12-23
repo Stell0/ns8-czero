@@ -135,6 +135,16 @@ For a transient read failure, honor Retry-After and retry once. Reconcile
 uncertain writes and refresh outcomes before attempting another operation.
 Never log tokens or prompts.
 
+For OAuth clients, reuse a valid access token and coordinate refresh across
+workers sharing one grant. Save the new token pair atomically. In the producer
+Core, a successful refresh with unchanged scopes leaves up to 64 prior access
+tokens usable for at most 10 seconds after their replacement. Each token keeps
+the earlier of this deadline and its original expiry. Later refreshes cannot
+extend it. This covers queued requests and transaction rechecks. During this
+interval a previous bearer can also start a request. Scope reduction discards
+all prior access tokens immediately. Grant revocation and membership changes
+still apply to every generation. Refresh tokens remain strictly single-use.
+
 For a disposable load run with the local verification environment, use
 `CZERO_MCP_LOAD_CALLS=10000 python -m pytest -qs tests/integration/test_mcp_http.py::test_concurrent_reads_verify_once_per_http_request`.
 This exercises the local ASGI stack and PostgreSQL. Verify the actual external

@@ -79,6 +79,13 @@ Traefik configuration. Traefik can retain OAuth callback queries in its access
 logs. Restrict raw proxy logs to authorized operators and exclude them from
 shared incident exports.
 
+When a client refreshes frequently, compare successful token responses in
+the same process. Match the opaque `refresh_out` of one issuance with
+`refresh_in` on the next rotation. Compare the elapsed time with `expires_in`
+in seconds. Use `generation` to check which bearer a failed request used.
+The references change on restart. A missing match alone cannot establish
+which connection was used. Keep these diagnostic references private.
+
 For the credential-free logging check, exercise the OAuth flow and verify that
 C0 and the installed connector each recorded the expected events. Check those
 diagnostic entries for credential canaries and stop the rollout if any appear.

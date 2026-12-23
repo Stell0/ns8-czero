@@ -86,6 +86,48 @@ def test_concurrent_exchange_has_exactly_one_winner(grants):
         assert sorted(pool.map(exchange, range(2))) == ['issued', 'rejected']
 
 
+def test_rotation_overlap_has_fixed_deadline_and_preserves_original_expiry(grants):
+    service, _, client, session, clock, *_ = grants
+    first = redeem(service, client, issue(service, client, session))
+    def rotate(pair):
+        return service.refresh(pair.refresh_token, client['client_id'], resource=RESOURCE)
+    second = rotate(first)
+    clock[0] += 9
+    third = rotate(second)
+    assert service.verify(first.access_token, resource=RESOURCE)
+    clock[0] += 1
+    with pytest.raises(GrantRejected):
+        service.verify(first.access_token, resource=RESOURCE)
+    assert service.verify(second.access_token, resource=RESOURCE)
+    clock[0] += 298
+    latest = rotate(third)
+    assert service.verify(third.access_token, resource=RESOURCE)
+    clock[0] += 1
+    with pytest.raises(GrantRejected):
+        service.verify(third.access_token, resource=RESOURCE)
+    assert service.verify(latest.access_token, resource=RESOURCE)
+
+
+@pytest.mark.parametrize('action', ['narrow', 'revoke', 'replay'])
+def test_overlap_never_survives_loss_of_authority(grants, action):
+    service, _, client, session, *_ = grants
+    first = redeem(service, client, issue(service, client, session, scopes={'c0:read','c0:write'}))
+    args = {'client_id':client['client_id'], 'resource':RESOURCE}
+    second = service.refresh(first.refresh_token, **args)
+    assert service.verify(first.access_token, resource=RESOURCE)
+    if action == 'narrow':
+        third = service.refresh(second.refresh_token, scopes={'c0:read'}, **args)
+        assert service.verify(third.access_token, resource=RESOURCE).scopes == {'c0:read'}
+    elif action == 'revoke':
+        service.revoke(first.access_token, **args)
+    else:
+        with pytest.raises(GrantRejected):
+            service.refresh(first.refresh_token, **args)
+    for pair in (first, second):
+        with pytest.raises(GrantRejected):
+            service.verify(pair.access_token, resource=RESOURCE)
+
+
 def test_rotation_narrows_scopes_and_replay_commits_family_revocation(grants):
     service, _, client, session, _, _, _ = grants
     pair = redeem(service, client, issue(service, client, session, scopes=frozenset(('c0:read', 'c0:write'))))

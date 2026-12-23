@@ -11,7 +11,7 @@ from pydantic import Field
 
 from czero_app.auth import RequestAccess
 from czero_app.objects import StrictRequest
-from czero_core.identity import Role
+from czero_core.identity import PermissionDenied, Role
 
 
 def schema(name):
@@ -120,6 +120,9 @@ def install(app, database, auth, read_context, write_context):
             raise HTTPException(409, 'compilation_source_not_ready') from None
         except ContentSuperseded:
             raise HTTPException(410, 'content_superseded') from None
+        except PermissionDenied:
+            # Includes a credential rejected during the service transaction.
+            raise
         except ValueError:
             raise HTTPException(422, 'invalid_compilation_request') from None
 
