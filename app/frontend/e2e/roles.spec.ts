@@ -251,7 +251,7 @@ for (const [language, noAccess] of [
     await page.getByRole('option', { name: read, exact: true }).click()
     await page.getByRole('dialog').getByRole('button', { name: save }).click()
     await expect(page.getByRole('dialog')).toBeHidden()
-    expect(writes).toEqual(['reader'])
     await expect(row.getByRole('gridcell').nth(1)).toContainText(read)
+    expect(writes).toEqual(['reader'])
   })
 }
