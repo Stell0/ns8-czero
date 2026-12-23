@@ -221,19 +221,23 @@ def test_signed_browser_and_public_refresh_continue_beyond_original_token_expiry
             expected_profile=(await client.get('/api/v1/profile')).json()
             assert expected_profile['id']==profile['id']
             for _ in range(2):
+                assert current['expires_in'] == 900
                 clock[0] += 301
                 assert (await client.get('/api/v1/me')).json()['id'] == profile['id']
                 assert (await client.get('/api/v1/profile')).json()==expected_profile
+                bearer = {'Authorization':'Bearer '+current['access_token']}
+                assert (await client.get('/api/v1/profile',headers=bearer)).json()==expected_profile
+                clock[0] += current['expires_in'] - 301
                 assert (await client.get('/api/v1/profile',headers={'Authorization':'Bearer '+current['access_token']})).status_code==401
                 assert (await client.get('/api/v1/me',headers={'Authorization':'Bearer '+current['access_token']})).status_code == 401
                 renewed = await refresh(client,saved,current)
                 assert renewed.status_code == 200
                 updated = renewed.json()
                 assert updated['refresh_token'] != current['refresh_token'] and updated['scope'] == 'c0:read'
-                assert 0 < updated['expires_in'] <= 300
+                assert updated['expires_in'] == 900
                 current = updated
                 assert (await client.get('/api/v1/profile',headers={'Authorization':'Bearer '+current['access_token']})).json()==expected_profile
-            assert state['refreshes'] == 2 and state['checks'] > 0
+            assert state['refreshes'] == 4 and state['checks'] > 0
             async with app.router.lifespan_context(app):
                 async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app),base_url=ORIGIN,
                         headers={'Authorization':'Bearer '+current['access_token']}) as http:

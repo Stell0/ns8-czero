@@ -56,7 +56,7 @@ async def background_pair(client, saved, state):
     form, profile = await background_code(client, saved, state)
     issued = await client.post('/oauth/token', data=form)
     assert issued.status_code == 200
-    assert issued.json()['scope'] == 'c0:read c0:write' and 0 < issued.json()['expires_in'] <= 300
+    assert issued.json()['scope'] == 'c0:read c0:write' and issued.json()['expires_in'] == 900
     return issued.json(), profile
 
 
@@ -130,7 +130,7 @@ def test_access_expiring_during_provider_check_does_not_count_as_activity(renewi
                 return provider_check(credential)
 
             monkeypatch.setattr(authority, 'check', slow_check)
-            clock[0] += 299
+            clock[0] += pair['expires_in'] - 1
             bearer = {'Authorization': 'Bearer ' + pair['access_token']}
             assert (await client.get('/api/v1/profile', headers=bearer)).status_code == 401
             assert grant_activity(app, profile) == before
@@ -168,7 +168,7 @@ def test_credential_expiring_during_native_activity_lock_is_rejected(renewing_ap
                     connection.execute(text("""UPDATE c0_oauth_tokens SET expires_at=:deadline
                         WHERE grant_id=:grant AND kind='refresh'"""), {'grant': grant, 'deadline': deadline})
             before = grant_activity(app, profile)
-            clock[0] += 59 if flow == 'refresh' else 299
+            clock[0] += {'refresh': 59, 'code': 299, 'access': 899}[flow]
             before_lock = clock[0]
             event.listen(engine, 'after_cursor_execute', finish_lock_wait)
             try:

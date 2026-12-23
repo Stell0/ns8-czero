@@ -453,7 +453,8 @@ def test_scope_upgrade_requires_new_role_eligible_explicit_consent(oauth_app, ap
     asyncio.run(check())
 
 
-def test_explicit_cookie_csrf_consent_s256_token_refresh_replay_and_metadata(oauth_app):
+def test_explicit_cookie_csrf_consent_s256_token_refresh_replay_and_metadata(oauth_app, caplog):
+    caplog.set_level(logging.INFO, logger='uvicorn.error.czero.requests')
     async def check():
         app,saved,grants,_ = oauth_app
         async with OAuthBrowser(transport=ASGITransport(app=app),base_url=ORIGIN) as client:
@@ -494,6 +495,15 @@ def test_explicit_cookie_csrf_consent_s256_token_refresh_replay_and_metadata(oau
             assert response.status_code==200
             second=response.json()
             assert (await client.post('/oauth/token',data=refresh)).status_code==400
+            events = [r.getMessage() for r in caplog.records if r.name == 'uvicorn.error.czero.requests']
+            issued = next(e for e in events if 'reason=code_exchanged' in e)
+            rotated = next(e for e in events if 'reason=refresh_rotated' in e)
+            link = re.search(r'refresh_out=([a-f0-9]{24})\b', issued)
+            assert link and 'refresh_in=-' in issued and 'refresh_in=' + link[1] in rotated
+            assert link[0] not in rotated and re.search(r'refresh_out=[a-f0-9]{24}\b', rotated)
+            assert 'expires_in=' + str(second['expires_in']) in rotated
+            assert all(p[k] not in event for event in events for p in (pair, second)
+                       for k in ('access_token','refresh_token'))
             from czero_core.oauth_grants import GrantRejected
             with pytest.raises(GrantRejected):grants.verify(second['access_token'],resource=RESOURCE)
     asyncio.run(check())

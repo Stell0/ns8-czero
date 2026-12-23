@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
 import time
@@ -21,6 +22,11 @@ from .oauth_clients import OAuthClientService, redirect_uri, internal_id
 from .operations import SCOPES
 from .sessions import SessionContext
 from .renewal import RenewalUnavailable
+
+
+# Allow a queued MCP request to reach its transaction across ordinary refreshes.
+_ACCESS_OVERLAP_SECONDS = 10
+_MAX_PREVIOUS_ACCESS = 64
 
 
 class GrantRejected(ValueError):
@@ -118,6 +124,10 @@ class OAuthGrantService:
         resource = redirect_uri(resource)
         if not resource.startswith('https://'):
             raise ValueError('invalid_resource')
+        lifetime = os.getenv('CZERO_OAUTH_ACCESS_SECONDS', '900')
+        if not re.fullmatch(r'[0-9]{3,4}', lifetime) or not 300 <= int(lifetime) <= 3600:
+            raise ValueError('invalid_oauth_access_seconds')
+        self._access_seconds = int(lifetime)
         self.access = access
         self.clients = OAuthClientService(access)
         from .cimd import CimdService
@@ -418,7 +428,7 @@ class OAuthGrantService:
         if grant['persistent']:
             refresh = self._persistent_refresh(grant, grant['refresh_generation'])
             connection.execute(text("DELETE FROM c0_oauth_tokens WHERE grant_id=:id AND kind='refresh'"), {'id': grant['id']})
-        access_expiry = min(grant_expiry.timestamp(), self._now() + 300)
+        access_expiry = min(grant_expiry.timestamp(), self._now() + self._access_seconds)
         if native is not None:
             access_expiry = min(access_expiry, native['idle_until'].timestamp())
         for value, kind, expiry in [(access, 'access', _date(access_expiry)),
@@ -490,6 +500,25 @@ class OAuthGrantService:
             raise GrantRejected(rejection)
         return result
 
+    def _retire_access(self, connection, grant, scopes):
+        # The grant lock serializes rotations. Narrowing must invalidate every
+        # prior token, including ones already in the overlap window.
+        if scopes != set(grant['scopes']):
+            connection.execute(text("DELETE FROM c0_oauth_tokens WHERE grant_id=:id AND kind='access'"),
+                {'id': grant['id']})
+            return
+        now = self._now()
+        connection.execute(text("""DELETE FROM c0_oauth_tokens
+            WHERE grant_id=:id AND kind='access' AND hash NOT IN (
+                SELECT hash FROM c0_oauth_tokens
+                WHERE grant_id=:id AND kind='access' AND expires_at>:now
+                ORDER BY expires_at DESC, hash LIMIT :keep)"""),
+            {'id': grant['id'], 'now': _date(now), 'keep': _MAX_PREVIOUS_ACCESS})
+        # Never extend the original expiry or restart an earlier window.
+        connection.execute(text("""UPDATE c0_oauth_tokens SET expires_at=:deadline
+            WHERE grant_id=:id AND kind='access' AND expires_at>:deadline"""),
+            {'id': grant['id'], 'deadline': _date(now + _ACCESS_OVERLAP_SECONDS)})
+
     def refresh(self, token, client_id, *, resource, scopes=None):
         digest = _digest(token)
         prepared = self._prepare_refresh(token, client_id, resource)
@@ -522,15 +551,15 @@ class OAuthGrantService:
                 connection.execute(text('UPDATE c0_oauth_grants SET scopes=CAST(:scopes AS jsonb) WHERE id=:id'),
                     {'scopes': json.dumps(sorted(scopes)), 'id': grant['id']})
                 connection.execute(text('UPDATE c0_oauth_tokens SET consumed=true WHERE hash=:hash'), {'hash': digest})
-                # Keep consumed refresh hashes for replay detection, discard old
-                # access hashes and bound rotation work within the grant lifetime.
-                connection.execute(text("DELETE FROM c0_oauth_tokens WHERE grant_id=:id AND kind='access'"), {'id': grant['id']})
+                # The rotation budget counts refresh generations only.
                 if (grant['persistent'] and grant['refresh_generation'] == 4294967295
-                        or not grant['persistent'] and connection.execute(text('SELECT count(*) FROM c0_oauth_tokens WHERE grant_id=:id'),
+                        or not grant['persistent'] and connection.execute(text(
+                            "SELECT count(*) FROM c0_oauth_tokens WHERE grant_id=:id AND kind='refresh'"),
                             {'id': grant['id']}).scalar_one() >= (2048 if grant['native_authority_id'] else 128)):
                     connection.execute(text('DELETE FROM c0_oauth_grants WHERE id=:id'), {'id': grant['id']})
                     rejection = 'rotation_limit'
                 else:
+                    self._retire_access(connection, grant, scopes)
                     if grant['persistent']:
                         connection.execute(text('UPDATE c0_oauth_grants SET refresh_generation=refresh_generation+1 WHERE id=:id'), {'id': grant['id']})
                         grant = {**grant, 'refresh_generation': grant['refresh_generation'] + 1}

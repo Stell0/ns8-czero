@@ -79,12 +79,12 @@ def refresh(f, pair):
 
 def test_daily_refresh_continues_for_year_while_browser_stays_bounded(persistent):
     f=persistent;pair=f['issue']()
-    assert pair.expires_in==300
+    assert pair.expires_in==900
     f['sessions'].logout(f['cookie'], f['context'].csrf_token)
     for _ in range(366):
         f['current'][0]+=86400
         pair=refresh(f,pair)
-        assert pair.expires_in==300 and f['grants'].verify(pair.access_token,resource=RESOURCE).actor.is_owner
+        assert pair.expires_in==900 and f['grants'].verify(pair.access_token,resource=RESOURCE).actor.is_owner
     with pytest.raises(SessionRejected):f['sessions'].get(f['cookie'])
     with f['database'].engine.connect() as c:
         assert c.execute(text('SELECT expires_at FROM c0_oauth_grants WHERE account_id=:id'),{'id':f['context'].actor.user_id}).scalar_one() is None
@@ -132,11 +132,23 @@ def test_active_background_browser_keeps_original_absolute_bound(persistent):
     assert refresh(f,pair)
 
 
-def test_2050_rotations_keep_two_rows_and_ancient_replay_revokes_family(persistent):
+def test_2050_rotations_bound_overlap_and_ancient_replay_revokes_family(persistent):
     f=persistent;first=pair=f['issue']()
-    for _ in range(2050):pair=refresh(f,pair)
-    with f['database'].engine.connect() as c:
-        assert c.execute(text('SELECT count(*) FROM c0_oauth_tokens t JOIN c0_oauth_grants g ON g.id=t.grant_id WHERE g.account_id=:id'),{'id':f['context'].actor.user_id}).scalar_one()==2
+    for _ in range(2050):
+        f['current'][0] += 0.001
+        previous, pair = pair, refresh(f,pair)
+    def counts():
+        with f['database'].engine.connect() as c:
+            return dict(c.execute(text('''SELECT kind,count(*) FROM c0_oauth_tokens t
+                JOIN c0_oauth_grants g ON g.id=t.grant_id WHERE g.account_id=:id GROUP BY kind'''),
+                {'id': f['context'].actor.user_id}).all())
+    assert counts() == {'access':65, 'refresh':1}
+    with pytest.raises(GrantRejected):
+        f['grants'].verify(first.access_token,resource=RESOURCE)
+    assert f['grants'].verify(previous.access_token,resource=RESOURCE)
+    f['current'][0] += pair.expires_in
+    pair = refresh(f,pair)
+    assert counts() == {'access':1, 'refresh':1}
     f['failure'][0]=RenewalUnavailable()
     with pytest.raises(GrantRejected):f['grants']._refresh_token(first.refresh_token,f['client']['client_id'])
     f['failure'][0]=None
@@ -365,6 +377,8 @@ def test_continuous_renewal_over_one_hour_on_controlled_clock(persistent):
                 assert f['access'].checked_actor(c,current.actor).is_owner
         old = pair
         pair = refresh(f,pair)
+        assert f['grants'].verify(old.access_token,resource=RESOURCE).actor.is_owner
+        f['current'][0] += 10
         with pytest.raises(GrantRejected):
             f['grants'].verify(old.access_token,resource=RESOURCE)
 

@@ -14,7 +14,7 @@ from czero_core.oauth_consent import ConsentRejected
 from czero_core.cimd import CimdRejected
 from czero_core.operations import SCOPES
 from czero_app.cimd_fetch import FetchRejected
-from czero_app.auth_events import mark
+from czero_app.auth_events import mark, mark_issuance
 
 raw_request = ContextVar('c0_oauth_raw_request', default=None)
 incoming_flows = ContextVar('c0_browser_flows', default=None)
@@ -140,7 +140,7 @@ class OAuthProvider:
         except GrantRejected as error:
             mark(getattr(error, 'reason', 'grant_rejected'))
             raise TokenError('invalid_grant') from None
-        mark('code_exchanged', access_token=pair.access_token, issued_code=authorization_code.code)
+        mark_issuance(pair, code=authorization_code.code)
         return self._response(pair)
 
     async def load_refresh_token(self, client, refresh_token):
@@ -164,7 +164,7 @@ class OAuthProvider:
         except GrantRejected as error:
             mark(getattr(error, 'reason', 'grant_rejected'))
             raise TokenError('invalid_grant') from None
-        mark('refresh_rotated', access_token=pair.access_token)
+        mark_issuance(pair, previous_refresh=refresh_token.token)
         return self._response(pair)
 
     async def load_access_token(self, token):

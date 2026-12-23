@@ -493,8 +493,8 @@ for (const theme of ['light', 'dark']) {
       ).toBeFocused()
       await page.keyboard.press('Shift+Tab')
       await page.keyboard.press('Enter')
+      await expect.poll(() => approved).toBe(true)
       await expect(modal).not.toBeVisible()
-      expect(approved).toBe(true)
     })
   }
 }

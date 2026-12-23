@@ -135,6 +135,26 @@ For a transient read failure, honor Retry-After and retry once. Reconcile
 uncertain writes and refresh outcomes before attempting another operation.
 Never log tokens or prompts.
 
+The producer issues delegated access tokens for up to 900 seconds by default
+on code exchange and refresh. Standalone processes can set
+`CZERO_OAUTH_ACCESS_SECONDS` to an integer from 300 to 3600 at startup.
+The installed NS8 unit uses the default. The change applies to new tokens only.
+Use the returned `expires_in`, which can be shorter due to processing time,
+grant expiry or native idle limits. Provider renewal and consent deadlines
+are independent.
+
+For OAuth clients, reuse a valid access token and coordinate refresh across
+workers sharing one grant. Recheck the cached pair after acquiring the lock,
+rotate once and save the new pair atomically before releasing it. Never replay
+a refresh token after an uncertain result. In the producer
+Core, a successful refresh with unchanged scopes leaves up to 64 prior access
+tokens usable for at most 10 seconds after their replacement. Each token keeps
+the earlier of this deadline and its original expiry. Later refreshes cannot
+extend it. This covers queued requests and transaction rechecks. During this
+interval a previous bearer can also start a request. Scope reduction discards
+all prior access tokens immediately. Grant revocation and membership changes
+still apply to every generation. Refresh tokens remain strictly single-use.
+
 For a disposable load run with the local verification environment, use
 `CZERO_MCP_LOAD_CALLS=10000 python -m pytest -qs tests/integration/test_mcp_http.py::test_concurrent_reads_verify_once_per_http_request`.
 This exercises the local ASGI stack and PostgreSQL. Verify the actual external

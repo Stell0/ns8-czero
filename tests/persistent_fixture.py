@@ -119,7 +119,8 @@ def issue(browser,profile,client,password,*,offline=False,expect_policy=None):
         'redirect_uri':client['redirect_uris'][0],'code':values['code'][0],'code_verifier':verifier,'resource':browser.origin+'/mcp'}).encode(),
         'POST',{'Content-Type':'application/x-www-form-urlencoded'})
     assert status==200, 'Background code exchange failed'
-    pair=json.loads(body);assert pair['scope']=='c0:read c0:write' and 0<pair['expires_in']<=300
+    # Upgrade tests also seed a connection on the five-minute predecessor.
+    pair=json.loads(body);assert pair['scope']=='c0:read c0:write' and 0<pair['expires_in']<=900
     return pair,profile
 
 

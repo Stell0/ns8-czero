@@ -19,6 +19,11 @@ from .identity import PermissionDenied, Role, VerifiedIdentity
 from .sessions import REMEMBER_SECONDS
 
 
+# A worker may acquire the role lock during its tick. Admission already holds
+# that lock, so quota checks must serialize independently of the worker.
+_AUTHORITY_ADMISSION_LOCK = 49385
+
+
 class RenewalRejected(ValueError):
     def __init__(self):
         super().__init__('invalid_session')
@@ -140,7 +145,7 @@ class NativeAuthorityService:
         # revoked renewable rows cannot consume the bounded authority budget.
         connection.execute(text('SELECT pg_advisory_xact_lock_shared(49372)'))
         self.access._actor(connection, actor.user_id).require(Role.READER)
-        connection.execute(text('SELECT pg_advisory_xact_lock(49374)'))
+        connection.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': _AUTHORITY_ADMISSION_LOCK})
         connection.execute(text('''UPDATE c0_native_authority n SET revoked=true,credential=NULL,checking=false
             WHERE authority_kind IN ('background','remembered') AND issuer=:issuer AND native_client=:client
             AND NOT EXISTS(SELECT 1 FROM c0_sessions s WHERE s.native_authority_id=n.id AND s.expires_at>:now)

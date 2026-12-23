@@ -34,6 +34,17 @@ def flow_reference(selector):
     return _reference(b'flow:', selector)
 
 
+def mark_issuance(pair, *, code=None, previous_refresh=None):
+    """Relate adjacent successful rotations within one process, without a stable grant ID."""
+    mark('code_exchanged' if code is not None else 'refresh_rotated',
+         access_token=pair.access_token, issued_code=code)
+    event = current_event.get()
+    if event is not None:
+        event['c0_refresh_in'] = _reference(b'refresh:', previous_refresh)
+        event['c0_refresh_out'] = _reference(b'refresh:', pair.refresh_token)
+        event['c0_expires_in'] = pair.expires_in
+
+
 def mark(reason, *, access_token=None, issued_code=None):
     event = current_event.get()
     if event is None:
