@@ -79,12 +79,12 @@ def refresh(f, pair):
 
 def test_daily_refresh_continues_for_year_while_browser_stays_bounded(persistent):
     f=persistent;pair=f['issue']()
-    assert pair.expires_in==300
+    assert pair.expires_in==900
     f['sessions'].logout(f['cookie'], f['context'].csrf_token)
     for _ in range(366):
         f['current'][0]+=86400
         pair=refresh(f,pair)
-        assert pair.expires_in==300 and f['grants'].verify(pair.access_token,resource=RESOURCE).actor.is_owner
+        assert pair.expires_in==900 and f['grants'].verify(pair.access_token,resource=RESOURCE).actor.is_owner
     with pytest.raises(SessionRejected):f['sessions'].get(f['cookie'])
     with f['database'].engine.connect() as c:
         assert c.execute(text('SELECT expires_at FROM c0_oauth_grants WHERE account_id=:id'),{'id':f['context'].actor.user_id}).scalar_one() is None
@@ -146,7 +146,7 @@ def test_2050_rotations_bound_overlap_and_ancient_replay_revokes_family(persiste
     with pytest.raises(GrantRejected):
         f['grants'].verify(first.access_token,resource=RESOURCE)
     assert f['grants'].verify(previous.access_token,resource=RESOURCE)
-    f['current'][0] += 300
+    f['current'][0] += pair.expires_in
     pair = refresh(f,pair)
     assert counts() == {'access':1, 'refresh':1}
     f['failure'][0]=RenewalUnavailable()

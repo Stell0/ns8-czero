@@ -35,7 +35,11 @@ Reapproval after a relevant document change revokes affected grants. Global disa
 
 Native Settings exposes the idle and absolute bounds for ordinary website sign-in and bounded interactive authority. Defaults are 3600 seconds idle and 28800 seconds absolute; the supported relationship is `60 <= idle <= absolute <= 86400`. Check the actual saved settings for your instance. These are ceilings, not a promise that an IdP session lasts that long: provider expiry, logout, membership changes and revocation can end authority earlier.
 
-Short access tokens and normal refresh rotation do not mean that a user should log in every five minutes. Interactive requests can renew within the original bounds. Once idle/absolute browser authority expires, sign in normally; refreshing cannot add scopes or extend that browser's original absolute deadline.
+C0 issues OAuth access tokens for up to 900 seconds (15 minutes) by default,
+including on refresh. Existing tokens keep their original expiry. Shorter
+session and grant deadlines still apply. The provider has its own renewal
+schedule. Clients can renew without a new sign-in while the grant remains
+valid. Refresh cannot add scopes or extend the original interactive deadline.
 
 Eligible new connections show **Allow background access** selected on the consent page. The user can clear it before authorizing. Background access requires verified provider offline access with the same account. C0 can reuse an active offline sign-in with the current inactivity limit, or ask for another sign-in before final consent. Native Settings sets the inactivity limit for new grants in whole days from 1 to 365, with a default of 30. Each grant uses the limit set at consent. Background access survives browser logout and has no fixed maximum while the connection is active. The website's separate **Remember this device** choice has a fixed seven-day inactivity window.
 
@@ -85,6 +89,11 @@ the same process. Match the opaque `refresh_out` of one issuance with
 in seconds. Use `generation` to check which bearer a failed request used.
 The references change on restart. A missing match alone cannot establish
 which connection was used. Keep these diagnostic references private.
+
+If every tool call triggers a refresh well before expiry, check whether the
+client shares its token cache across requests. A longer lifetime alone cannot
+prevent proactive rotation. Compare refreshes per successful tool call, response
+times and rejected credentials over the same workload before and after a change.
 
 For the credential-free logging check, exercise the OAuth flow and verify that
 C0 and the installed connector each recorded the expected events. Check those

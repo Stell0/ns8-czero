@@ -79,6 +79,7 @@ def run(module_id, *, browser_factory=Browser, snapshot_fn=native_snapshot, sdk_
     expected_profile=verify_profile(browser,profile)
     client=register_fn(browser,profile,client_name='Disposable renewable session lifetime')
     pair=issue(browser,profile,client)
+    assert 895<=pair['expires_in']<=900, 'Unexpected default delegated lifetime'
     initial=snapshot_fn(module_id,browser)
     started=clock.monotonic()
     assert 0<initial['native_expiry']-clock.time()<=300, 'Native token lifetime cannot establish five-minute renewal'
@@ -116,6 +117,7 @@ def run(module_id, *, browser_factory=Browser, snapshot_fn=native_snapshot, sdk_
             reads+=1
             if not idle_done and clock.time()>=idle_state['idle']+1:
                 assert idle_browser.api('/api/v1/me')[0]==401, 'Inactive native session revived'
+                assert idle_browser.request('/api/v1/object-types',headers={'Authorization':'Bearer '+idle_pair['access_token']})[0]==401, 'Inactive delegated access revived'
                 assert public_refresh(idle_browser,client,idle_pair)[0]==400, 'Inactive delegated session revived'
                 idle_elapsed=int(clock.monotonic()-idle_start)
                 assert idle_elapsed>=60, 'Inactivity was not measured with elapsed time'
@@ -140,9 +142,9 @@ def run(module_id, *, browser_factory=Browser, snapshot_fn=native_snapshot, sdk_
         after=snapshot_fn(module_id,browser)
         assert after['id']==initial['id'] and after['absolute']==initial['absolute'], 'Renewal changed native authority or its absolute bound'
         assert after['native_expiry']>initial['native_expiry'] and after['access_fingerprint']!=initial['access_fingerprint'], 'Native provider access did not renew'
-        assert browser.request('/api/v1/object-types',headers={'Authorization':'Bearer '+pair['access_token']})[0]==401, 'Original short access token did not expire'
+        assert browser.request('/api/v1/object-types',headers={'Authorization':'Bearer '+pair['access_token']})[0]==200, 'Delegated access failed after native renewal'
         status,renewed=public_refresh(browser,client,pair)
-        assert status==200 and renewed['scope']=='c0:read' and 0<renewed['expires_in']<=300, 'Bounded delegated renewal failed'
+        assert status==200 and renewed['scope']=='c0:read' and 895<=renewed['expires_in']<=900, 'Bounded delegated renewal failed'
         assert renewed['refresh_token']!=pair['refresh_token'], 'Public refresh did not rotate'
         sdk_fn(module_id,origin,renewed)
         status,_,_=browser.api('/auth/logout',{},'POST',profile['csrf_token'])

@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
 import time
@@ -123,6 +124,10 @@ class OAuthGrantService:
         resource = redirect_uri(resource)
         if not resource.startswith('https://'):
             raise ValueError('invalid_resource')
+        lifetime = os.getenv('CZERO_OAUTH_ACCESS_SECONDS', '900')
+        if not re.fullmatch(r'[0-9]{3,4}', lifetime) or not 300 <= int(lifetime) <= 3600:
+            raise ValueError('invalid_oauth_access_seconds')
+        self._access_seconds = int(lifetime)
         self.access = access
         self.clients = OAuthClientService(access)
         from .cimd import CimdService
@@ -423,7 +428,7 @@ class OAuthGrantService:
         if grant['persistent']:
             refresh = self._persistent_refresh(grant, grant['refresh_generation'])
             connection.execute(text("DELETE FROM c0_oauth_tokens WHERE grant_id=:id AND kind='refresh'"), {'id': grant['id']})
-        access_expiry = min(grant_expiry.timestamp(), self._now() + 300)
+        access_expiry = min(grant_expiry.timestamp(), self._now() + self._access_seconds)
         if native is not None:
             access_expiry = min(access_expiry, native['idle_until'].timestamp())
         for value, kind, expiry in [(access, 'access', _date(access_expiry)),

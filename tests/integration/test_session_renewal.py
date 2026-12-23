@@ -286,9 +286,12 @@ def test_delegated_refresh_beyond_native_expiry_narrows_and_replay_revokes_durin
     grants, _, client, first, _, _ = delegated(renewable)
     _, _, identity, clock, calls, failure = renewable
     clock[0] = identity.expires_at + 1
-    with pytest.raises(GrantRejected):grants.verify(first.access_token,resource=grants.resource)
+    # PostgreSQL rounds the idle deadline to microseconds. expires_in rounds down.
+    assert 599 <= first.expires_in <= 600
+    assert grants.verify(first.access_token,resource=grants.resource).actor.is_owner
     second = grants.refresh(first.refresh_token,client['client_id'],resource=grants.resource,scopes={'c0:read'})
-    assert second.scopes == frozenset({'c0:read'}) and 1 <= second.expires_in <= 300
+    assert second.scopes == frozenset({'c0:read'}) and 599 <= second.expires_in <= 600
+    with pytest.raises(GrantRejected):grants.verify(first.access_token,resource=grants.resource)
     assert grants.verify(second.access_token,resource=grants.resource).actor.is_owner
     with pytest.raises(GrantRejected):
         grants.refresh(second.refresh_token,client['client_id'],resource=grants.resource,scopes={'c0:read','c0:write'})

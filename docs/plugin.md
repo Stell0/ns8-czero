@@ -76,7 +76,7 @@ Do not import a template with an example app ID. Do not replace or delete an exi
 - **Projects:** with a project-enabled MCP catalog, read `project_get` and `project_diagnostics_get` in an explicitly authorized protected space. Confirm that a missing project tool or denied space fails closed, without generic-object fallback or writes. Project package generation does not install a host task.
 - **Compiler:** in a disposable authorized space, verify disabled policy rejects work; after explicit test-only enablement and required exact-plan approval, dry-run, apply and independently read back current targets and originals. Verify uncertainty remains reviewable and an unchanged rerun adds no revision. This is separate from ordinary research and production enablement.
 - **Denial:** Reader/space/scope denial produces no write and no fallback to Shared or another instance.
-- **Continuity:** repeat a read beyond five minutes, reconnect after expected expiry and verify targeted client revocation.
+- **Continuity:** repeat a read after provider renewal and again after the original delegated access token expires (up to 15 minutes by default). Verify automatic renewal within a valid grant, reconnect after grant expiry and test targeted client revocation.
 
 Test both explicit skill selection and ordinary requests that should activate it, plus unrelated requests that should not. Keep private traces and credentials outside Git. Record actual web behavior for private Creator setup and managed import separately. No public directory submission or workspace-wide rollout is performed by the packager.
 

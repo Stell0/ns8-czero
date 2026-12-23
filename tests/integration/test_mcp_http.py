@@ -253,7 +253,7 @@ def test_invalidated_tokens_cannot_discover_or_request_scope_upgrades(transport,
         if failure == 'revoked':
             grants.revoke(pair.access_token, saved['client_id'], resource=RESOURCE)
         elif failure == 'expired':
-            monkeypatch.setattr(grants, '_now', lambda: time.time() + 301)
+            monkeypatch.setattr(grants, '_now', lambda: time.time() + pair.expires_in + 1)
         elif failure == 'audience':
             # A different configured audience must reject a real, otherwise valid token.
             other = OAuthGrantService(access, grants.native_client, ORIGIN + '/other-mcp')

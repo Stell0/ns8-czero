@@ -258,7 +258,7 @@ requires `offline_access` and verifies the same immutable identity on return and
 renewal. Ordinary login never requests offline access. Pending consent can be
 prepared for that round trip without extending expiry or enlarging scopes.
 
-Persistent access tokens still expire within five minutes. Refresh credentials
+Persistent access tokens expire within 15 minutes by default. Refresh credentials
 rotate; a keyed family/generation authenticator detects reuse of any issued old
 generation while retaining only the current refresh hash. The opaque token
 contains a 96-bit random family locator, a 32-bit generation and a 128-bit
@@ -609,8 +609,10 @@ optional refreshed nonce and access-token hash.
 Captured browser and delegated actors recheck persisted authority inside Core
 transactions. Local cookie-bound CSRF logout revokes the session and its linked
 grants without contacting the provider. OAuth refresh rotates, narrows scopes
-durably and revokes the family on replay; access tokens are bounded by five
-minutes and remaining idle authority. Unchanged update/restart can preserve
+durably and revokes the family on replay. Newly issued access tokens are
+bounded by the remaining grant and idle authority and by
+`CZERO_OAUTH_ACCESS_SECONDS` (default 900, range 300–3600).
+Unchanged update/restart can preserve
 credentials; native client/secret replacement requires new authentication.
 
 The reference application must explicitly enable these trusted adapters. Exact
