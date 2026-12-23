@@ -196,6 +196,55 @@ protected read on a healthy service. Recover a failed schema update using the
 supported, matched pre-update backup and image. Preserve the native client
 identity when recovering the same instance.
 
+#### Deferred — One SSO check per OAuth refresh
+
+**Deferred, unscheduled.** Revisit only when explicitly prioritized. This
+follow-up to [#289](https://github.com/Stell0/ns8-czero/pull/289) is independent
+of M22 acceptance. Estimated effort is 2–3 development and test days, excluding
+CI. The main risks are reusing a verification across requests and missing a
+revocation between loading and exchanging a refresh token.
+
+For all OAuth clients and scopes, reduce provider contacts from three to two
+for an ordinary refresh followed by an MCP read. Keep the SSO check when
+loading the refresh token, remove the duplicate during exchange and retain
+independent bearer verification on the next MCP request.
+
+**Implementation when resumed**
+
+1. In Core, separate native verification from transactional rotation. Have
+   the loader return a single-use proof bound to the request, service,
+   credential digest, client, resource, grant and native authority. Preserve
+   `OAuthGrantService.refresh()` for direct callers. Detect replay before
+   SDK scope validation and persist any native credential rotation even if
+   the SDK rejects the requested scopes.
+2. The MCP 2.3.0 SDK passes the same `PrivateRefresh` object to exchange.
+   Carry the proof in a private attribute, consume it before exchange and
+   invalidate it on request exit, including errors and cancellation. Keep it
+   out of serialization and logs. Store no additional raw credentials.
+   Use the existing path with older Core versions or without a matching proof.
+3. Preserve lock order and recheck expiry, consumption, client, account,
+   role, resource, scopes and revocation after waits. Preserve atomic rotation
+   and family revocation on replay. If native authority changes, is being
+   checked or its proof expires, release locks and repeat normal preparation
+   at most once before rotation. Never retry an uncertain rotation.
+
+**Acceptance when resumed**
+
+- Compare base and candidate through `/oauth/token` and MCP. Require one
+  provider check for ordinary refresh and two total with `get_profile`.
+  Cover native renewal, scope rejection without consumption, concurrent use
+  of one refresh token, replay with invalid scopes, revocation between phases,
+  mismatched or reused proofs, provider outage, database rollback and older Core.
+- Repeat 100 serial renewals and a burst of 16 concurrent calls. Compare
+  provider contacts, median and p95 latency, SQL statements and writes,
+  authentication and transport errors. Require the one-third reduction in
+  the ordinary serial path without security or functional regressions.
+- Use a separate `perf/oauth-single-verification` PR with updated documentation,
+  PostgreSQL and packaging tests, released-consumer checks and full Rocky
+  install and Debian upgrade CI. Keep the OAuth protocol, schema, NS8 settings
+  and revocation deadlines unchanged. Cross-request caching, further SQL
+  tuning and production deployment remain separate decisions.
+
 ### M23 — BYOA and release readiness
 
 **P0 / validation.** Absorbs M21 and remaining external-client acceptance.
