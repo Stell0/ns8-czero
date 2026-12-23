@@ -8,8 +8,9 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs,urlsplit
 
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import event, text
 
+from czero_core.worker import WORKER_LOCK
 from test_session_renewal_http import renewing_app
 from test_auth_http import ORIGIN
 
@@ -49,6 +50,17 @@ def test_native_recovery_expires_both_browser_bounds_before_fresh_sso(renewing_a
             clock[0]=time.time()
             return SimpleNamespace(returncode=0,stdout=b'UPDATE 1',stderr=b'')
         monkeypatch.setattr(oauth_fixture.subprocess,'run',run)
-        profile=oauth_fixture.recover_consent_session('czero901',browser,saved)
+        # A worker tick already owns this key when it checks account roles.
+        # The SSO callback holds the role lock and must not wait on the worker.
+        engine = app.state.auth.access.database.engine
+        def bound_wait(connection):
+            connection.execute(text("SET LOCAL lock_timeout = '2s'"))
+        with engine.begin() as worker:
+            worker.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': WORKER_LOCK})
+            event.listen(engine, 'begin', bound_wait)
+            try:
+                profile=oauth_fixture.recover_consent_session('czero901',browser,saved)
+            finally:
+                event.remove(engine, 'begin', bound_wait)
         assert profile['is_owner'] and profile['csrf_token']
         assert (http.get('/api/v1/me',headers={'Cookie':'c0_session='+old})).status_code==401
