@@ -15,8 +15,9 @@ from czero_core.current_content import ContentSuperseded
 from czero_core.wiki import WikiService, KnowledgeNotFound
 from czero_core.spaces import SpaceService
 from test_compilation import compiler as coordinator_fixture, enable, support, propose, claim, checkpoint
+from test_compilation import after_compiler_receipt, compilation_state
 from test_sources import sources, upload, execute
-from test_wiki import wiki
+from test_wiki import create_page, wiki
 from test_access import access
 
 
@@ -73,18 +74,20 @@ def apply(fixture, data, *, approval=True, request=None):
         idempotency_key=request or uuid4().hex)
 
 
-def verify(fixture, request, applied, **changes):
+def verify(fixture, request, applied, *, request_key=None, **changes):
     service, owner, *_ = fixture
     data = {'lease':request['lease'], 'expected_revision':applied['run']['revision'],
         'task_id':applied['task']['id'], 'expected_task_revision':applied['task']['revision'],
         'policy_revision':request['plan']['policy_revision'], 'plan_hash':applied['plan_hash'],
         'observations':applied['records'], 'source_bindings':request['plan']['source_bindings'], **changes}
-    return service.verify_plan(owner, data, idempotency_key=uuid4().hex)
+    return service.verify_plan(owner, data, idempotency_key=request_key or uuid4().hex)
 
 
 def counts(fixture):
-    with fixture[0].database.engine.connect() as c:
-        return {table:c.execute(text('SELECT count(*) FROM '+table)).scalar_one() for table in (
+    service = fixture[0]
+    with service.database.engine.connect() as c:
+        return {table: c.execute(text('SELECT count(*) FROM '+table+' WHERE space_id=:space'),
+            {'space': service._space_id}).scalar_one() for table in (
             'c0_wiki_pages','c0_wiki_revisions','c0_entities','c0_claims','c0_evidence_links','c0_relations',
             'c0_annotations','c0_compilation_events','c0_knowledge_events','c0_knowledge_receipts')}
 
@@ -126,8 +129,9 @@ def test_dry_run_atomic_apply_independent_readback_and_terminal_dedup(compiler):
     assert repeated['task']['id'] == saved['task']['id'] and repeated['outcome'] == 'succeeded'
     assert counts(compiler)['c0_wiki_revisions'] == before_repeat['c0_wiki_revisions']
     with service.database.engine.connect() as c:
-        stored = str(c.execute(text('SELECT result FROM c0_knowledge_receipts')).scalars().all())
-        stored += str(c.execute(text('SELECT metrics FROM c0_compilation_events')).scalars().all())
+        space = {'space': service._space_id}
+        stored = str(c.execute(text('SELECT result FROM c0_knowledge_receipts WHERE space_id=:space'), space).scalars().all())
+        stored += str(c.execute(text('SELECT metrics FROM c0_compilation_events WHERE space_id=:space'), space).scalars().all())
         assert 'Inventory evidence' not in stored and 'Derived navigation' not in stored and 'synthetic:review' not in stored
     checkpoint(compiler, {**result, 'lease':data['lease']}, 'finish')
 
@@ -181,11 +185,32 @@ def test_authored_edit_before_verification_and_replay_preserved(compiler):
 
 
 @pytest.mark.parametrize('stage', ['bundle','dependencies','checkpoint','event'])
-def test_failure_at_publication_stages_rolls_back_every_domain(compiler, monkeypatch, stage):
+@pytest.mark.parametrize('existing_target', [False, True], ids=['new-page', 'managed-page'])
+def test_failure_at_publication_stages_rolls_back_every_domain(compiler, monkeypatch, stage, existing_target):
     from czero_core.bundles import KnowledgeBundleService
-    service, *_ = compiler
+    from czero_core.compilation_client import navigation_plan
+
+    service, owner, _, sources, pages = compiler
+    wiki_service = pages[0]
     data, _ = candidate(compiler)
-    before = counts(compiler)
+    page = None
+    if existing_target:
+        first = apply(compiler, data)
+        verify(compiler, data, first)
+        page = wiki_service.get_page(owner, first['records'][0]['id'])
+        prior = service.list_dependencies(owner, target_id=page['id'])['dependencies']
+        assert any(d['state'] == 'current' and d['managed_target_hash'] for d in prior)
+        bindings, _ = support(compiler, data=b'An independent original for the managed page.')
+        binding = {k: v for k, v in record_binding('page', page).items() if k != 'record_hash'}
+        proposed = propose(compiler, bindings, target=binding)['task']
+        run = claim(compiler, cycle_key='inventory')
+        task = next(t for t in run['tasks'] if t['id'] == proposed['id'])
+        citation = sources[0].citation(owner, bindings[0]['chunks'][0]['chunk_id'])
+        plan = navigation_plan(service._space_id, task, page['title'], 'See the new original.',
+            [(citation, citation['body'])], current=page, managed=True)
+        data = {'lease': run['lease'], 'expected_revision': run['run']['revision'], 'plan': plan}
+
+    before, saved = counts(compiler), compilation_state(service)
     target, method = (KnowledgeBundleService,'_apply') if stage == 'bundle' else (
         type(service), {'dependencies':'_publish_dependencies','checkpoint':'_save_run','event':'_event'}[stage])
     original = getattr(target, method)
@@ -193,9 +218,12 @@ def test_failure_at_publication_stages_rolls_back_every_domain(compiler, monkeyp
         original(*args, **kwargs)
         raise RuntimeError('synthetic-interruption')
     monkeypatch.setattr(target, method, interrupted)
-    with pytest.raises(RuntimeError, match='synthetic-interruption'): apply(compiler, data)
+    with pytest.raises(RuntimeError, match='synthetic-interruption'):
+        apply(compiler, data)
     assert counts(compiler) == before
-    assert service.get_task(compiler[1], data['plan']['task_id'])['state'] == 'leased'
+    assert compilation_state(service) == saved
+    if page is not None:
+        assert wiki_service.get_page(owner, page['id']) == page
 
 
 def test_pending_verification_recovers_new_fence_without_second_publication(compiler):
@@ -429,12 +457,94 @@ def test_lease_must_still_be_live_after_bundle_before_commit(compiler, monkeypat
     assert counts(compiler) == before
 
 
-def test_two_writers_with_one_exact_request_commit_once(compiler):
+@pytest.mark.parametrize('late_work', ['locators', 'receipt'])
+def test_apply_rechecks_lease_after_publication_staging(compiler, monkeypatch, late_work):
+    service, _, now, *_ = compiler
+    data, _ = candidate(compiler)
+    before, saved = counts(compiler), compilation_state(service)
+    expires = now[0] + timedelta(seconds=300)
+    def expire():
+        now[0] = expires
+    if late_work == 'locators':
+        original = service._locators
+        def expire_after_locators(*args):
+            result = original(*args)
+            expire()
+            return result
+        monkeypatch.setattr(service, '_locators', expire_after_locators)
+        with pytest.raises(CompilationConflict):
+            apply(compiler, data, request='expired-after-locators')
+    else:
+        with after_compiler_receipt(service, expire), pytest.raises(CompilationConflict):
+            apply(compiler, data, request='expired-after-receipt')
+    assert now[0] == expires
+    assert counts(compiler) == before
+    assert compilation_state(service) == saved
+
+
+def test_verify_rechecks_lease_after_receipt_staging(compiler):
+    service, _, now, *_ = compiler
+    data, _ = candidate(compiler)
+    applied = apply(compiler, data)
+    before = compilation_state(service)
+    started = now[0]
+    expires = started + timedelta(seconds=300)
+    def expire():
+        now[0] = expires
+    with after_compiler_receipt(service, expire), pytest.raises(CompilationConflict):
+        verify(compiler, data, applied, request_key='verify-tail')
+    assert now[0] == expires
+    assert compilation_state(service) == before
+
+    now[0] = started
+    saved = verify(compiler, data, applied, request_key='verify-tail')
+    assert saved['task']['state'] == 'succeeded'
+    checkpoint(compiler, {**saved, 'lease': data['lease']}, 'finish')
+    committed = compilation_state(service)
+    assert verify(compiler, data, applied, request_key='verify-tail') == saved
+    assert compilation_state(service) == committed
+
+
+@pytest.mark.parametrize('finish', [False, True], ids=['running', 'complete'])
+def test_apply_replay_rechecks_lease_after_guard_reads(compiler, monkeypatch, finish):
+    service, _, now, *_ = compiler
+    data, _ = candidate(compiler)
+    saved = apply(compiler, data, request='apply-replay-tail')
+    if finish:
+        verified = verify(compiler, data, saved)
+        checkpoint(compiler, {**verified, 'lease': data['lease']}, 'finish')
+
+    before = compilation_state(service)
+    assert apply(compiler, data, request='apply-replay-tail') == saved
+    expires = now[0] + timedelta(seconds=300)
+    read_outputs = service._read_outputs
+    reads = 0
+    def expire_after_locked_read(*args):
+        nonlocal reads
+        result = read_outputs(*args)
+        reads += 1
+        if reads == 2:
+            now[0] = expires
+        return result
+    monkeypatch.setattr(service, '_read_outputs', expire_after_locked_read)
+    with pytest.raises(CompilationConflict):
+        apply(compiler, data, request='apply-replay-tail')
+    assert reads == 2 and now[0] == expires
+    assert compilation_state(service) == before
+
+
+def test_two_writers_with_one_exact_request_commit_once(compiler, wiki):
     from concurrent.futures import ThreadPoolExecutor
+    unrelated = create_page(wiki, title='Unrelated shared page')
     data, _ = candidate(compiler)
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _:apply(compiler, data, request='concurrent'), range(2)))
-    assert results[0] == results[1] and counts(compiler)['c0_wiki_pages'] == 1
+    assert results[0] == results[1]
+    selected = counts(compiler)
+    assert selected['c0_wiki_pages'] == selected['c0_wiki_revisions'] == 1
+    page = compiler[4][0].get_page(compiler[1], results[0]['records'][0]['id'])
+    assert page['revision'] == 1 and record_binding('page', page) == results[0]['records'][0]
+    assert wiki[0].get_page(wiki[1], unrelated['id']) == unrelated
 
 
 def test_held_task_requires_explicit_manual_review_selection_and_plan_approval(compiler):

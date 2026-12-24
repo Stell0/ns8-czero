@@ -395,7 +395,7 @@ class CompilationMaintenance:
             return {'outcome':'discovered_bounded','run':snapshot(run),'cursor':self._public_cursor(cursor),
                 'assessment_task_ids':tasks,'tasks':reserved,'next_eligible_at':snapshot(retry),
                 'complete_corpus_coverage':False}
-        return self._mutate(actor,'discover',data,idempotency_key,execute,lease=data['lease'],final_lease=True)
+        return self._mutate(actor,'discover',data,idempotency_key,execute,lease=data['lease'],final_lease_state='running')
 
     def assess(self, actor, data, *, idempotency_key):
         data=checked(ASSESS,data)
@@ -452,7 +452,7 @@ class CompilationMaintenance:
                 'task':snapshot(self._task(connection,task['id'])),'complete_corpus_coverage':False}
         def guard(connection,current):
             self._sources(connection,self._task(connection,data['task_id'])['source_bindings'])
-        return self._mutate(actor,'assessment_complete',data,idempotency_key,execute,lease=data['lease'],guard=guard,final_lease=True)
+        return self._mutate(actor,'assessment_complete',data,idempotency_key,execute,lease=data['lease'],guard=guard,final_lease_state='running')
 
     def semantic_select(self, actor, data, *, idempotency_key):
         data=checked(SEMANTIC_SELECT,data)
@@ -503,7 +503,7 @@ class CompilationMaintenance:
             run['data']['semantic']=selection
             run=self._save_run(connection,run)
             return {'outcome':'semantic_selected','run':snapshot(run),'selection':selection}
-        return self._mutate(actor,'semantic_select',data,idempotency_key,execute,lease=data['lease'],final_lease=True)
+        return self._mutate(actor,'semantic_select',data,idempotency_key,execute,lease=data['lease'],final_lease_state='running')
 
     def semantic_review(self, actor, data, *, idempotency_key):
         data=checked(SEMANTIC_REVIEW,data)
@@ -572,7 +572,7 @@ class CompilationMaintenance:
             self._sources(connection,data['source_bindings'])
             self._target(connection,{'id':data['page_id'],'revision':data['revision'],
                 'content_id':data['content_id'],'content_hash':data['content_hash']})
-        return self._mutate(actor,'semantic_review',data,idempotency_key,execute,lease=data['lease'],guard=guard,final_lease=True)
+        return self._mutate(actor,'semantic_review',data,idempotency_key,execute,lease=data['lease'],guard=guard,final_lease_state='running')
 
     def _semantic_current(self, connection, selection):
         for review in selection['reviews'].values():

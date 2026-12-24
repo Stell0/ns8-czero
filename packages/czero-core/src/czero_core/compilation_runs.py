@@ -40,29 +40,33 @@ class CompilationRuns:
             raise self.notfound()
         return dict(row)
 
-    def _live(self, run, policy, epoch):
-        return bool(run['state'] == 'running' and run['policy_revision'] == policy['revision'] and
-            policy['data']['enabled'] and run['database_epoch'] == epoch and
-            run['lease_expiry'] is not None and run['lease_expiry'] > self.clock() and
-            run['invocation_deadline'] is not None and run['invocation_deadline'] > self.clock())
+    def _deadlines_live(self, run):
+        now = self.clock()
+        return (run['lease_expiry'] is not None and run['lease_expiry'] > now
+            and run['invocation_deadline'] is not None and run['invocation_deadline'] > now)
 
-    def _lease(self, connection, actor, lease, *, replay_key=None):
+    def _live(self, run, policy, epoch, *, expected_state='running'):
+        return (run['state'] == expected_state and run['policy_revision'] == policy['revision']
+            and policy['data']['enabled'] and run['database_epoch'] == epoch and self._deadlines_live(run))
+
+    def _lease(self, connection, actor, lease, *, replay_key=None, expected_state='running'):
         lease = checked(LEASE, lease)
         run = self._run(connection, lease['run_id'])
         policy = self._enabled(connection)
-        live = self._live(run, policy, self._epoch(connection))
+        epoch = self._epoch(connection)
+        live = self._live(run, policy, epoch, expected_state=expected_state)
         if not live and replay_key and run['state'] in ('complete', 'partial', 'blocked'):
             # Lost final responses can replay only under their original unexpired fence.
             saved = connection.execute(text('''SELECT outcome FROM c0_compilation_events WHERE space_id=:space
                 AND actor_id=:actor AND request_key=:key AND run_id=:run'''),
                 {'space': self._space_id, 'actor': actor.user_id, 'key': replay_key, 'run': run['id']}).scalar_one_or_none()
-            live = bool(saved and run['policy_revision'] == policy['revision'] and
-                run['database_epoch'] == self._epoch(connection) and run['lease_expiry'] > self.clock()
-                and run['invocation_deadline'] > self.clock())
+            live = bool(saved and self._live(run, policy, epoch, expected_state=run['state']))
         if (not live or str(run['actor_id']) != str(actor.user_id) or run['lease_owner'] != lease['lease_owner']
                 or run['fencing_generation'] != lease['fencing_generation']):
             raise self.conflict()
         self._project_binding(connection, actor, run)
+        if not self._deadlines_live(run):
+            raise self.conflict()
         return run
 
     def _save_run(self, connection, run):
@@ -407,6 +411,7 @@ class CompilationRuns:
             fields[action] = {'semantic_page_id', 'source_bindings', 'request_id', 'reserved_tokens'}
         if set(data) != common | fields[action]:
             raise ValueError('invalid_compilation_checkpoint')
+        terminal_state = {'finish': 'complete', 'partial': 'partial'}.get(action)
         def guard(connection, current):
             if action not in ('planned', 'no_change', 'reserve_model', 'start_model', 'finish'):
                 return
@@ -538,7 +543,7 @@ class CompilationRuns:
                               AND observed_revision=:revision AND metadata_hash=:meta AND parts_hash=:parts"""),
                             {'space': self._space_id, 'id': _uuid(source['logical_document_id']), 'profile': task['profile_id'],
                              'revision': _uuid(source['revision_id']), 'meta': source['metadata_hash'], 'parts': source['parts_hash'], 'now': self.clock()})
-            elif action in ('finish', 'partial'):
+            elif terminal_state is not None:
                 for identifier in run['data']['task_ids']:
                     assessed=self._task(connection,identifier)
                     if assessed['state']=='assessed' and not self._complete_assessment(connection,assessed) and action=='finish':
@@ -553,7 +558,7 @@ class CompilationRuns:
                 unresolved = any(c['state'] in ('reserved','started','uncertain') for c in calls.values())
                 if action == 'finish' and (unfinished or unresolved or run['data'].get('semantic',{}).get('state','complete')!='complete'):
                     raise self.conflict()
-                run['state'] = 'complete' if action == 'finish' else 'partial'
+                run['state'] = terminal_state
             if semantic_reservation and len(json.dumps(snapshot(run['data']), ensure_ascii=False).encode()) > 262144:
                 raise ValueError('compilation_run_metadata_budget_exhausted')
             run = self._save_run(connection, run)
@@ -561,4 +566,6 @@ class CompilationRuns:
             if task:
                 result['task'] = snapshot(task)
             return result
-        return self._mutate(actor, 'run_checkpoint', data, idempotency_key, execute, lease=data['lease'], guard=guard)
+        # Terminal checkpoints validate their own staged state under the same fence.
+        return self._mutate(actor, 'run_checkpoint', data, idempotency_key, execute,
+            lease=data['lease'], guard=guard, final_lease_state=terminal_state or 'running')

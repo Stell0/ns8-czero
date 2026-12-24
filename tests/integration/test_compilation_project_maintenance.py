@@ -1,11 +1,13 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 """The configured project host remains authoritative; no second scheduler."""
+from datetime import datetime, timedelta
 from uuid import uuid4
 import pytest
 from sqlalchemy import text
 from czero_core.compilation import CompilationService, CompilationConflict
 from czero_core.compilation_schema import defaults
 from test_access import access
+from test_compilation import after_compiler_receipt, compilation_state
 from test_projects import project, initialize
 
 
@@ -42,7 +44,6 @@ def test_daily_requires_actual_project_host_lease_and_intersects_caps(project_co
 
 
 def test_project_lease_expiry_fences_compiler_and_project_review_is_reused(project_compiler):
-    from datetime import timedelta
     projects,compiler,owner=project_compiler
     host=projects.claim_run(owner,'weekly','host',1,idempotency_key='host')['records'][0]['data']
     lease={k:host[k] for k in ('run_id','lease_owner','fencing_generation')}
@@ -58,8 +59,28 @@ def test_project_lease_expiry_fences_compiler_and_project_review_is_reused(proje
         compiler.discover(owner,{'lease':run['lease'],'expected_revision':run['run']['revision'],'limit':1},idempotency_key='expired-host')
 
 
+def test_checkpoint_rolls_back_after_parent_lease_expires(project_compiler):
+    projects, compiler, owner = project_compiler
+    now = [projects.clock()]
+    projects.clock = compiler.clock = lambda: now[0]
+    host = projects.claim_run(owner, 'daily', 'host', 1, lease_seconds=60,
+        idempotency_key='host')['records'][0]['data']
+    lease = {k: host[k] for k in ('run_id', 'lease_owner', 'fencing_generation')}
+    run = compiler.claim_run(owner, {'kind': 'daily', 'cycle_key': now[0].date().isoformat(),
+        'lease_owner': 'compiler', 'policy_revision': 1, 'project_lease': lease}, idempotency_key='bound')
+    expires = datetime.fromisoformat(host['lease_expiry'])
+    assert expires < datetime.fromisoformat(run['run']['lease_expiry'])
+    data = {'lease': run['lease'], 'expected_revision': run['run']['revision'], 'action': 'partial'}
+    before = compilation_state(compiler)
+    def expire():
+        now[0] = expires
+    with after_compiler_receipt(compiler, expire), pytest.raises(CompilationConflict):
+        compiler.checkpoint(owner, data, idempotency_key='expired-parent')
+    assert now[0] == expires
+    assert compilation_state(compiler) == before
+
+
 def test_recovered_project_host_updates_binding_and_fences_old_compiler(project_compiler):
-    from datetime import timedelta
     projects,compiler,owner=project_compiler
     host=projects.claim_run(owner,'daily','host',1,idempotency_key='host')['records'][0]['data']
     lease={k:host[k] for k in ('run_id','lease_owner','fencing_generation')}

@@ -125,7 +125,8 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
             raise CompilationConflict()
         return result
 
-    def _mutate(self, actor, operation, payload, request_key, execute, *, admin=False, lease=None, guard=None, final_lease=False):
+    def _mutate(self, actor, operation, payload, request_key, execute, *,
+                admin=False, lease=None, guard=None, final_lease_state=None):
         bounded_json(payload, maximum=65536)
         request_hash = digest(key(request_key))
         fingerprint = digest([operation, payload])
@@ -147,9 +148,8 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
                 WHERE space_id=:space AND actor_id=:actor AND request_key=:key AND operation='run_claim' '''),
                 {'space': self._space_id, 'actor': current.user_id, 'key': request_hash}).mappings().one_or_none()
             if operation == 'run_claim' and previous and previous['metrics'].get('lease_issued'):
-                self._lease(connection, current, {'run_id': str(previous['run_id']),
+                run = self._lease(connection, current, {'run_id': str(previous['run_id']),
                     'lease_owner': payload['lease_owner'], 'fencing_generation': previous['fencing_generation']})
-                run = self._run(connection, previous['run_id'])
                 for task_id in run['data']['task_ids']:
                     task = self._task(connection, task_id)
                     self._support_task(connection, task)
@@ -158,13 +158,26 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
             return current
         def checked_execute(connection, current):
             value = execute(connection, current)
-            if final_lease:
-                self._lease(connection,current,lease)
             self._event(connection, current, request_hash, fingerprint, operation, value['outcome'],
                 run=value.get('run'), task=value.get('task'), metrics={'lease_issued': bool(value.get('lease')), **value.pop('_event_metrics', {})})
             return value
+        def final_check(connection, current, result):
+            if final_lease_state is not None:
+                self._lease(connection, current, lease, expected_state=final_lease_state)
+            elif result.get('lease'):
+                self._lease(connection, current, result['lease'])
+        def final_replay_check(connection, current, result):
+            if lease is not None:
+                self._lease(connection, current, lease, replay_key=request_hash)
+            elif result.get('lease'):
+                # A claim receipt can reissue only a still-running fence.
+                self._lease(connection, current, result['lease'])
+        claim = operation == 'run_claim'
         return mutate(self.database, authorize, actor, 'compilation.' + operation, payload,
-            'compilation:' + request_hash, checked_execute, conflict=CompilationConflict, lock_objects=True)
+            'compilation:' + request_hash, checked_execute, conflict=CompilationConflict, lock_objects=True,
+            final_check=final_check if final_lease_state is not None or claim else None,
+            final_replay_check=final_replay_check if lease is not None or claim else None,
+            read_committed=True)
 
     def _event(self, connection, actor, request_hash, fingerprint, operation, outcome, *,
                run=None, task=None, kind=None, metrics=None, call_id=None):

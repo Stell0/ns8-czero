@@ -28,7 +28,8 @@ def snapshot(value):
 
 
 def mutate(database, authorize, actor, operation, payload, key, execute, *, conflict, lock_objects=False,
-           authorize_replay=None):
+           authorize_replay=None, final_check=None, final_replay_check=None, read_committed=False):
+    """Run optional tail checks after receipt staging or after replay readback."""
     from .spaces import SpaceService, hold_authority
     if not isinstance(key, str) or not _KEY.fullmatch(key):
         raise ValueError('invalid_idempotency_key')
@@ -40,6 +41,9 @@ def mutate(database, authorize, actor, operation, payload, key, execute, *, conf
         engine = engine.execution_options(isolation_level='READ COMMITTED')
     try:
         with engine.begin() as connection:
+            if read_committed:
+                # Override the engine default for this transaction before taking a snapshot.
+                connection.execute(text('SET TRANSACTION ISOLATION LEVEL READ COMMITTED'))
             authorize(connection, actor, Role.EDITOR)
             # Mixed-domain bundles use the same ordering as object batches.
             # Ordinary knowledge requests preserve their original lock path.
@@ -65,12 +69,17 @@ def mutate(database, authorize, actor, operation, payload, key, execute, *, conf
                 from .current_content import replay_receipt, check_retired
                 if operation in ('source.ingest_text','source.reindex'):
                     check_retired(connection, space, 'source_version', receipt['result']['id'])
-                return replay_receipt(connection, space, receipt['result'])
+                result = replay_receipt(connection, space, receipt['result'])
+                if final_replay_check is not None:
+                    final_replay_check(connection, current, result)
+                return result
             result = snapshot(execute(connection, current))
             from .current_content import thin_receipt
             connection.execute(text('''INSERT INTO c0_knowledge_receipts(space_id,actor_id,key,fingerprint,result)
                 VALUES (:space,:actor,:key,:fingerprint,CAST(:result AS jsonb))'''),
                 {'space': space, 'actor': current.user_id, 'key': key, 'fingerprint': scoped_fingerprint, 'result': json.dumps(thin_receipt(result), ensure_ascii=False)})
+            if final_check is not None:
+                final_check(connection, current, result)
             return result
     except IntegrityError:
         raise conflict() from None

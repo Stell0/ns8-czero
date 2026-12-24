@@ -192,6 +192,14 @@ and attempts. A stale/expired/transferred/configuration-invalidated fence reject
 new writes **and replay**, even if an older request committed successfully.
 A current worker first reads the saved task/apply outcome and reconciles it.
 
+Run claims that issue a lease, plan apply, verification and run checkpoints
+recheck the fence, invocation deadline and any parent project lease after staging
+writes, events and receipts. Expiry at this point rolls back the transaction.
+Lease-bound replays recheck the fence after evidence checks and receipt readback.
+Finish and partial checkpoints check their staged run state and support exact
+replay under the original live fence. Compilation mutations use read-committed
+transactions so authority checks after locking see committed changes.
+
 Task states: `queued → leased → planned → applied_pending_verify → succeeded`;
 branches `no_change`, `needs_review`, `deferred`, `conflict`, `failed`, `uncertain`,
 `superseded`. Only live-fenced validated publication enters applied state; M1

@@ -476,7 +476,8 @@ class CompilationPlans:
                 'compiler_version':core_version, 'task_revision':task['revision']}
             return {'outcome': 'applied_pending_verify', 'run': snapshot(run), 'task': snapshot(task),
                 'records': outputs, 'plan_hash': hashed, '_event_metrics': metrics}
-        return self._mutate(actor, 'apply', payload, idempotency_key, execute, lease=data['lease'], guard=guard)
+        return self._mutate(actor, 'apply', payload, idempotency_key, execute,
+            lease=data['lease'], guard=guard, final_lease_state='running')
 
     def _publish_dependencies(self, connection, task, actual, outputs, plan, result):
         # Keep only each target's actual support, not every source analyzed in the task.
@@ -566,4 +567,5 @@ class CompilationPlans:
                 'records':data['observations'], 'plan_hash':data['plan_hash'], 'deferred':publication['deferred'],
                 '_event_metrics': {'plan_hash':data['plan_hash'], 'records':data['observations'],
                     'deferred':publication['deferred'], 'compiler_version':core_version}}
-        return self._mutate(actor, 'verify', data, idempotency_key, execute, lease=data['lease'], guard=guard)
+        return self._mutate(actor, 'verify', data, idempotency_key, execute,
+            lease=data['lease'], guard=guard, final_lease_state='running')

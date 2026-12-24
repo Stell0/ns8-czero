@@ -1,12 +1,13 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 """Real PostgreSQL coordinator boundaries; no model or production instance."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from czero_core.compilation import CompilationService, CompilationConflict, CompilationDisabled
 from czero_core.compilation_schema import defaults
@@ -79,6 +80,32 @@ def checkpoint(fixture, run, action, task=None, **changes):
     return {**result, 'lease': run['lease']}
 
 
+def compilation_state(service):
+    """Read the selected space's durable coordination state, including budget runs."""
+    ordering = {'c0_compilation_runs': 'id', 'c0_compilation_tasks': 'id',
+        'c0_compilation_sources': 'logical_document_id, profile_id',
+        'c0_compilation_dependencies': 'id', 'c0_compilation_events': 'id',
+        'c0_knowledge_receipts': 'actor_id, key'}
+    with service.database.engine.connect() as connection:
+        return {table: connection.execute(text(
+            f'SELECT * FROM {table} WHERE space_id=:space ORDER BY {order}'),
+            {'space': service._space_id}).mappings().all() for table, order in ordering.items()}
+
+
+@contextmanager
+def after_compiler_receipt(service, callback):
+    """Run the test callback after SQL has staged the outer mutation receipt."""
+    engine = service.database.engine
+    def after_execute(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith('INSERT INTO c0_knowledge_receipts('):
+            callback()
+    event.listen(engine, 'after_cursor_execute', after_execute)
+    try:
+        yield
+    finally:
+        event.remove(engine, 'after_cursor_execute', after_execute)
+
+
 def test_disabled_defaults_and_reads_do_not_initialize(compiler):
     service, owner, *_ = compiler
     before = service.policy(owner)
@@ -131,6 +158,143 @@ def test_fenced_no_change_and_replay_after_expiry(compiler):
     now[0] += timedelta(seconds=301)
     with pytest.raises(CompilationConflict):
         service.checkpoint(owner, data, idempotency_key=key)
+
+
+@pytest.mark.parametrize(('action', 'deadline', 'outcome', 'run_state'), [
+    ('no_change', 'lease_expiry', 'no_change', 'running'),
+    ('reserve_model', 'lease_expiry', 'reserve_model', 'running'),
+    ('finish', 'invocation_deadline', 'completed_bounded', 'complete'),
+    ('partial', 'invocation_deadline', 'partial', 'partial'),
+])
+def test_checkpoint_fences_receipt_staging(compiler, action, deadline, outcome, run_state):
+    service, owner, now, *_ = compiler
+    enable(compiler, run_seconds=60 if deadline == 'invocation_deadline' else 900)
+    propose(compiler)
+    run = claim(compiler)
+    task = run['tasks'][0]
+    if action == 'finish':
+        run = checkpoint(compiler, run, 'no_change', task)
+    data = {'lease': run['lease'], 'expected_revision': run['run']['revision'], 'action': action}
+    if action in ('no_change', 'reserve_model'):
+        data.update(task_id=task['id'], expected_task_revision=task['revision'])
+    if action == 'reserve_model':
+        data.update(request_id=str(uuid4()), reserved_tokens=100)
+
+    key = 'checkpoint-tail'
+    before = compilation_state(service)
+    started = now[0]
+    expires = datetime.fromisoformat(run['run'][deadline])
+    assert expires == datetime.fromisoformat(run['run']['lease_expiry'])
+    def expire():
+        now[0] = expires
+    with after_compiler_receipt(service, expire), pytest.raises(CompilationConflict):
+        service.checkpoint(owner, data, idempotency_key=key)
+    assert now[0] == expires
+    assert compilation_state(service) == before
+
+    now[0] = started
+    stale = {**data, 'lease': {**data['lease'],
+        'fencing_generation': data['lease']['fencing_generation'] + 1}}
+    with pytest.raises(CompilationConflict):
+        service.checkpoint(owner, stale, idempotency_key=key)
+    assert compilation_state(service) == before
+    saved = service.checkpoint(owner, data, idempotency_key=key)
+    assert saved['outcome'] == outcome and saved['run']['state'] == run_state
+    assert saved['run']['revision'] == data['expected_revision'] + 1
+    committed = compilation_state(service)
+    assert service.checkpoint(owner, data, idempotency_key=key) == saved
+    assert compilation_state(service) == committed
+    now[0] = expires
+    with pytest.raises(CompilationConflict):
+        service.checkpoint(owner, data, idempotency_key=key)
+    assert compilation_state(service) == committed
+
+
+@pytest.mark.parametrize('operation', ['propose', 'checkpoint'])
+def test_compilation_uses_current_authority_transaction(compiler, monkeypatch, operation):
+    service, owner, *_ = compiler
+    policy = enable(compiler)
+    bindings, _ = support(compiler)
+    if operation == 'propose':
+        mutate = service.propose
+        data = {'policy_revision': policy['revision'], 'origin': 'manual', 'reason': 'missing_concept',
+            'topic_key': 'inventory', 'source_bindings': bindings}
+    else:
+        propose(compiler, bindings)
+        run = claim(compiler)
+        task = run['tasks'][0]
+        mutate = service.checkpoint
+        data = {'lease': run['lease'], 'expected_revision': run['run']['revision'], 'action': 'no_change',
+            'task_id': task['id'], 'expected_task_revision': task['revision']}
+
+    engine = service.database.engine.execution_options(isolation_level='REPEATABLE READ')
+    monkeypatch.setattr(service.database, 'engine', engine)
+    with engine.connect() as connection:
+        assert connection.get_isolation_level() == 'REPEATABLE READ'
+
+    observed = []
+    authorize = service._authorize
+    def track_authority_check(connection, *args):
+        observed.append(connection.get_isolation_level())
+        return authorize(connection, *args)
+    monkeypatch.setattr(service, '_authorize', track_authority_check)
+    key = 'current-authority'
+    saved = mutate(owner, data, idempotency_key=key)
+    assert mutate(owner, data, idempotency_key=key) == saved
+    assert len(observed) >= 4
+    assert set(observed) == {'READ COMMITTED'}
+    with engine.connect() as connection:
+        assert connection.get_isolation_level() == 'REPEATABLE READ'
+
+
+def test_claim_rechecks_issued_lease_after_receipt_staging(compiler):
+    service, owner, now, *_ = compiler
+    policy = enable(compiler)
+    propose(compiler)
+    data = {'kind': 'manual', 'cycle_key': 'synthetic', 'lease_owner': 'worker',
+        'policy_revision': policy['revision']}
+    before = compilation_state(service)
+    started = now[0]
+    expires = started + timedelta(seconds=300)
+    def expire():
+        now[0] = expires
+    with after_compiler_receipt(service, expire), pytest.raises(CompilationConflict):
+        service.claim_run(owner, data, idempotency_key='claim-issue-tail')
+    assert now[0] == expires
+    assert compilation_state(service) == before
+
+    now[0] = started
+    saved = service.claim_run(owner, data, idempotency_key='claim-issue-tail')
+    assert saved['outcome'] == 'claimed' and len(saved['tasks']) == 1
+    assert service.claim_run(owner, data, idempotency_key='claim-issue-tail') == saved
+
+
+def test_claim_replay_rechecks_lease_after_support_reads(compiler, monkeypatch):
+    service, owner, now, *_ = compiler
+    enable(compiler)
+    propose(compiler)
+    data = {'kind': 'manual', 'cycle_key': 'synthetic', 'lease_owner': 'worker',
+        'policy_revision': service.policy(owner)['revision']}
+    saved = service.claim_run(owner, data, idempotency_key='claim-replay-tail')
+    assert len(saved['tasks']) == 1
+    assert service.claim_run(owner, data, idempotency_key='claim-replay-tail') == saved
+    before = compilation_state(service)
+
+    expires = datetime.fromisoformat(saved['run']['lease_expiry'])
+    support_task = service._support_task
+    reads = 0
+    def expire_after_locked_read(*args):
+        nonlocal reads
+        result = support_task(*args)
+        reads += 1
+        if reads == 2:
+            now[0] = expires
+        return result
+    monkeypatch.setattr(service, '_support_task', expire_after_locked_read)
+    with pytest.raises(CompilationConflict):
+        service.claim_run(owner, data, idempotency_key='claim-replay-tail')
+    assert reads == 2 and now[0] == expires
+    assert compilation_state(service) == before
 
 
 def test_expiry_takeover_and_uncertain_external_call(compiler):
