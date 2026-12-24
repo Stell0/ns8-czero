@@ -47,8 +47,17 @@ def accepted_source(repo, source, *, pr_number=None, require_full=False):
                     native_required=selected['native_required'])
         if current_pr:
             subprocess.run(['git', 'merge-base', '--is-ancestor', base, source], check=True)
-        jobs = json.loads(gh('api', 'repos/'+repo+'/actions/runs/'+str(run['databaseId'])+'/jobs?per_page=100'))['jobs']
-        assert any(j['name'] == 'C0 merge gate' and j['conclusion'] == 'success' for j in jobs)
+        response = json.loads(gh('api', 'repos/'+repo+'/actions/runs/'+str(run['databaseId'])+
+                                 '/jobs?filter=latest&per_page=100'))
+        jobs = response.get('jobs')
+        # A later page could contain another gate, so require a complete list.
+        if (not isinstance(jobs, list) or type(response.get('total_count')) is not int
+                or response['total_count'] != len(jobs)):
+            raise ValueError('actual_required_jobs_missing')
+        gates = [j for j in jobs if j.get('name') == 'C0 merge gate']
+        if (len(gates) != 1 or gates[0].get('status') != 'completed'
+                or gates[0].get('conclusion') != 'success'):
+            raise ValueError('actual_required_jobs_missing')
         for name in required_jobs(proof['kind'], proof['mode'], version=proof.get('policy_version', 1)):
             matches = [j for j in jobs if j['name'] == name or j['name'].startswith(name+' /')]
             if name == 'native':

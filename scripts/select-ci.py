@@ -6,7 +6,10 @@ import os
 from pathlib import Path
 import subprocess
 
-from ci_policy import EMPTY_TREE, SHA, POLICY_VERSION, classify_source, testing_release_on_push, validation_mode
+from ci_policy import (
+    EMPTY_TREE, POLICY_VERSION, SHA, classify_source, push_diff_base,
+    testing_release_on_push, validation_mode,
+)
 
 event_name = os.environ['GITHUB_EVENT_NAME']
 event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
@@ -25,7 +28,11 @@ if pr:
 else:
     assert source == os.environ['GITHUB_SHA'], 'Checkout differs from event source'
     base = event.get('before', '')
-    if not SHA.fullmatch(base) or set(base) == {'0'}:
+    if event_name == 'push':
+        base = push_diff_base(base)
+        if base is None:
+            raise SystemExit('Invalid push before SHA')
+    elif not SHA.fullmatch(base) or base == '0' * 40:
         parent = subprocess.run(['git', 'rev-parse', '--verify', 'HEAD^'], text=True,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         base = parent.stdout.strip() if parent.returncode == 0 else EMPTY_TREE

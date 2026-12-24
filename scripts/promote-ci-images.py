@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from ci_policy import classify, git_changes, verify_gate
+from ci_policy import classify_source, verify_gate
 from ci_release import automatic_tag_attempt
 
 proof = json.loads(Path('ci-proof.json').read_text())
@@ -58,7 +58,7 @@ if current != proof['source']:
     subprocess.run(['git', '-c', 'credential.helper=', '-c',
         'credential.helper=!gh auth git-credential', 'fetch', '--no-tags', 'origin', current], check=True)
     subprocess.run(['git', 'merge-base', '--is-ancestor', proof['source'], current], check=True)
-    if classify(git_changes(proof['source'], current, pr=False))['kind'] != 'docs':
+    if classify_source(proof['source'], current, pr=False)['kind'] != 'docs':
         skip_main(current, 'main_runtime_advanced', 'Main runtime advanced. Moving aliases were not published.')
     # A fully validated documentation descendant may already have published.
     # Keep any of its moving aliases, including an interrupted promotion.

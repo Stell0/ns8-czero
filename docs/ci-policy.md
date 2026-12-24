@@ -7,6 +7,10 @@ mandatory. Required checks, current-source validation and branch protection
 remain mandatory. This policy supersedes the earlier policy requiring native tests for every ready
 PR recorded in the historical evidence below.
 
+Push validation and testing-release publication use the same event diff base.
+A newly created ref uses the empty tree. Other pushes use the previous ref
+commit. Missing or malformed push base metadata stops validation.
+
 ## Developer documentation classification
 
 The closed documentation allowlist includes the PR template, shared developer
@@ -93,7 +97,8 @@ Before a direct merge, verify the exact current reviewed source:
 python scripts/verify-promotion.py --source <full-head-sha> --pr <number>
 ```
 
-This verifies actual completed jobs and the source-bound proof. Agent diff review
+This verifies the source-bound proof and requires a complete job listing with
+exactly one completed, successful **C0 merge gate**. Agent diff review
 is not described as independent human review. Retain strict up-to-date branch
 protection, the Actions-owned `C0 merge gate`, administrator enforcement and the
 existing bans on force pushes/deletions. No merge queue or privileged

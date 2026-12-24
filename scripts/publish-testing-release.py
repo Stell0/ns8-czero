@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 
-from ci_policy import classify_source, testing_release_on_push, verify_gate
+from ci_policy import classify_source, push_diff_base, testing_release_on_push, verify_gate
 from ci_release import AUTO_TAG_MESSAGE, automatic_tag_attempt
 
 NUMBER = r'(0|[1-9][0-9]*)'
@@ -85,7 +85,7 @@ def main():
     verify_gate(proof, source, base, actual['diff_hash'], require_full=True,
                 native_required=actual['native_required'])
     if (proof['run_id'] != run_id or proof['event'] != event or proof['kind'] != actual['kind']
-            or (push.get('before'), push.get('after'), push.get('ref')) != (base, source, ref)
+            or (push_diff_base(push.get('before')), push.get('after'), push.get('ref')) != (base, source, ref)
             or proof['testing_release'] is not True
             or not testing_release_on_push(repository, event, ref, actual)
             or output('git', 'rev-parse', 'HEAD').strip() != source):
