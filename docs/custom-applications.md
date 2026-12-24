@@ -198,9 +198,10 @@ the durable recovery record and timer handle the abandoned operation. A failed
 recovery keeps both the record and exports for inspection and retry.
 
 Restore validates the complete inventory and archive checksums before importing
-any app volume. It refuses to overwrite existing unreceipted volumes and records
-completed imports for retry. An interrupted import without a receipt requires
-operator investigation of that disposable destination; it is not blindly repeated.
+any app volume. It checks all destination receipts and volumes before allocating
+ports or changing app registrations. A matching receipt requires the destination
+volume to exist. An existing volume without a receipt also blocks restore. If either
+check fails, keep the archive and any receipt for operator investigation.
 Active registrations require their exact image; unavailable images fail explicitly.
 Removed registrations restore their retained data without pulling an obsolete image
 or recreating a service. The destination
@@ -208,6 +209,12 @@ gets its own port allocation and generated units; all restored apps remain disab
 and stopped. No custom route is activated until `start`, preventing external writes
 from a restored copy before operator reconciliation. Choose unused destination
 hostnames before activating if the original remains available.
+
+Start and automatic launch check that the registered volume exists. Launch uses
+a named volume with SELinux relabeling and Podman's first-use ownership and copy-up
+behavior. Podman versions that implicitly create missing named volumes can still
+create a replacement if the volume is removed between the check and container
+creation. Keep volume maintenance outside app launches and restarts.
 
 Removing an app keeps its data and private deployment history. Removing **C0**
 removes the entire shared Unix account and its app data. Export a verified native

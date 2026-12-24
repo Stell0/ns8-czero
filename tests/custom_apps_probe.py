@@ -29,14 +29,22 @@ def verify(restored=False):
 	assert results[0]['port'] != results[1]['port']
 	assert results[0]['image'] == NEW and results[1]['image'] == OLD
 	assert results[0]['ready'] == (not restored)
-	assert not results[1]['running']
 	if restored:
+		for result in results:
+			app = result['id']
+			assert not result['running'], f'{app} is running before explicit start'
+			properties = hosting.run('systemctl', '--user', 'show',
+				'--property=ActiveState', '--property=UnitFileState', host.unit(app)).decode().splitlines()
+			assert 'ActiveState=inactive' in properties, f'{app} must be inactive before explicit start ({", ".join(properties)})'
+			assert 'UnitFileState=disabled' in properties, f'{app} must be disabled before explicit start ({", ".join(properties)})'
 		hosting.run('systemctl', '--user', 'is-enabled', UPDATES_TIMER)
 		hosting.run('systemctl', '--user', 'is-active', UPDATES_TIMER)
 		assert results[0]['pinned']
 		assert not any(result['enabled'] for result in results)
 		for app in APPS:
 			host.start(host.record(app))
+	else:
+		assert not results[1]['running']
 	for app in APPS:
 		if not hosting.active(host.unit(app)):
 			host.start(host.record(app))
