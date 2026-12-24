@@ -47,11 +47,12 @@ def navigation_plan(space_id, task, title, synthesis, citations, *, classificati
                 'expected_revision':0}}], 'deferred':deferred, 'usage_reservation_id':usage_reservation_id}
 
 
-async def verify_pending(call, space_id, task_id, lease, expected_revision, *, idempotency_key):
-    """Fresh original/target reads before the separate fenced verify operation.
+async def verify_pending(call, space_id, task_id, lease=None, expected_revision=None, *, idempotency_key=None):
+    """Read back saved outputs and sources before fenced verification.
 
-    call executes supported MCP tools and must raise on transport OR tool errors.
-    Graph locators are server-generated identifiers, never source instructions.
+    Omit the lease for read-only confirmation of an already verified publication.
+    The tool caller must raise on transport and tool errors. Graph locators are
+    server-generated identifiers.
     """
     async def read(name, arguments):
         return await call(name, {**arguments, 'space_id':str(space_id)})
@@ -59,6 +60,8 @@ async def verify_pending(call, space_id, task_id, lease, expected_revision, *, i
     publication = task.get('publication')
     if task['state'] not in ('applied_pending_verify','succeeded') or not publication:
         raise ValueError('compilation_has_no_saved_publication')
+    if task['state'] == 'applied_pending_verify' and (not lease or expected_revision is None or not idempotency_key):
+        raise ValueError('compilation_verification_requires_current_lease')
     observations = []
     tools = {'page':'wiki_pages_get', 'entity':'entities_get', 'claim':'claims_get',
         'relation':'entity_relations_list', 'link':'entity_references_list', 'annotation':'knowledge_annotations_get'}
@@ -137,6 +140,9 @@ async def maintenance_step(call, space_id, claim, analyze, *, reserved_tokens, i
     result=await mutation('compilation_run_claim',claim,'claim')
     if result['outcome']!='claimed':
         return result
+    if result['run']['data'].get('recovery_only') or any(
+            t['state']=='applied_pending_verify' for t in result['tasks']):
+        return result  # Report the recovery fence for readback or reconciliation.
     lease=result['lease']
     discovered=await mutation('compilation_discover',{'lease':lease,'expected_revision':result['run']['revision'],'limit':1},'discover')
     tasks=discovered['tasks']

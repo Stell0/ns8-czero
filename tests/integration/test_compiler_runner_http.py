@@ -21,6 +21,7 @@ sys.path[:0]=[str(ROOT/'scripts'),str(ROOT/'tests')]
 
 from c0_compiler.runner import Runner
 from c0_ingest.client import C0
+from c0_ingest.errors import C0Error
 from c0_ingest.state import digest
 from czero_core.compilation_schema import defaults
 from agentic_retrieval.fixture import paired_fixture
@@ -117,6 +118,15 @@ def test_real_key_model_compilation_daily_weekly_and_unchanged_resume(tmp_path,m
                     journal=(Path(config['state_dir'])/'journal.json').read_text()
                     assert originals[0]['body'] not in journal and key['key'] not in journal
                     assert 'See the original' not in journal and 'response_id' in journal
+                    claim = {'kind':'manual', 'cycle_key':'conflict-check', 'lease_owner':'runner', 'policy_revision':1}
+                    claim_key = uuid4().hex
+                    first = await call('compilation_run_claim', space_id=fixture.space,
+                        data={'data':claim, 'idempotency_key':claim_key})
+                    assert first['outcome'] == 'claimed'
+                    with pytest.raises(C0Error) as conflict:
+                        await call('compilation_run_claim', space_id=fixture.space,
+                            data={'data':{**claim, 'task_limit':2}, 'idempotency_key':claim_key})
+                    assert conflict.value.code == 'compilation_conflict'
                     keys.revoke(owner,key['id'])
                     with pytest.raises(Exception): await call('compilation_status_get',space_id=fixture.space)
             with fixture.db.engine.connect() as connection:

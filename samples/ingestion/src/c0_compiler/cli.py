@@ -40,10 +40,13 @@ def main(argv=None):
         client.space_id=config['space_id']  # Exact operation authorization is rechecked by Core.
         runner=Runner(client,config)
         if args.command=='recover' and args.apply:
-            result=runner.recover()
+            lease=json.loads(private_file(args.project_lease_file)) if args.project_lease_file else None
+            result=runner.recover(project_lease=lease)
         elif args.command in ('status','recover'):
             report=runner.inspect()
-            result={'outcome':'reconcile_required' if runner.state.get('pending') or runner.state.get('model',{}).get('state')=='started' else 'inspected',
+            needs_recovery = (runner.state.get('pending') or runner.state.get('recovery_of')
+                or runner.state.get('model', {}).get('state') == 'started')
+            result={'outcome':'reconcile_required' if needs_recovery else 'inspected',
                 'space_id':client.space_id,'tasks':report['status']['tasks'],'sources':report['status']['sources'],
                 'run_id':runner.state.get('run_id'),'pending':runner.state.get('pending'),
                 'model':runner.state.get('model'),'writes_c0':0}

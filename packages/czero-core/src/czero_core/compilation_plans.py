@@ -530,7 +530,7 @@ class CompilationPlans:
                 raise self.conflict()
             self._read_outputs(connection, saved['records'])
         def execute(connection, current):
-            run = self._lease(connection, current, data['lease'])
+            run = self._lease(connection, current, data['lease'], recovery=True)
             task = self._task(connection, data['task_id'])
             if (run['revision'] != data['expected_revision'] or task['revision'] != data['expected_task_revision']
                     or task['run_id'] != run['id'] or task['fencing_generation'] != run['fencing_generation']
@@ -560,7 +560,7 @@ class CompilationPlans:
                     if (assessment['state']=='assessed' and str(task['id']) in assessment['assessment']['child_task_ids']
                             and self._same_original(source,assessment['source_bindings'][0])):
                         self._complete_assessment(connection,assessment)
-            self._lease(connection, current, data['lease'])
+            self._lease(connection, current, data['lease'], recovery=True)
             run['data']['phase'] = 'verified'
             run = self._save_run(connection, run)
             return {'outcome':'succeeded', 'run':snapshot(run), 'task':snapshot(task),
@@ -568,4 +568,4 @@ class CompilationPlans:
                 '_event_metrics': {'plan_hash':data['plan_hash'], 'records':data['observations'],
                     'deferred':publication['deferred'], 'compiler_version':core_version}}
         return self._mutate(actor, 'verify', data, idempotency_key, execute,
-            lease=data['lease'], guard=guard, final_lease_state='running')
+            lease=data['lease'], guard=guard, final_lease_state='running', recovery=True)

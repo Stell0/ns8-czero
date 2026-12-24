@@ -187,17 +187,35 @@ Logical run identity is space + kind + local cycle key for daily/weekly, or an
 explicit stable key for bootstrap/manual/retrieval. Lease tuple is exactly
 `run_id, lease_owner, fencing_generation`, bound to actor and acknowledged policy/
 profile revision. Reservation binds selected task revision and current run fence.
-No independent second task lease. Renew before expiry; takeover increments fence
-and attempts. A stale/expired/transferred/configuration-invalidated fence rejects
-new writes **and replay**, even if an older request committed successfully.
-A current worker first reads the saved task/apply outcome and reconciles it.
+No independent second task lease. Renew before expiry. A takeover issues a new
+fence and consumes an attempt for new work. A current worker can verify an
+already committed publication after expiry, including at the attempt cap or in
+a different run, with no additional task attempt or reservation debit. An
+exhausted run can obtain a recovery-only fence to verify committed work or
+reconcile existing provider calls. Outstanding provider calls stay with their
+original run. If a legacy project host expires at its attempt limit, claim
+the original compiler cycle with a live lease from a later host cycle of the
+same workflow and project configuration. That fence only settles existing calls
+against their original budget windows and releases the compiler run when those
+calls are resolved. It selects no tasks, and a partial release records only the
+run state. Reconciliation also settles a task
+still owned by the original run if a policy change prevented reattachment.
+Expired ordinary reservations at their attempt limit are settled as failed with
+`retry_exhausted`, releasing queue capacity.
+A stale/expired/transferred/configuration-invalidated fence rejects new writes
+**and replay**, even if an older request committed successfully. A current worker
+first reads the saved task/apply outcome and reconciles it.
 
 Run claims that issue a lease, plan apply, verification and run checkpoints
 recheck the fence, invocation deadline and any parent project lease after staging
 writes, events and receipts. Expiry at this point rolls back the transaction.
-Lease-bound replays recheck the fence after evidence checks and receipt readback.
-Finish and partial checkpoints check their staged run state and support exact
-replay under the original live fence. Compilation mutations use read-committed
+Project claims also recheck the submitted host lease after staging or reading a
+receipt for an outcome without a compiler lease. Lease-bound replays recheck
+the fence after evidence checks and receipt readback.
+Finish, partial and final successor reconciliation checkpoints check their staged
+run state and support exact replay under the original live fence. Recovery-only
+claims and recovery writes retain the same tail checks, including validation of
+any successor project lease. Compilation mutations use read-committed
 transactions so authority checks after locking see committed changes.
 
 Task states: `queued → leased → planned → applied_pending_verify → succeeded`;
@@ -216,9 +234,11 @@ as fixed checkpoint observations. An interrupted started request is uncertain;
 reconcile provider/runner state before retry, charge reserved maximum when usage
 is unavailable, and stop after maximum attempts. Local idempotency cannot promise
 exactly-once provider execution. Reservations across manual/bootstrap/retrieval/
-daily/weekly share day limits; weekly also observes its own ceiling. Server time
-and policy timezone define windows; a cap/timezone edit retains active snapshot
-and counters until the original window closes. Hard bounds are in PLAN.
+daily/weekly share day limits; weekly also observes its own ceiling. Shared
+windows take their caps from the space policy. A project-bound run applies the
+narrower project limits to its own work. Server time and policy timezone define
+windows. A cap or timezone edit retains the active snapshot and counters until
+the original window closes. Hard bounds are in PLAN.
 
 Each mutation carries a stable actor/space/request key and canonical fingerprint.
 Identical uncertain retry retains both; changed content requires a new key after
@@ -290,8 +310,11 @@ compilation_semantic_review (POST /semantic/review), under /api/v1/compilation.
 Writes retain enabled policy, current Read+Write/Editor, exact selected space,
 expected run/task revisions, live actor/owner/fence, replay identities and shared
 budgets. Daily/weekly project claims additionally carry the actual project_lease;
-project expiry/configuration changes fence compiler work too. Existing project
-semantic APIs and phases remain unchanged. Ordinary-space review uses their
+project expiry/configuration changes fence compiler work too. Project queue
+selection requires every bound original to be tracked by an enabled project
+connector before applying the task limit. Finish includes each persisted
+selection, even if a successor run now owns it. Existing project semantic APIs
+and phases remain unchanged. Ordinary-space review uses their
 shared bounded rotating/risk-prioritized SQL selector, with its own durable cursor.
 A completed selected batch never establishes full-corpus coverage.
 

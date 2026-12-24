@@ -126,7 +126,7 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
         return result
 
     def _mutate(self, actor, operation, payload, request_key, execute, *,
-                admin=False, lease=None, guard=None, final_lease_state=None):
+                admin=False, lease=None, guard=None, final_lease_state=None, recovery=False):
         bounded_json(payload, maximum=65536)
         request_hash = digest(key(request_key))
         fingerprint = digest([operation, payload])
@@ -136,7 +136,7 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
                 require_scope(current, Role.READER)
                 self._enabled(connection, payload.get('policy_revision'))
             if lease is not None:
-                self._lease(connection, current, lease, replay_key=request_hash)
+                self._lease(connection, current, lease, replay_key=request_hash, recovery=recovery)
             if admin:
                 previous_policy = connection.execute(text('''SELECT policy_revision FROM c0_compilation_events
                     WHERE space_id=:space AND actor_id=:actor AND request_key=:key AND operation='policy_set' '''),
@@ -149,7 +149,8 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
                 {'space': self._space_id, 'actor': current.user_id, 'key': request_hash}).mappings().one_or_none()
             if operation == 'run_claim' and previous and previous['metrics'].get('lease_issued'):
                 run = self._lease(connection, current, {'run_id': str(previous['run_id']),
-                    'lease_owner': payload['lease_owner'], 'fencing_generation': previous['fencing_generation']})
+                    'lease_owner': payload['lease_owner'], 'fencing_generation': previous['fencing_generation']},
+                    recovery=recovery)
                 for task_id in run['data']['task_ids']:
                     task = self._task(connection, task_id)
                     self._support_task(connection, task)
@@ -161,17 +162,24 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
             self._event(connection, current, request_hash, fingerprint, operation, value['outcome'],
                 run=value.get('run'), task=value.get('task'), metrics={'lease_issued': bool(value.get('lease')), **value.pop('_event_metrics', {})})
             return value
+        def check_claim(connection, current, result):
+            if result.get('lease'):
+                # A claim receipt can reissue only a still-running fence.
+                self._lease(connection, current, result['lease'], recovery=recovery)
+            elif payload.get('project_lease'):
+                # Deferred or exhausted claims may have staged task settlement.
+                self._claim_project(connection, current, payload)
         def final_check(connection, current, result):
             if final_lease_state is not None:
-                self._lease(connection, current, lease, expected_state=final_lease_state)
-            elif result.get('lease'):
-                self._lease(connection, current, result['lease'])
+                expected_state = final_lease_state(result) if callable(final_lease_state) else final_lease_state
+                self._lease(connection, current, lease, expected_state=expected_state, recovery=recovery)
+            else:
+                check_claim(connection, current, result)
         def final_replay_check(connection, current, result):
             if lease is not None:
-                self._lease(connection, current, lease, replay_key=request_hash)
-            elif result.get('lease'):
-                # A claim receipt can reissue only a still-running fence.
-                self._lease(connection, current, result['lease'])
+                self._lease(connection, current, lease, replay_key=request_hash, recovery=recovery)
+            else:
+                check_claim(connection, current, result)
         claim = operation == 'run_claim'
         return mutate(self.database, authorize, actor, 'compilation.' + operation, payload,
             'compilation:' + request_hash, checked_execute, conflict=CompilationConflict, lock_objects=True,

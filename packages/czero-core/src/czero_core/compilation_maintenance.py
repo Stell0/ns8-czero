@@ -42,6 +42,14 @@ _HIDDEN_PART = """SELECT 1 FROM c0_objects r WHERE r.space_id=:space
         AND p.data->>'external_id'=r.data->>'parent_external_id')) LIMIT 1"""
 
 
+def project_source_query(logical_id):
+    """SQL for an enabled, tracked original. The logical ID is an internal SQL expression."""
+    return f"""SELECT 1 FROM c0_objects p JOIN c0_objects c
+      ON c.space_id=p.space_id AND c.type_name='c0_project_connector_v1'
+        AND c.data->>'connector_id'=p.data->>'connector_id'
+      WHERE p.space_id=:space AND p.id={logical_id} AND p.type_name='c0_project_source_snapshot_v1'
+        AND p.data->>'connector_id'=ANY(:connectors) AND c.data->'definition'->>'enabled'='true'"""
+
 
 class CompilationMaintenance:
     def _project_binding(self, connection, actor, run):
@@ -49,7 +57,7 @@ class CompilationMaintenance:
         from .projects import ProjectService, ProjectConflict, ProjectNotFound
         projects = ProjectService(self.database,self.access,clock=self.clock).in_space(self._space_id)
         manifest = projects._find(connection,'manifest_v1','manifest',required=False)
-        binding = run['data'].get('project_lease')
+        binding = run['data'].get('project_reconciliation_lease') or run['data'].get('project_lease')
         if manifest:
             from .space_automation import legacy_required
             if not legacy_required(connection, self._space_id, manifest):
@@ -74,12 +82,8 @@ class CompilationMaintenance:
     def _source_in_scope(self, connection, logical, manifest):
         if manifest is None:
             return True
-        return bool(connection.execute(text('''SELECT 1 FROM c0_objects p JOIN c0_objects c
-          ON c.space_id=p.space_id AND c.type_name='c0_project_connector_v1'
-            AND c.data->>'connector_id'=p.data->>'connector_id'
-          WHERE p.space_id=:space AND p.id=:id AND p.type_name='c0_project_source_snapshot_v1'
-            AND p.data->>'connector_id'=ANY(:connectors) AND c.data->'definition'->>'enabled'='true' '''),
-          {'space':self._space_id,'id':_uuid(logical),'connectors':manifest['connector_ids']}).scalar_one_or_none())
+        return bool(connection.execute(text(project_source_query(':id')),
+          {'space': self._space_id, 'id': _uuid(logical), 'connectors': manifest['connector_ids']}).scalar_one_or_none())
 
     def _cursor(self, connection, actor, profile, *, kind='inventory', create=False):
         row = connection.execute(text('''SELECT * FROM c0_compilation_runs WHERE space_id=:space

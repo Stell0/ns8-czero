@@ -93,11 +93,13 @@ def compilation_state(service):
 
 
 @contextmanager
-def after_compiler_receipt(service, callback):
-    """Run the test callback after SQL has staged the outer mutation receipt."""
+def after_compiler_receipt(service, callback, *, replay=False):
+    """Run the test callback after staging or reading the outer mutation receipt."""
     engine = service.database.engine
+    statement_start = ('SELECT fingerprint,result FROM c0_knowledge_receipts' if replay
+        else 'INSERT INTO c0_knowledge_receipts(')
     def after_execute(conn, cursor, statement, parameters, context, executemany):
-        if statement.startswith('INSERT INTO c0_knowledge_receipts('):
+        if statement.startswith(statement_start):
             callback()
     event.listen(engine, 'after_cursor_execute', after_execute)
     try:
@@ -247,12 +249,19 @@ def test_compilation_uses_current_authority_transaction(compiler, monkeypatch, o
         assert connection.get_isolation_level() == 'REPEATABLE READ'
 
 
-def test_claim_rechecks_issued_lease_after_receipt_staging(compiler):
+@pytest.mark.parametrize('recovery', [False, True], ids=['initial', 'recovery-only'])
+def test_claim_rechecks_issued_lease_after_receipt_staging(compiler, recovery):
     service, owner, now, *_ = compiler
-    policy = enable(compiler)
+    policy = enable(compiler, max_attempts=1)
     propose(compiler)
     data = {'kind': 'manual', 'cycle_key': 'synthetic', 'lease_owner': 'worker',
         'policy_revision': policy['revision']}
+    if recovery:
+        initial = claim(compiler)
+        checkpoint(compiler, initial, 'reserve_model', initial['tasks'][0],
+            request_id=str(uuid4()), reserved_tokens=100)
+        now[0] = datetime.fromisoformat(initial['run']['lease_expiry'])
+        data['lease_owner'] = 'replacement'
     before = compilation_state(service)
     started = now[0]
     expires = started + timedelta(seconds=300)
@@ -266,6 +275,7 @@ def test_claim_rechecks_issued_lease_after_receipt_staging(compiler):
     now[0] = started
     saved = service.claim_run(owner, data, idempotency_key='claim-issue-tail')
     assert saved['outcome'] == 'claimed' and len(saved['tasks']) == 1
+    assert saved['run']['data'].get('recovery_only', False) is recovery
     assert service.claim_run(owner, data, idempotency_key='claim-issue-tail') == saved
 
 
@@ -765,3 +775,133 @@ def test_integral_json_numbers_preserve_replay_and_sql_budget_types(compiler):
         request_id=str(uuid4()), reserved_tokens=100.0)
     assert result['outcome'] == 'reserve_model'
     assert service.status(owner)['budgets'][0]['data']['charged_tokens'] == 100
+
+
+@pytest.mark.parametrize('recover_original_first', [True, False])
+def test_expired_last_attempt_settles_abandoned_work(compiler, recover_original_first):
+    service, owner, now, *_ = compiler
+    enable(compiler, max_attempts=1, max_outstanding_tasks=1)
+    bindings, _ = support(compiler)
+    old_task = propose(compiler, bindings)['task']
+    old_run = claim(compiler)
+    now[0] += timedelta(seconds=901 if recover_original_first else 301)
+    if not recover_original_first:
+        assert claim(compiler, cycle_key='scheduled-successor')['tasks'] == []
+        assert service.get_task(owner, old_task['id'])['state'] == 'failed'
+        blocked, = service.status(owner, run_id=old_run['run']['id'])['runs']
+        assert blocked['state'] == 'blocked'
+
+    recovered = claim(compiler, lease_owner='replacement')
+    assert recovered['outcome'] == 'retry_exhausted' and 'lease' not in recovered
+    assert recovered['run']['state'] == 'blocked'
+    assert recovered['run']['attempts'] == old_run['run']['attempts'] == 1
+    settled = service.get_task(owner, old_task['id'])
+    assert settled['state'] == 'failed' and settled['error_code'] == 'retry_exhausted'
+    assert settled['attempts'] == 1
+    assert claim(compiler, lease_owner='replacement')['run'] == recovered['run']
+    assert service.get_task(owner, old_task['id']) == settled
+    with service.database.engine.connect() as c:
+        assert c.execute(text("""SELECT count(*) FROM c0_compilation_events
+            WHERE space_id=:space AND kind='task_reserve' AND task_id=:task"""),
+            {'space': service._space_id, 'task': settled['id']}).scalar_one() == 1
+    assert service.status(owner)['budgets'][0]['data']['requests'] == 0
+    assert propose(compiler, bindings, topic_key='new-work')['outcome'] == 'queued'
+
+
+@pytest.mark.parametrize('started', [True, False], ids=['started', 'reserved'])
+def test_last_attempt_preserves_unresolved_call_for_reconciliation(compiler, started):
+    service, owner, now, *_ = compiler
+    enable(compiler, max_attempts=1)
+    task = propose(compiler)['task']
+    run = claim(compiler)
+    request_id = str(uuid4())
+    reserved = checkpoint(compiler, run, 'reserve_model', run['tasks'][0], request_id=request_id, reserved_tokens=100)
+    if started:
+        checkpoint(compiler, reserved, 'start_model', request_id=request_id)
+    now[0] += timedelta(seconds=301)
+
+    successor = claim(compiler, cycle_key='successor')
+    assert successor['tasks'] == []
+    checkpoint(compiler, successor, 'finish')
+    assert service.get_task(owner, task['id'])['run_id'] == run['run']['id']
+    recovered = claim(compiler, lease_owner='replacement')
+    assert recovered['outcome'] == 'claimed' and recovered['run']['attempts'] == 1
+    assert recovered['run']['data']['calls'][request_id]['state'] == ('uncertain' if started else 'reserved')
+    assert service.status(owner)['budgets'][0]['data']['requests'] == 1
+    with pytest.raises(CompilationConflict):
+        checkpoint(compiler, recovered, 'start_model', request_id=request_id)
+    if started:
+        reconciled = checkpoint(compiler, recovered, 'reconcile_returned', request_id=request_id,
+            observed_tokens=50, external_reference_hash='b'*64)
+    else:
+        reconciled = checkpoint(compiler, recovered, 'fail_model', request_id=request_id)
+    assert reconciled['run']['data']['calls'][request_id]['state'] == ('returned' if started else 'failed')
+    settled = service.get_task(owner, task['id'])
+    assert settled['state'] == 'failed' and settled['attempts'] == 1
+    with pytest.raises(CompilationConflict):
+        checkpoint(compiler, reconciled, 'reserve_model', settled, request_id=str(uuid4()), reserved_tokens=10)
+    budget = service.status(owner)['budgets'][0]['data']
+    assert (budget['requests'], budget['charged_tokens'], budget['observed_tokens'], budget['unknown_requests']) == (
+        1, 100, 50 if started else 0, 0)
+
+
+def test_finish_accounts_for_transferred_selection_until_settled(compiler):
+    service, owner, now, *_ = compiler
+    enable(compiler, concurrency=2)
+    selected = propose(compiler)['task']
+    original = claim(compiler, cycle_key='first')
+    now[0] += timedelta(seconds=301)
+    successor = claim(compiler, cycle_key='second')
+    adopted, = successor['tasks']
+    assert adopted['id'] == selected['id'] and adopted['run_id'] == successor['run']['id']
+    resumed = claim(compiler, cycle_key='first', lease_owner='replacement')
+    assert resumed['tasks'] == [] and resumed['run']['data']['task_ids'] == [adopted['id']]
+    with pytest.raises(CompilationConflict):
+        checkpoint(compiler, resumed, 'finish')
+    partial = checkpoint(compiler, resumed, 'partial')
+    assert partial['run']['data']['task_ids'] == [adopted['id']]
+    assert service.get_task(owner, adopted['id'])['run_id'] == successor['run']['id']
+
+    done = checkpoint(compiler, successor, 'no_change', adopted)
+    assert checkpoint(compiler, done, 'finish')['outcome'] == 'completed_bounded'
+    resumed = claim(compiler, cycle_key='first', lease_owner='replacement')
+    assert checkpoint(compiler, resumed, 'finish')['outcome'] == 'completed_bounded'
+
+
+@pytest.mark.parametrize(('policy_change', 'cap', 'state', 'error'), [
+    ('profile', 2, 'failed', 'retry_exhausted'),
+    ('page-excluded', 2, 'failed', 'retry_exhausted'),
+    ('profile', 3, 'conflict', 'policy_changed'),
+])
+def test_reconciliation_settles_task_skipped_after_policy_change(compiler, policy_change, cap, state, error):
+    service, owner, now, *_ = compiler
+    enable(compiler, max_attempts=2, max_outstanding_tasks=1)
+    bindings, _ = support(compiler)
+    task = propose(compiler, bindings)['task']
+    original = claim(compiler)
+    request_id = str(uuid4())
+    reserved = checkpoint(compiler, original, 'reserve_model', original['tasks'][0], request_id=request_id, reserved_tokens=100)
+    checkpoint(compiler, reserved, 'start_model', request_id=request_id)
+    now[0] += timedelta(seconds=301)
+    second = claim(compiler, lease_owner='second')
+    uncertain, = second['tasks']
+    assert uncertain['state'] == 'uncertain' and uncertain['attempts'] == 2
+
+    updated = {'profile_id':'sourced-knowledge-v1'} if policy_change == 'profile' else {'allowed_target_kinds':['annotation']}
+    enable(compiler, max_attempts=cap, max_outstanding_tasks=1, **updated)
+    recovered = claim(compiler, lease_owner='third')
+    assert recovered['outcome'] == 'claimed' and recovered['tasks'] == []
+    assert service.get_task(owner, task['id'])['fencing_generation'] == second['lease']['fencing_generation']
+    assert recovered['run']['data']['calls'][request_id]['state'] == 'uncertain'
+    with pytest.raises(CompilationConflict):
+        checkpoint(compiler, second, 'reconcile_failed', request_id=request_id)
+    reconciled = checkpoint(compiler, recovered, 'reconcile_returned',
+        request_id=request_id, observed_tokens=25, external_reference_hash='a'*64)
+    assert reconciled['run']['data']['calls'][request_id]['state'] == 'returned'
+    settled = service.get_task(owner, task['id'])
+    assert (settled['state'], settled['error_code']) == (state, error)
+    assert settled['attempts'] == 2
+    budget = service.status(owner)['budgets'][0]['data']
+    assert (budget['requests'], budget['charged_tokens'], budget['observed_tokens'], budget['unknown_requests']) == (1, 100, 25, 0)
+    enable(compiler, max_attempts=2, max_outstanding_tasks=1)
+    assert propose(compiler, bindings, topic_key='new-work-after-reconciliation')['outcome'] == 'queued'

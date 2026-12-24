@@ -176,7 +176,18 @@ A pending or started operation blocks automatic replay. Run `recover` (read-only
 inspect the actual C0 run/tasks and provider receipt, then reconcile using current
 actor/lease/fence and matching request IDs. Known
 returned provider receipts and applied-pending-verification tasks can be recovered
-with `recover --apply`; unknown provider outcomes remain blocked. Never delete a
+with `recover --apply`; unknown provider outcomes remain blocked. When a
+legacy project host exhausts its attempts, supply the later live lease for the
+same workflow and configuration using `recover --apply --project-lease-file`.
+The runner keeps the original compiler cycle and call receipt, and retains the
+submitted successor lease if its claim is interrupted. It replays the saved claim
+key and uses a fresh key if a conflict and current server status show that the
+compiler fence for that run is invalid. If reconciliation committed but its reply
+was lost, recovery matches the saved request ID, response
+hash, and usage in C0 before clearing the pending journal. Publication recovery
+matches the journaled plan hash and reads the saved publication's exact outputs
+and originals, even after its lease expires. After an exhausted manual or bootstrap
+cycle, the next explicit execution opens a fresh cycle. Never delete a
 journal, reset budgets or rename a binding to escape uncertainty. An interruption
 after a known returned call may require a new explicitly budgeted analysis because
 the complete model response is unavailable for replay. No exactly-once provider
