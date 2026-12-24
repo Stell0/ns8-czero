@@ -536,6 +536,8 @@
     "audience": "Chi può leggere",
     "audienceHelp": "Tutti gli utenti autenticati possono leggere tutto lo spazio, inclusi fonti e allegati. Le autorizzazioni individuali aggiungono permessi e non possono rimuovere questo accesso in lettura. Limitare il pubblico disconnette le applicazioni interessate.",
     "saveAudience": "Salva pubblico",
+    "personalSpacePolicy": "Gli spazi personali hanno criteri di accesso fissi.",
+    "spaceDirectoryLimited": "Sono visibili le prime 1.000 persone. Per vedere l'elenco completo serve una versione più recente di C0 Core.",
     "audienceReason": "Puoi leggere questo spazio perché è disponibile per tutti gli utenti autenticati."
   },
   "tables": {

@@ -67,6 +67,116 @@ def test_absent_grant_clear_http_keeps_revision_zero(space_http):
     asyncio.run(check())
 
 
+def test_grant_account_filter_is_bounded_and_keeps_tombstones(space_http):
+    async def check():
+        app, owner, member, *_ = space_http[0]
+        app.state.auth.access.admit_readers = True
+        app.state.auth.access.resolve(app.state.auth.oidc.verify_access_token(member))
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                headers={'Authorization': 'Bearer ' + owner}) as client:
+            private = await create_space(client, space_http)
+            path = '/api/v1/spaces/' + private['id'] + '/grants'
+            selected_path = path + '/selected'
+            account = next(a for a in (await client.get('/api/v1/access/accounts')).json()['accounts']
+                           if a['username'] == 'member')
+            target = account['id']
+            granted = await client.put(path + '/' + target, json={
+                'role': 'reader', 'expected_revision': 0, 'idempotency_key': uuid4().hex})
+            assert granted.status_code == 200
+            revoked = await client.put(path + '/' + target, json={
+                'role': None, 'expected_revision': 1, 'idempotency_key': uuid4().hex})
+            assert revoked.status_code == 200 and revoked.json()['revision'] == 2
+            assert (await client.get(path)).json() == {'grants': [revoked.json()]}
+            selected = await client.get(selected_path, params=[('account_ids', target),
+                                                               ('account_ids', str(uuid4()))])
+            assert selected.status_code == 200 and selected.json() == {'grants': [revoked.json()]}
+            assert (await client.get(selected_path, params={'account_ids': str(uuid4())})).json() == {'grants': []}
+            assert (await client.get(selected_path)).status_code == 422
+            for ids in ([('account_ids', '')], [('account_ids', 'invalid')],
+                        [('account_ids', target)] * 101):
+                assert (await client.get(selected_path, params=ids)).status_code == 422
+            assert (await client.get('/api/v1/spaces/' + str(uuid4()) + '/grants/selected',
+                                     params={'account_ids': target})).status_code == 403
+            client.headers['Authorization'] = 'Bearer ' + member
+            assert (await client.get(selected_path, params={'account_ids': target})).status_code == 403
+    asyncio.run(check())
+
+
+def test_selected_grants_and_account_pages_require_admin_oauth_scope(space_http, transport):
+    async def check():
+        app, _, _, _, _, issue, owner_token, _ = transport
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                headers={'Authorization': 'Bearer ' + owner_token}) as client:
+            private = await create_space(client, space_http)
+            owner_id = (await client.get('/api/v1/me')).json()['id']
+        identity = app.state.auth.oidc.verify_access_token(owner_token)
+        read_only = issue(identity, {'c0:read'})
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                headers={'Authorization': 'Bearer ' + read_only.access_token}) as client:
+            assert (await client.get('/api/v1/access/accounts?page_size=10')).status_code == 403
+            path = '/api/v1/spaces/' + private['id'] + '/grants/selected'
+            assert (await client.get(path, params={'account_ids': owner_id})).status_code == 403
+    asyncio.run(check())
+
+
+def test_legacy_core_keeps_existing_directory_and_grants_available(space_http, monkeypatch):
+    async def check():
+        app, owner, member, *_ = space_http[0]
+        access = app.state.auth.access
+        access.admit_readers = True
+        account = access.resolve(app.state.auth.oidc.verify_access_token(member))
+        monkeypatch.delattr(type(access), 'page_accounts', raising=False)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                headers={'Authorization': 'Bearer ' + owner}) as client:
+            private = await create_space(client, space_http)
+            path = '/api/v1/spaces/' + private['id'] + '/grants'
+            target = str(account.user_id)
+            legacy = await client.get('/api/v1/access/accounts?limit=1000')
+            assert legacy.status_code == 200 and set(legacy.json()) == {'accounts'}
+            assert any(row['id'] == target for row in legacy.json()['accounts'])
+            grant = await client.put(path + '/' + target, json={
+                'role': 'reader', 'expected_revision': 0, 'idempotency_key': uuid4().hex})
+            assert grant.status_code == 200
+            assert (await client.get(path)).json() == {'grants': [grant.json()]}
+            new_paths = ('/api/v1/access/accounts?page_size=10',
+                         path + '/selected?account_ids=' + target)
+            for new_path in new_paths:
+                unsupported = await client.get(new_path)
+                assert unsupported.status_code == 501
+                assert unsupported.json() == {'detail': 'space_directory_core_upgrade_required'}
+            client.headers['Authorization'] = 'Bearer ' + member
+            for new_path in new_paths:
+                assert (await client.get(new_path)).status_code == 403
+    asyncio.run(check())
+
+
+def test_spaces_expose_personal_policy_without_enabling_writes(space_http):
+    async def check():
+        app, owner, _, _, database, _ = space_http[0]
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                headers={'Authorization': 'Bearer ' + owner}) as client:
+            ordinary = await create_space(client, space_http)
+            assert ordinary['personal'] is False
+            personal = await create_space(client, space_http)
+            with database.engine.begin() as connection:
+                connection.execute(text('UPDATE c0_spaces SET personal=true WHERE id=:id'),
+                                   {'id': UUID(personal['id'])})
+            catalogue = (await client.get('/api/v1/spaces')).json()['spaces']
+            assert next(row for row in catalogue if row['id'] == personal['id'])['personal'] is True
+            path = '/api/v1/spaces/' + personal['id']
+            fetched = await client.get(path)
+            assert fetched.status_code == 200 and fetched.json()['personal'] is True
+            audience = await client.put(path + '/access', json={
+                'readable_by_all': True, 'expected_revision': personal['revision'],
+                'idempotency_key': uuid4().hex})
+            assert audience.status_code == 422
+            target = (await client.get('/api/v1/me')).json()['id']
+            grant = await client.put(path + '/grants/' + target, json={
+                'role': 'reader', 'expected_revision': 0, 'idempotency_key': uuid4().hex})
+            assert grant.status_code == 422
+    asyncio.run(check())
+
+
 def test_catalogue_page_is_bound_to_bootstrap_browser_session(space_http, monkeypatch):
     from urllib.parse import parse_qs, urlsplit
 
