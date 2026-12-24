@@ -144,8 +144,9 @@ replacement uses the active manifest and private environment, so original secret
 input files can be removed after install. A failed replacement suspends further
 automatic updates for that app and exposes its candidate through
 `inspect.update_failed_image`. After operator recovery, a successful explicit
-start or compatible-image update clears the suspension. A pin remains in effect
-until the operator unpins it.
+start or compatible-image update clears the suspension. A manual update of a
+stopped app still requires an explicit start. A pin remains in effect until the
+operator unpins it.
 
 Custom image updates are independent from C0 upgrades. Install and update pull
 the manifest's pinned digest before starting or replacing the app. The pull can
@@ -153,17 +154,27 @@ take up to ten minutes. An update completes the pull before stopping the old
 container, then starts the replacement on the same volume. Normal systemd starts
 use the pinned image in local storage when available. The readiness check after
 launch has its own 60-second window. A stopped application stays stopped. A failed replacement retains its
-deployment and reports failure. There is no automatic image rollback: a newer
-image may already have migrated its data. Reverting requires an explicit compatible
-manifest or a verified data restore chosen by the operator.
+deployment and reports failure. The replacement becomes enabled at boot after it
+passes readiness. Before replacement registration is published, recovery can resume
+the previous service if it was running or restarting. After publication, recovery
+keeps the replacement selected and leaves an interrupted deployment stopped and
+disabled. Reverting requires an explicit compatible manifest or a verified data
+restore chosen by the operator because the replacement may have migrated its data.
 
-All CLI mutations take an account-local lock. Backup and C0 maintenance leave a
+An application install selects its port before creating a volume. If interrupted
+after creation, recovery retains the volume and port for the same ID when the
+volume's deployment label matches the private journal. Retry with `install`.
+Recovery preserves unrelated volumes and discards unpublished private configuration
+when the interrupted attempt has no volume to retain.
+
+All CLI mutations take an account-local lock. Deployments use the recovery record
+to reconcile interrupted changes. Backup and C0 maintenance also leave a
 durable recovery record that blocks app mutations between native lifecycle steps.
 C0 updates quiesce apps, preserve manifests/configuration/volumes, regenerate units
 and resume the previously running set. `regenerate` recreates units without changing
 image identities or starting services. App failures remain visible separately.
 
-If a process or machine stops during maintenance, the recovery timer checks the
+If a process or machine stops during deployment or maintenance, the recovery timer checks the
 recorded owner PID, process start identity and boot ID. It restores C0's writer
 states first, then the saved running apps. It retains the record on any recovery
 failure. An active owner prevents recovery; the operator may inspect and run:

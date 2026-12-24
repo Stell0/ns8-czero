@@ -174,16 +174,19 @@ try:
 		with host.locked():
 			verify(restored=True)
 	elif phase == 'backup-failure':
+		class SyntheticExportFailure(OSError):
+			pass
+
 		original = subprocess.run
 		def fail_export(command, **options):
 			if command[:3] == ['podman', 'volume', 'export']:
-				raise OSError('synthetic full backup filesystem')
+				raise SyntheticExportFailure('synthetic full backup filesystem')
 			return original(command, **options)
 		subprocess.run = fail_export
 		try:
 			try:
 				runpy.run_path(str(Path(os.environ['AGENT_INSTALL_DIR']) / 'bin/module-dump-state'))
-			except OSError:
+			except SyntheticExportFailure:
 				pass
 			else:
 				raise AssertionError('expected synthetic backup failure')

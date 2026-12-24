@@ -22,6 +22,8 @@ IDENTIFIER = re.compile(r'[a-z][a-z0-9-]{0,31}\Z')
 IMAGE = re.compile(r'[a-z0-9][a-z0-9.:-]*/[a-z0-9][a-z0-9_./-]*@sha256:[a-f0-9]{64}\Z')
 KEY = re.compile(r'[A-Z_][A-Z0-9_]{0,127}\Z')
 DEFERRED_RESTORE_STATUSES = {'restored_stopped', 'image_unavailable'}
+RESUMABLE_UNIT_STATES = {b'active', b'activating', b'reloading'}
+DEPLOYMENT_VOLUME_LABEL = 'io.czero.deployment'
 
 
 class HostingError(Exception):
@@ -83,6 +85,14 @@ def save(path, value):
 	save_text(path, json.dumps(value, sort_keys=True) + '\n')
 
 
+def sync_directory(path):
+	directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+	try:
+		os.fsync(directory)
+	finally:
+		os.close(directory)
+
+
 def save_text(path, text):
 	path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
 	temporary = path.with_name('.' + path.name + '-' + uuid.uuid4().hex)
@@ -94,11 +104,7 @@ def save_text(path, text):
 			output.flush()
 			os.fsync(output.fileno())
 		os.replace(temporary, path)
-		directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-		try:
-			os.fsync(directory)
-		finally:
-			os.close(directory)
+		sync_directory(path.parent)
 	finally:
 		temporary.unlink(missing_ok=True)
 
@@ -119,6 +125,13 @@ def process_identity(pid):
 		return Path('/proc/sys/kernel/random/boot_id').read_text().strip() + ':' + Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
 	except OSError:
 		return None
+
+
+def deployment_owner():
+	pid = os.getpid()
+	identity = process_identity(pid)
+	require(identity is not None, 'deployment_owner_unavailable')
+	return {'owner': pid, 'identity': identity}
 
 
 class Host:
@@ -214,8 +227,7 @@ class Host:
 		unit = self.units / self.unit(record['id'])
 		require(not unit.is_symlink(), 'symlink_rejected')
 		# Only validated identifiers enter unit syntax; private values stay in files.
-		unit.write_text('[Unit]\nDescription=C0 custom application ' + record['id'] + '\nWants=czero.service\nAfter=czero.service\n\n[Service]\nType=simple\nExecStart=/usr/local/bin/runagent czero-custom-app launch ' + record['id'] + '\nExecStop=/usr/bin/podman stop --ignore --time=' + str(manifest['shutdown_seconds']) + ' ' + self.name(record['id']) + '\nRestart=on-failure\nRestartSec=10\nTimeoutStopSec=' + str(manifest['shutdown_seconds'] + 15) + '\nSyslogIdentifier=' + self.name(record['id']) + '\n\n[Install]\nWantedBy=default.target\n')
-		unit.chmod(0o600)
+		save_text(unit, '[Unit]\nDescription=C0 custom application ' + record['id'] + '\nWants=czero.service\nAfter=czero.service\n\n[Service]\nType=simple\nExecStart=/usr/local/bin/runagent czero-custom-app launch ' + record['id'] + '\nExecStop=/usr/bin/podman stop --ignore --time=' + str(manifest['shutdown_seconds']) + ' ' + self.name(record['id']) + '\nRestart=on-failure\nRestartSec=10\nTimeoutStopSec=' + str(manifest['shutdown_seconds'] + 15) + '\nSyslogIdentifier=' + self.name(record['id']) + '\n\n[Install]\nWantedBy=default.target\n')
 
 	def sync_dashboards(self, records=None, *, pending_only=False):
 		"""Reconcile operator dashboards in this module's own namespace."""
@@ -251,9 +263,9 @@ class Host:
 				record['dashboard_pending'] = pending
 				self.write(record)
 
-	def stage(self, manifest, secrets_dir, *, private_environment=None):
+	def stage(self, manifest, secrets_dir, *, private_environment=None, generation=None):
 		manifest = validate(manifest)
-		generation = uuid.uuid4().hex
+		generation = generation or uuid.uuid4().hex
 		require(not (self.root / manifest['id']).is_symlink(), 'symlink_rejected')
 		directory = self.root / manifest['id'] / generation
 		directory.mkdir(parents=True, mode=0o700)
@@ -281,15 +293,36 @@ class Host:
 					output.write(''.join(key + '=' + value + '\n' for key, value in sorted(environment.items())).encode())
 				output.flush()
 				os.fsync(output.fileno())
+			# The installation journal may need this generation after a host restart.
+			for parent in (directory, directory.parent, self.root):
+				sync_directory(parent)
 		except BaseException:
 			shutil.rmtree(directory)
 			raise
 		return generation
 
+	def unit_enablement(self, unit):
+		return run('systemctl', '--user', 'show', '--property=UnitFileState', '--value', unit).decode().strip()
+
+	def disarm_deployment_unit(self, unit, *, stop=False):
+		# Persistent enablement can hide separate runtime links in UnitFileState.
+		run('systemctl', '--user', 'disable', '--runtime', unit)
+		stop_option = ('--now',) if stop else ()
+		run('systemctl', '--user', 'disable', *stop_option, unit)
+		require(self.unit_enablement(unit) == 'disabled', 'application_disarm_failed')
+
+	def finish_deployment_journal(self):
+		self.recovery.unlink()
+		sync_directory(self.recovery.parent)
+
 	def deploy(self, manifest, secrets_dir=None, update=False, start=False, *, unattended=False):
 		manifest = validate(manifest)
+		require(not self.recovery.exists(), 'maintenance_recovery_required')
+		owner = deployment_owner()
 		app = manifest['id']
-		path = self.root / app / 'record.json'
+		directory = self.root / app
+		require(not directory.is_symlink(), 'symlink_rejected')
+		path = directory / 'record.json'
 		previous = self.record(app) if path.exists() else None
 		require(bool(previous and previous['status'] != 'removed') == update, 'application_missing' if update else 'application_already_registered')
 		if previous:
@@ -298,20 +331,17 @@ class Host:
 			require(len(self.records()) < CONTRACT['max_apps'], 'application_capacity_exceeded')
 		exists = self.volume_status(app)
 		require(exists == (0 if previous else 1), 'registered_volume_unavailable' if previous else 'unregistered_volume_exists')
-		private_environment = self.root / app / previous['generation'] / 'environment' if unattended else None
-		generation = self.stage(manifest, secrets_dir, private_environment=private_environment)
-		if not unattended:
-			run('podman', 'pull', manifest['image'])
-		if not previous:
-			run('podman', 'volume', 'create', self.name(app) + '-data')
 		if previous:
 			port = previous['port']
 		else:
 			used = {item['port'] for item in self.records()}
-			port = next(p for p in self.port_pool() if p not in used)
-		if previous:
-			save(self.root / app / previous['generation'] / 'deployment.json', previous)
-		record = {'id': app, 'generation': generation, 'port': port, 'enabled': previous['enabled'] if update else start, 'status': 'deploying', 'previous_generation': previous['generation'] if previous else None}
+			port = next((p for p in self.port_pool() if p not in used), None)
+			require(port is not None, 'application_port_unavailable')
+		generation = uuid.uuid4().hex
+		require(not (directory / generation).exists(), 'deployment_generation_exists')
+		previous_generation = previous['generation'] if previous else None
+		record = {'id': app, 'generation': generation, 'port': port, 'enabled': False,
+			'status': 'deploying', 'previous_generation': previous_generation}
 		for key in ('pinned', 'update_failed_image'):
 			if previous and key in previous:
 				record[key] = previous[key]
@@ -325,29 +355,120 @@ class Host:
 		if 'grafana_dashboard' in manifest or (previous and previous.get('dashboard_managed')):
 			record['dashboard_managed'] = True
 			record['dashboard_pending'] = True
-		# Stop the old image before changing the generation that launches on restart.
-		if previous:
-			if unattended and not active(self.unit(app)):
-				shutil.rmtree(self.root / app / generation)
-				return None
-			run('systemctl', '--user', 'stop', self.unit(app))
-		self.write(record)
+		should_start = previous['enabled'] if update else start
+		journal = {'kind': 'deployment', **owner,
+			'app': app, 'generation': generation, 'previous_generation': previous_generation, 'port': port}
+		unit = self.unit(app)
 		try:
+			save(self.recovery, journal)
+			private_environment = directory / previous_generation / 'environment' if unattended else None
+			self.stage(manifest, secrets_dir, private_environment=private_environment, generation=generation)
+			if not unattended:
+				run('podman', 'pull', manifest['image'])
+			if unattended and not active(unit):
+				self.recover_deployment(journal)
+				return None
+			if previous:
+				save(directory / previous_generation / 'deployment.json', previous)
+			if update:
+				state = run('systemctl', '--user', 'show', '--property=ActiveState', '--value', unit).strip()
+				enablement = self.unit_enablement(unit)
+				require(enablement in {'enabled', 'enabled-runtime', 'disabled'}, 'application_enablement_unavailable')
+				journal['previous_runtime'] = {'running': state in RESUMABLE_UNIT_STATES, 'enablement': enablement}
+				save(self.recovery, journal)
+				# Disarm the unit before it can read the replacement registration.
+				run('systemctl', '--user', 'stop', unit)
+				self.disarm_deployment_unit(unit)
+			elif not previous:
+				journal['creating_volume'] = True
+				save(self.recovery, journal)
+				run('podman', 'volume', 'create', '--label=' + DEPLOYMENT_VOLUME_LABEL + '=' + generation, self.name(app) + '-data')
+			self.write(record)
 			self.generate(record)
 			run('systemctl', '--user', 'daemon-reload')
 			if not route_deferred:
 				self.route(record, manifest)
-			if record['enabled']:
+			if should_start:
+				journal['launch_generation'] = generation
+				save(self.recovery, journal)
 				self.start(record)
 			else:
 				record['status'] = 'restored_stopped' if route_deferred else 'stopped'
+				record.pop('update_failed_image', None)
 				self.write(record)
 				self.sync_dashboards([record])
+			self.finish_deployment_journal()
 		except BaseException:
-			record['status'] = 'deployment_failed'
-			self.write(record)
+			if self.recovery.exists():
+				try:
+					self.recover_deployment(read_json(self.recovery))
+				except Exception:
+					print('deployment_recovery_required', file=sys.stderr)
 			raise
 		return self.inspect(app)
+
+	def recover_deployment(self, journal):
+		app = identifier(journal['app'])
+		generation = journal['generation']
+		require(re.fullmatch(r'[a-f0-9]{32}', generation), 'invalid_generation')
+		directory = self.root / app
+		require(not directory.is_symlink(), 'symlink_rejected')
+		record = self.record(app) if (directory / 'record.json').exists() else None
+		selected = record['generation'] if record else None
+		if selected == generation:
+			# Publication may have succeeded despite an error from its final fsync.
+			# Once published, the candidate may have written data.
+			if record['status'] == 'deploying':
+				if journal.pop('launch_generation', None) is not None:
+					save(self.recovery, journal)
+				self.generate(record)
+				self.disarm_deployment_unit(self.unit(app), stop=True)
+				record.update(status='deployment_failed', enabled=False)
+				self.write(record)
+		else:
+			require(selected == journal['previous_generation'], 'deployment_registration_changed')
+			if self.retain_interrupted_install(journal):
+				self.finish_deployment_journal()
+				return
+			runtime = journal.get('previous_runtime')
+			if runtime:
+				unit = self.unit(app)
+				if runtime['running']:
+					journal.update(deployment_owner(), launch_generation=selected)
+					save(self.recovery, journal)
+					run('systemctl', '--user', 'start', unit)
+					require(self.ready(record), 'application_not_ready')
+				if runtime['enablement'] == 'enabled':
+					run('systemctl', '--user', 'enable', unit)
+				elif runtime['enablement'] == 'enabled-runtime':
+					run('systemctl', '--user', 'enable', '--runtime', unit)
+			staged = directory / generation
+			if staged.exists():
+				shutil.rmtree(staged)
+			if directory.exists():
+				# Retry the sync even if a prior recovery already removed the generation.
+				sync_directory(directory)
+		self.finish_deployment_journal()
+
+	def retain_interrupted_install(self, journal):
+		if not journal.get('creating_volume'):
+			return False
+		app, generation = journal['app'], journal['generation']
+		status = self.volume_status(app)
+		require(status in (0, 1), 'registered_volume_unavailable')
+		if status == 1:
+			return False
+		volume = self.name(app) + '-data'
+		template = '{{.Name}} {{index .Labels "' + DEPLOYMENT_VOLUME_LABEL + '"}}'
+		owner = run('podman', 'volume', 'inspect', '--format', template, volume).decode().strip()
+		if owner != volume + ' ' + generation:
+			return False
+		# Preserve proven app storage under a retained registration for a normal install retry.
+		record = {'id': app, 'generation': generation, 'port': journal['port'],
+			'enabled': False, 'status': 'removed', 'previous_generation': None}
+		self.manifest(record)
+		self.write(record)
+		return True
 
 	def ready(self, record, seconds=60):
 		manifest = self.manifest(record)
@@ -367,6 +488,9 @@ class Host:
 	def start(self, record):
 		require(record['status'] != 'removed', 'application_removed')
 		require(self.volume_status(record['id']) == 0, 'registered_volume_unavailable')
+		if record['status'] == 'deployment_failed':
+			self.generate(record)
+			run('systemctl', '--user', 'daemon-reload')
 		self.route(record, self.manifest(record))
 		run('systemctl', '--user', 'start', self.unit(record['id']))
 		if not self.ready(record):
@@ -501,7 +625,7 @@ class Host:
 		records = self.records()
 		# An automatic restart is still pending work. Stopping the unit cancels it,
 		# so retain activating/reloading units as well as already active services.
-		running = [r['id'] for r in records if r['status'] != 'removed' and run('systemctl', '--user', 'show', '--property=ActiveState', '--value', self.unit(r['id'])).strip() in {b'active', b'activating', b'reloading'}]
+		running = [r['id'] for r in records if r['status'] != 'removed' and run('systemctl', '--user', 'show', '--property=ActiveState', '--value', self.unit(r['id'])).strip() in RESUMABLE_UNIT_STATES]
 		journal = {'kind': kind, 'owner': os.getppid(), 'identity': process_identity(os.getppid()), 'running': running}
 		save(self.recovery, journal)
 		for record in records:
@@ -526,6 +650,9 @@ class Host:
 		if not self.recovery.exists():
 			return
 		journal = read_json(self.recovery)
+		if journal['kind'] == 'deployment':
+			self.recover_deployment(journal)
+			return
 		# Launch is allowed only for the recorded recovery set while this lock is held.
 		journal['resuming'] = True
 		save(self.recovery, journal)
@@ -607,7 +734,14 @@ class Host:
 		record = self.record(app)
 		if self.recovery.exists():
 			journal = read_json(self.recovery)
-			require(journal.get('resuming') and app in journal['running'], 'maintenance_in_progress')
+			if journal['kind'] == 'deployment':
+				if journal['app'] == app and (record['generation'] != journal['previous_generation']
+						or 'previous_runtime' in journal):
+					identity = journal['identity']
+					require(identity is not None and journal.get('launch_generation') == record['generation']
+						and process_identity(journal['owner']) == identity, 'deployment_recovery_required')
+			else:
+				require(journal.get('resuming') and app in journal['running'], 'maintenance_in_progress')
 		require(record['status'] != 'removed', 'application_removed')
 		manifest = self.manifest(record)
 		c0 = {'id': app, 'port': int(os.environ['TCP_PORT'])}
@@ -686,13 +820,16 @@ def main():
 			recovering = host.recovery.exists()
 			if recovering:
 				journal = read_json(host.recovery)
-				if process_identity(journal['owner']) == journal['identity']:
+				identity = journal['identity']
+				verify_owner = journal['kind'] != 'deployment' or identity is not None
+				if verify_owner and process_identity(journal['owner']) == identity:
 					if args.automatic:
 						return
 					raise HostingError('maintenance_owner_still_running')
-				# C0 writers recover before applications; cleanup retains its own journal.
-				run('czero-cleanup-database')
-				host.regenerate()
+				if journal['kind'] != 'deployment':
+					# C0 writers recover before applications; cleanup retains its own journal.
+					run('czero-cleanup-database')
+					host.regenerate()
 				host.resume()
 			host.sync_dashboards(pending_only=not recovering)
 		elif args.command == 'maintenance-begin':
