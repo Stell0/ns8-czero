@@ -516,6 +516,103 @@ def test_restored_app_updates_defer_routing_until_explicit_start(platform, monke
 	assert p.host.inspect('first')['status'] == 'stopped'
 
 
+@pytest.mark.parametrize('removed', [False, True])
+@pytest.mark.parametrize('lookup_status', [1, 125], ids=['missing', 'lookup-error'])
+def test_restore_replay_refuses_unavailable_registered_data(platform, monkeypatch, custom_app_cli, capsys, removed, lookup_status):
+	p = platform
+	p.host.deploy(manifest())
+	if removed:
+		p.host.remove(p.host.record('first'))
+	p.volumes['c0app-first-data'] = b'first-data'
+	p.host.quiesce('backup')
+	p.host.export()
+	p.host.recovery.unlink()
+	p.volumes.clear()
+	p.host.restore()
+	receipt = p.host.state / 'custom-app-restored-first.json'
+	archive = p.host.exports / 'first.tar'
+	receipt_before = receipt.read_bytes()
+	record_before = p.host.record('first')
+	if lookup_status == 1:
+		p.volumes.clear()
+	else:
+		run = subprocess.run
+		def fail_lookup(command, **options):
+			if command == ['podman', 'volume', 'exists', 'c0app-first-data']:
+				return SimpleNamespace(returncode=125)
+			return run(command, **options)
+		monkeypatch.setattr(subprocess, 'run', fail_lookup)
+	volumes_before = dict(p.volumes)
+	p.calls.clear()
+
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('restore')
+
+	assert failure.value.code == 1
+	assert capsys.readouterr().err == 'registered_volume_unavailable\n'
+	assert receipt.read_bytes() == receipt_before
+	assert archive.read_bytes() == b'first-data'
+	assert p.host.record('first') == record_before
+	assert p.volumes == volumes_before and not p.running and not p.enabled
+	assert not any(c[:3] in (['podman', 'volume', 'create'], ['podman', 'volume', 'import']) for c in p.calls)
+
+
+def test_restore_replay_preflights_later_missing_volume_before_writing(platform, custom_app_cli, capsys):
+	p = platform
+	p.host.deploy(manifest())
+	p.host.deploy(manifest('second'))
+	p.volumes.update({'c0app-first-data': b'first-archive', 'c0app-second-data': b'second-archive'})
+	p.host.quiesce('backup')
+	p.host.export()
+	p.host.recovery.unlink()
+	p.volumes.clear()
+	p.host.restore()
+
+	p.host.stop(p.host.record('first'))
+	p.volumes['c0app-first-data'] = b'first-current'
+	del p.volumes['c0app-second-data']
+	ports = p.host.state / 'custom-app-ports.json'
+	ports.unlink()
+	records = p.host.records()
+	files = [*p.host.state.glob('custom-app-restored-*.json'), *p.host.exports.iterdir()]
+	evidence = {path: path.read_bytes() for path in files}
+	p.calls.clear()
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('restore')
+
+	assert failure.value.code == 1
+	assert capsys.readouterr().err == 'registered_volume_unavailable\n'
+	assert p.host.records() == records
+	assert p.volumes == {'c0app-first-data': b'first-current'}
+	assert {path: path.read_bytes() for path in files} == evidence
+	assert not ports.exists()
+	assert all(c[:3] in (['podman', 'volume', 'exists'], ['systemctl', '--user', 'is-active']) for c in p.calls)
+
+
+def test_restore_preflights_later_unreceipted_volume_before_importing(platform, custom_app_cli, capsys):
+	p = platform
+	p.host.deploy(manifest())
+	p.host.deploy(manifest('second'))
+	p.volumes.update({'c0app-first-data': b'first-archive', 'c0app-second-data': b'second-archive'})
+	p.host.quiesce('backup')
+	p.host.export()
+	p.host.recovery.unlink()
+	del p.volumes['c0app-first-data']
+	p.volumes['c0app-second-data'] = b'preexisting-data'
+	records = p.host.records()
+	p.calls.clear()
+
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('restore')
+
+	assert failure.value.code == 1
+	assert capsys.readouterr().err == 'restore_volume_exists\n'
+	assert p.host.records() == records
+	assert p.volumes == {'c0app-second-data': b'preexisting-data'}
+	assert not list(p.host.state.glob('custom-app-restored-*.json'))
+	assert all(c[:3] in (['podman', 'volume', 'exists'], ['systemctl', '--user', 'is-active']) for c in p.calls)
+
+
 def test_corrupt_archive_rejected_before_any_volume_change(platform):
 	p = platform
 	p.host.deploy(manifest())
@@ -616,6 +713,39 @@ def test_launcher_limits_mounts_and_keeps_private_values_out_of_arguments(platfo
 	p.host.quiesce('backup')
 	with pytest.raises(hosting.HostingError, match='maintenance_in_progress'):
 		p.host.launch('first')
+
+
+def test_start_command_reports_missing_registered_data(platform, custom_app_cli, capsys):
+	p = platform
+	p.host.deploy(manifest(hostname='first.example.org'))
+	p.routes.clear()
+	p.volumes.clear()
+	p.calls.clear()
+
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('start', 'first')
+
+	assert failure.value.code == 1
+	assert capsys.readouterr().err == 'registered_volume_unavailable\n'
+	assert not p.routes and not p.running and not p.enabled
+	assert not any(c[:3] == ['systemctl', '--user', 'start'] for c in p.calls)
+
+
+def test_launcher_refuses_missing_registered_data(platform, monkeypatch, custom_app_cli, capsys):
+	from io import BytesIO
+	p = platform
+	p.host.deploy(manifest())
+	p.volumes.clear()
+	monkeypatch.setattr(hosting.urllib.request, 'build_opener', lambda *args: SimpleNamespace(open=lambda *a, **kw: BytesIO(b'{"status":"ok","service":"czero"}')))
+	commands = []
+	monkeypatch.setattr(hosting.os, 'execvp', lambda executable, command: commands.append(command))
+
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('launch', 'first')
+
+	assert failure.value.code == 1
+	assert capsys.readouterr().err == 'registered_volume_unavailable\n'
+	assert not commands and not p.volumes
 
 
 def test_recovery_waits_for_owner_then_restores_after_owner_exit(platform, monkeypatch):

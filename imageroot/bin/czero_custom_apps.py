@@ -163,6 +163,10 @@ class Host:
 	def unit(self, app):
 		return self.name(app) + '.service'
 
+	def volume_status(self, app):
+		return subprocess.run(['podman', 'volume', 'exists', self.name(app) + '-data'],
+			stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+
 	def port_pool(self):
 		path = self.state / 'custom-app-ports.json'
 		if path.exists():
@@ -292,7 +296,7 @@ class Host:
 			require(self.manifest(previous)['data_path'] == manifest['data_path'], 'data_mount_change_forbidden')
 		else:
 			require(len(self.records()) < CONTRACT['max_apps'], 'application_capacity_exceeded')
-		exists = subprocess.run(['podman', 'volume', 'exists', self.name(app) + '-data'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+		exists = self.volume_status(app)
 		require(exists == (0 if previous else 1), 'registered_volume_unavailable' if previous else 'unregistered_volume_exists')
 		private_environment = self.root / app / previous['generation'] / 'environment' if unattended else None
 		generation = self.stage(manifest, secrets_dir, private_environment=private_environment)
@@ -362,6 +366,7 @@ class Host:
 
 	def start(self, record):
 		require(record['status'] != 'removed', 'application_removed')
+		require(self.volume_status(record['id']) == 0, 'registered_volume_unavailable')
 		self.route(record, self.manifest(record))
 		run('systemctl', '--user', 'start', self.unit(record['id']))
 		if not self.ready(record):
@@ -540,6 +545,16 @@ class Host:
 				self.generate(record)
 		run('systemctl', '--user', 'daemon-reload')
 
+	def restore_volume_imported(self, item, receipt):
+		if receipt.exists():
+			require(read_json(receipt) == item, 'restore_receipt_mismatch')
+			require(self.volume_status(item['id']) == 0, 'registered_volume_unavailable')
+			return True
+		status = self.volume_status(item['id'])
+		require(status != 0, 'restore_volume_exists')
+		require(status == 1, 'restore_volume_unavailable')
+		return False
+
 	def restore(self):
 		if not self.exports.exists():
 			require(not self.records(), 'custom_application_archives_missing')
@@ -554,16 +569,16 @@ class Host:
 			record = records[identifier(item['id'])]
 			require(item['generation'] == record['generation'] and item['image'] == self.manifest(record)['image'], 'backup_manifest_mismatch')
 			require(digest(self.exports / (item['id'] + '.tar')) == item['sha256'], 'backup_checksum_mismatch')
+		targets = [(item, self.state / ('custom-app-restored-' + item['id'] + '.json'))
+			for item in inventory['applications']]
+		# Reject a known conflict anywhere in the inventory before allocating ports or importing.
+		for item, receipt in targets:
+			self.restore_volume_imported(item, receipt)
 		ports = self.port_pool()
-		for index, item in enumerate(inventory['applications']):
+		for index, (item, receipt) in enumerate(targets):
 			app = item['id']
 			record = records[app]
-			receipt = self.state / ('custom-app-restored-' + app + '.json')
-			if receipt.exists():
-				require(read_json(receipt) == item, 'restore_receipt_mismatch')
-			else:
-				exists = subprocess.run(['podman', 'volume', 'exists', self.name(app) + '-data'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
-				require(exists == 1, 'restore_volume_exists')
+			if not self.restore_volume_imported(item, receipt):
 				run('podman', 'volume', 'create', self.name(app) + '-data')
 				run('podman', 'volume', 'import', self.name(app) + '-data', str(self.exports / (app + '.tar')))
 				save(receipt, item)
@@ -609,6 +624,8 @@ class Host:
 			'--stop-timeout=' + str(manifest['shutdown_seconds']), '--publish=127.0.0.1:' + str(record['port']) + ':' + str(manifest['http_port']),
 			'--volume=' + self.name(app) + '-data:' + manifest['data_path'] + ':Z',
 			'--env-file=' + str(self.root / app / record['generation'] / 'environment'), manifest['image']]
+		# Podman can still create a named volume if it disappears after this check.
+		require(self.volume_status(app) == 0, 'registered_volume_unavailable')
 		os.execvp(command[0], command)
 
 
