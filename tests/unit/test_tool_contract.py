@@ -56,3 +56,67 @@ def test_unreviewed_tools_keep_conservative_hints_and_fresh_metadata():
     first['destructiveHint'] = True
     assert annotations_for({'name':'get_profile', 'read_only':True})['destructiveHint'] is False
     assert operation == {'name':'future_operation','read_only':False}
+
+
+def test_legacy_space_projection_checks_optional_personal_policy():
+    boolean = {'type':'boolean', 'default':False}
+    operation = {'name':'spaces_create',
+        'input_schema': {'type':'object', 'properties':{'data':{'$ref':'#/$defs/SpaceCreate'}},
+            '$defs':{'SpaceCreate':{'type':'object', 'properties':{
+                'readable_by_all':deepcopy(boolean)}}}},
+        'output_schema': {'type':'object', 'properties':{
+            'readable_by_all':deepcopy(boolean), 'personal':deepcopy(boolean)}}}
+    projected = contract.legacy_space_audience(operation)
+    assert projected['input_schema']['$defs']['SpaceCreate']['properties'] == {}
+    assert projected['output_schema']['properties'] == {}
+    assert 'personal' in operation['output_schema']['properties']
+
+    for changed in ('missing', 'required', 'default', 'numeric_default', 'type'):
+        invalid = deepcopy(operation)
+        output = invalid['output_schema']
+        if changed == 'missing':
+            del output['properties']['personal']
+        elif changed == 'required':
+            output['required'] = ['personal']
+        elif changed == 'default':
+            output['properties']['personal']['default'] = True
+        elif changed == 'numeric_default':
+            output['properties']['personal']['default'] = 0
+        else:
+            output['properties']['personal']['type'] = 'string'
+        with pytest.raises(AssertionError):
+            contract.legacy_space_audience(invalid)
+
+    invalid = deepcopy(operation)
+    invalid['input_schema']['properties']['readable_by_all'] = deepcopy(boolean)
+    with pytest.raises(AssertionError):
+        contract.legacy_space_audience(invalid)
+
+
+def test_legacy_space_list_projection_keeps_fields_on_space_view():
+    boolean = {'type':'boolean', 'default':False}
+    operation = {'name':'spaces_list',
+        'input_schema': {'type':'object', 'properties':{}},
+        'output_schema': {'type':'object', 'properties':{'spaces':{'type':'array'}},
+            '$defs':{'SpaceView':{'type':'object', 'properties':{
+                'readable_by_all':deepcopy(boolean), 'personal':deepcopy(boolean)}}}}}
+    projected = contract.legacy_space_audience(operation)
+    assert projected['output_schema']['$defs']['SpaceView']['properties'] == {}
+    assert set(operation['output_schema']['$defs']['SpaceView']['properties']) == {
+        'readable_by_all', 'personal'}
+
+    for changed in ('move_personal', 'duplicate_audience', 'numeric_default', 'wrapper_personal'):
+        invalid = deepcopy(operation)
+        output = invalid['output_schema']
+        view = output['$defs']['SpaceView']['properties']
+        if changed == 'move_personal':
+            output['properties']['personal'] = view.pop('personal')
+        elif changed == 'duplicate_audience':
+            del view['personal']
+            output['properties']['readable_by_all'] = deepcopy(boolean)
+        elif changed == 'numeric_default':
+            view['personal']['default'] = 0
+        else:
+            output['properties']['personal'] = deepcopy(boolean)
+        with pytest.raises(AssertionError):
+            contract.legacy_space_audience(invalid)

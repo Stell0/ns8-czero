@@ -114,21 +114,38 @@ def route_contract(schema):
 
 
 def legacy_space_audience(operation):
-    """Check the additive Boolean contract before comparing older frozen schemas."""
+    """Check additive space visibility fields before comparing older frozen schemas."""
     projected = deepcopy(operation)
-    def strip(schema, creating=False):
-        found = 0
-        for shape in [schema, *schema.get('$defs', {}).values()]:
-            properties = shape.get('properties', {})
-            if 'readable_by_all' not in properties:
-                continue
-            field = properties.pop('readable_by_all')
-            assert structural_schema(field) == {'type': 'boolean', 'default': False}
-            assert 'readable_by_all' not in shape.get('required', [])
-            found += 1
-        return found
-    assert strip(projected['input_schema'], True) == (1 if operation['name'] == 'spaces_create' else 0)
-    assert strip(projected['output_schema']) == 1
+    name = operation['name']
+    assert name in ('spaces_list', 'spaces_get', 'spaces_create')
+
+    def shapes(schema):
+        return [schema, *schema.get('$defs', {}).values()]
+
+    def remove_optional_boolean(shape, field_name):
+        assert field_name not in shape.get('required', [])
+        assert field_name in shape.get('properties', {})
+        field = shape['properties'].pop(field_name)
+        assert field.get('default') is False
+        assert structural_schema(field) == {'type': 'boolean', 'default': False}
+
+    input_schema = projected['input_schema']
+    assert all('personal' not in shape.get('properties', {}) for shape in shapes(input_schema))
+    if name == 'spaces_create':
+        create_shape = input_schema['$defs']['SpaceCreate']
+        assert all('readable_by_all' not in shape.get('properties', {})
+            for shape in shapes(input_schema) if shape is not create_shape)
+        remove_optional_boolean(create_shape, 'readable_by_all')
+    else:
+        assert all('readable_by_all' not in shape.get('properties', {})
+            for shape in shapes(input_schema))
+
+    output_schema = projected['output_schema']
+    output_shape = output_schema['$defs']['SpaceView'] if name == 'spaces_list' else output_schema
+    assert all(not {'readable_by_all', 'personal'} & shape.get('properties', {}).keys()
+        for shape in shapes(output_schema) if shape is not output_shape)
+    remove_optional_boolean(output_shape, 'readable_by_all')
+    remove_optional_boolean(output_shape, 'personal')
     return projected
 
 
