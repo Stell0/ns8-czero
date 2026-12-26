@@ -110,4 +110,6 @@ configured application hostname.
 
 Use **Administration → Spaces** to choose **All signed-in users** or **Selected people**. The first grants baseline Read for the whole space, including sources, originals and attachments, to current and future admitted users. Individual grants add permissions; removing a grant does not remove baseline Read. Existing protected spaces remain restricted after migration. Shared retains its existing role policy. Restricting an audience disconnects affected connections and revokes their API keys; reopening the space does not revive those credentials.
 
+Personal spaces have a fixed access policy. In other protected spaces, each person's workspace role caps the grant options. Administrators can remove a stored grant after a person's workspace role is removed.
+
 Client discovery has no installation switch. Upgrading or restoring an old disabled installation enables self-service Read; explicit account blocks and disabled applications remain enforced. Applications requesting Read alongside Write or Manage can proceed with Read, then obtain additional permissions through the existing administrator workflow and fresh consent.

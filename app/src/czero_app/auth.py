@@ -305,15 +305,26 @@ def install_auth_routes(app: FastAPI, auth: AppAuth | None, base_path: str) -> t
         return result
 
     @app.get("/api/v1/access/accounts")
-    def accounts(limit: int = 100, context: RequestAccess = Depends(read_context)):
+    def accounts(limit: int = 100, page_size: int | None = None, after: UUID | None = None,
+                 context: RequestAccess = Depends(read_context)):
         if context.scopes is not None and 'c0:admin' not in context.scopes:
             raise PermissionDenied()
+        access = configured().access
         try:
-            return {"accounts": configured().access.list_accounts(context.actor, limit=limit)}
+            if page_size is not None:
+                page_accounts = getattr(access, 'page_accounts', None)
+                if page_accounts is None:
+                    access.list_accounts(context.actor, limit=1)
+                    raise HTTPException(501, 'space_directory_core_upgrade_required')
+                return page_accounts(context.actor, limit=page_size, after=after)
+            if after is not None:
+                raise ValueError('invalid_cursor')
+            return {"accounts": access.list_accounts(context.actor, limit=limit)}
         except PermissionDenied:
             raise
-        except ValueError:
-            raise HTTPException(422, "invalid_limit") from None
+        except ValueError as error:
+            raise HTTPException(422, 'invalid_cursor' if str(error) == 'invalid_cursor'
+                                else 'invalid_limit') from None
 
     @app.put("/api/v1/access/accounts/{account_id}", status_code=204)
     def change_role(account_id: UUID, data: RoleUpdate, context: RequestAccess = Depends(write_context)):

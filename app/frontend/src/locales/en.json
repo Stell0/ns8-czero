@@ -536,6 +536,8 @@
     "audience": "Who can read",
     "audienceHelp": "All signed-in users can read the whole space, including sources and attachments. Individual grants add permissions; they cannot remove this Read access. Restricting the audience disconnects affected application connections.",
     "saveAudience": "Save audience",
+    "personalSpacePolicy": "Personal spaces have a fixed access policy.",
+    "spaceDirectoryLimited": "Showing the first 1,000 people. The full directory requires a newer version of C0 Core.",
     "audienceReason": "You can read this space because it is available to all signed-in users."
   },
   "tables": {

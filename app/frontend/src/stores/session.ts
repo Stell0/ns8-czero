@@ -14,6 +14,7 @@ export interface Space {
   name: string
   shared: boolean
   readable_by_all: boolean
+  personal?: boolean
   role: 'reader' | 'editor' | 'admin'
   revision: number
 }

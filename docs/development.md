@@ -171,6 +171,16 @@ remain distinct. Person-role selectors use one cumulative choice: **Read**,
 **Read and write**, or **Read, write and manage**. Application consent scopes are
 independent selections and do not reuse these role labels.
 
+The protected-space directory can opt into `GET /api/v1/access/accounts` with
+`page_size` from 1 to 100 and the previous page's `next_cursor` as `after`.
+The original `limit` mode keeps its username order and response shape.
+`GET /api/v1/spaces/{space_id}/grants/selected` accepts up to 100 repeated
+`account_ids` and includes revoked grant revisions for those accounts.
+Both directory operations recheck current administrative authority. With pinned
+Core 0.55.0, the new operations return `space_directory_core_upgrade_required`
+(501). The website supports the original directory on that release and identifies
+the 1,000-account limit when the result reaches it.
+
 OAuth retains verified native identity, explicit consent, S256, exact
 callback/resource/host/origin checks, bounded bodies and duplicate rejection.
 Authorization may ignore future optional fields only after full multimap validation;

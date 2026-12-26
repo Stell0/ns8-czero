@@ -11,6 +11,7 @@ from czero_core.access import AccessService
 from czero_core.database import Database
 from czero_core.identity import Actor, PermissionDenied, Role, VerifiedIdentity
 from czero_core.migrate import migrate_database
+from czero_core.operations import ScopeDenied
 
 pytestmark = pytest.mark.skipif(not os.getenv("CZERO_TEST_DATABASE_URL"), reason="isolated PostgreSQL URL required")
 
@@ -85,7 +86,27 @@ def test_reader_editor_and_forged_actor_cannot_administer(access):
             with pytest.raises(PermissionDenied):
                 service.list_accounts(actor)
             with pytest.raises(PermissionDenied):
+                service.page_accounts(actor)
+            with pytest.raises(PermissionDenied):
                 service.set_role(actor, owner.user_id, Role.ADMIN)
+
+
+def test_account_page_requires_persisted_admin_and_admin_scope(access):
+    from czero_core.api_keys import ApiKeyService
+    service, database, _ = access
+    owner = owner_actor(access)
+    with database.engine.connect() as connection:
+        shared = connection.execute(text('SELECT knowledge_space_id FROM instance_metadata')).scalar_one()
+    keys = ApiKeyService(service, client_id='fixture', client_secret='synthetic',
+                         resource='https://c0.example.test/mcp')
+    token = keys.create(owner, name='Read only', scopes={'c0:read'},
+                        space_ids=[str(shared)])['key']
+    read_only = keys.verify(token, resource=keys.resource).actor
+    with pytest.raises(ScopeDenied):
+        service.page_accounts(read_only)
+    for limit, cursor in ((0, None), (101, None), (100, ''), (100, 'invalid')):
+        with pytest.raises(ValueError):
+            service.page_accounts(owner, limit=limit, after=cursor)
 
 
 def test_revocation_rechecks_a_stale_actor_at_service_boundary(access):
