@@ -592,10 +592,12 @@ def test_event_selection_binds_risk_and_forces_manual_and_release_native(tmp_pat
         policy()['verify_gate'](proof,source,base,selection['diff_hash'],native_required=False)
         with pytest.raises(ValueError,match='full_validation_required'):
             policy()['verify_gate'](proof,source,base,selection['diff_hash'],native_required=False,require_full=True)
-        # A lowered native declaration on a sensitive diff must fail in the gate.
+        # A changed native declaration must fail before producing another proof.
+        (tmp_path/'ci-proof.json').unlink()
         selection['native_required']=True
         (tmp_path/'ci-selection.json').write_text(json.dumps(selection))
         with pytest.raises(AssertionError):runpy.run_path(str(root/'scripts/ci-gate.py'))
+        assert not (tmp_path/'ci-proof.json').exists()
 
 
 @pytest.mark.parametrize('repo,event,ref,paths,expected', [

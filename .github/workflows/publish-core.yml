@@ -126,6 +126,7 @@ jobs:
           test "$tag_commit" = "$CORE_SOURCE"
           cd dist
           sha256sum --check SHA256SUMS
+          assets=(./*.whl ./*.tar.gz SHA256SUMS)
           if ! gh release view "$CORE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             python - <<'PY'
           import os
@@ -139,12 +140,43 @@ jobs:
             gh release create "$CORE_TAG" --repo "$GITHUB_REPOSITORY" \
               --verify-tag --target "$CORE_SOURCE" --draft --latest=false \
               --title "C0 Core ${CORE_TAG#core-v}" --notes-file release-notes.md \
-              ./*.whl ./*.tar.gz SHA256SUMS
+              "${assets[@]}"
+          fi
+          release=$(gh release view "$CORE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,assets --jq '.isDraft, (.assets // [])[].name')
+          if [[ ${release%%$'\n'*} == true ]]; then
+            present=()
+            missing=()
+            patterns=()
+            for asset in "${assets[@]}"; do
+              name=${asset##*/}
+              if grep -Fxq -- "$name" <<< "$release"; then
+                present+=("$asset")
+                patterns+=(--pattern "$name")
+              else
+                missing+=("$asset")
+              fi
+            done
+            if ((${#missing[@]})); then
+              if ((${#present[@]})); then
+                draft_assets=$(mktemp -d)
+                trap 'rm -rf -- "$draft_assets"' EXIT
+                gh release download "$CORE_TAG" --repo "$GITHUB_REPOSITORY" \
+                  --dir "$draft_assets" "${patterns[@]}"
+                for asset in "${present[@]}"; do
+                  cmp -- "$asset" "$draft_assets/${asset##*/}"
+                done
+              fi
+              draft=$(gh release view "$CORE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+              test "$draft" = true
+              gh release upload "$CORE_TAG" --repo "$GITHUB_REPOSITORY" "${missing[@]}"
+            fi
           fi
           # Never clobber a version. Replays must match every published byte.
           gh release download "$CORE_TAG" --repo "$GITHUB_REPOSITORY" --dir ../published
           cmp SHA256SUMS ../published/SHA256SUMS
           (cd ../published && sha256sum --check SHA256SUMS)
-          if [[ $(gh release view "$CORE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft) == true ]]; then
+          draft=$(gh release view "$CORE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+          if [[ $draft == true ]]; then
             gh release edit "$CORE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
           fi

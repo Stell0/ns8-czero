@@ -16,7 +16,8 @@ assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() 
 actual = classify_source(base, source, pr=selection.get('pr_number') is not None)
 assert actual['diff_hash'] == selection['diff_hash'] and actual['kind'] == selection['kind']
 assert selection['policy_version'] == POLICY_VERSION
-assert all(selection[key] == actual[key] for key in ('native_required', 'native_reason', 'pytest', 'node', 'vue', 'feedback'))
+if any(selection[key] != actual[key] for key in ('native_required', 'native_reason', 'pytest', 'node', 'vue', 'feedback')):
+    raise AssertionError
 expected_mode = validation_mode(actual['kind'], actual['feedback'], selection['event'], selection['draft'],
                                 native_required=actual['native_required'])
 ref = os.environ.get('GITHUB_REF', '')
