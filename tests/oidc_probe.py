@@ -103,7 +103,13 @@ class Browser:
         assert status == 200, "Provider logout confirmation failed"
         status, _, _ = self.api("/api/v1/me")
         assert status == 401, "Logged-out session remains usable"
-        status, body, _ = self.request("/auth/login")
+        # Reuse the same cookie jar through the website's fresh sign-in form
+        # so a revoked C0 cookie does not prevent the provider SSO control.
+        status, body, _ = self.request("/auth/sign-in")
+        assert status == 200, "C0 sign-in form unavailable after logout"
+        boot = json.loads(body.decode().split('<script id="c0-boot" type="application/json">')[1].split('</script>')[0])
+        status, body, _ = self.request("/auth/sign-in", urlencode({"intent": boot["intent"]}).encode(), headers={
+            "Origin": self.origin, "Content-Type": "application/x-www-form-urlencoded"})
         form = LoginForm()
         form.feed(body.decode())
         assert status == 200 and form.action, "Provider SSO session survived logout"

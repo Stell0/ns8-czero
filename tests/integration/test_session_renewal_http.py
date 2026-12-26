@@ -132,8 +132,12 @@ def renewing_app(monkeypatch, request):
     database.close()
 
 
-async def login(client, state):
-    started = await client.get('/auth/login')
+async def login(client, state, *, fresh=False):
+    if fresh:
+        from test_auth_http import begin_website_sign_in
+        started = await begin_website_sign_in(client, ORIGIN)
+    else:
+        started = await client.get('/auth/login')
     assert started.status_code == 302
     fields = parse_qs(urlsplit(started.headers['location']).query)
     assert fields['scope'] == ['openid profile']

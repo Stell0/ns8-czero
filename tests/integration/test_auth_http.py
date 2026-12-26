@@ -209,6 +209,71 @@ def test_browser_cookie_flags_callback_logout_and_csrf(application):
     asyncio.run(check())
 
 
+async def begin_website_sign_in(browser, origin, base_path=''):
+    page = await browser.get(base_path + '/auth/sign-in')
+    assert page.status_code == 200
+    boot = json.loads(page.text.split('<script id="c0-boot" type="application/json">')[1].split('</script>')[0])
+    started = await browser.post(base_path + '/auth/sign-in', headers={'Origin': origin}, data={'intent': boot['intent']})
+    assert started.status_code == 302
+    return started
+
+
+@pytest.mark.parametrize('base_path', ['', '/czero/czero900'])
+def test_delayed_logout_response_preserves_a_new_sign_in(application, base_path):
+    async def check():
+        from czero_app.main import create_app
+
+        app, _, _, _, database, _ = application
+        if base_path:
+            app = create_app('czero900', Path(__file__).resolve().parents[2] / 'app/frontend/dist',
+                             base_path, database, auth=app.state.auth)
+        committed, release = asyncio.Event(), asyncio.Event()
+        logout_path = base_path + '/auth/logout'
+        me_path = base_path + '/api/v1/me'
+
+        async def hold_logout_headers(scope, receive, send):
+            async def hold(message):
+                if message['type'] == 'http.response.start' and message['status'] == 200:
+                    committed.set()
+                    await release.wait()
+                await send(message)
+            await app(scope, receive, hold if scope['path'] == logout_path else send)
+
+        async def sign_in(browser):
+            started = await begin_website_sign_in(browser, ORIGIN, base_path)
+            state = parse_qs(urlsplit(started.headers['location']).query)['state'][0]
+            callback = await browser.get(base_path + '/auth/callback', params={'state': state, 'code': 'unit-only-code'})
+            assert callback.status_code == 302 and callback.headers['location'] == base_path + '/'
+            me = await browser.get(me_path)
+            assert me.status_code == 200
+            return me.json()['csrf_token']
+
+        async with AsyncClient(transport=ASGITransport(app=hold_logout_headers), base_url=ORIGIN) as browser:
+            csrf_a = await sign_in(browser)
+            cookie_a = browser.cookies['c0_session']
+            with_cookie_a = {'Cookie': 'c0_session=' + cookie_a}
+            pending = asyncio.create_task(browser.post(logout_path, headers={'Origin': ORIGIN, 'X-C0-CSRF': csrf_a}))
+            try:
+                await asyncio.wait_for(committed.wait(), timeout=10)
+                assert (await browser.get(me_path, headers=with_cookie_a)).status_code == 401
+                csrf_b = await sign_in(browser)
+                assert csrf_b != csrf_a
+                cookie_b = browser.cookies['c0_session']
+                assert cookie_b != cookie_a
+            finally:
+                release.set()
+                logout = await pending
+
+            assert logout.status_code == 200 and logout.json()['provider_logout'] is True
+            assert logout.headers['cache-control'] == 'no-store'
+            assert (await browser.get(me_path, headers={'Cookie': 'c0_session=' + cookie_b})).status_code == 200
+            current = await browser.get(me_path)
+            assert current.status_code == 200 and current.json()['csrf_token'] == csrf_b
+            assert browser.cookies['c0_session'] == cookie_b
+            assert (await browser.get(me_path, headers=with_cookie_a)).status_code == 401
+    asyncio.run(check())
+
+
 def test_expired_cookie_session_is_rejected(application):
     async def check():
         app, _, _, _, database, issuer = application

@@ -101,9 +101,11 @@ def live(browser_database,request,monkeypatch,tmp_path):
     # provider ahead of that catch-all without replacing any C0 route.
     providers=[route for route in app.router.routes if route.path in ('/fixture-provider','/fixture-provider/logout')]
     app.router.routes[:]=providers+[route for route in app.router.routes if route not in providers]
-    delay=SimpleNamespace(id=None,captured=threading.Event(),release=threading.Event())
+    delay=SimpleNamespace(id=None,logout=False,captured=threading.Event(),release=threading.Event())
     async def delayed_app(scope,receive,send):
-        if scope['type']=='http' and delay.id and scope['path']=='/api/v1/source-documents/'+delay.id:
+        source_read = delay.id and scope.get('path')=='/api/v1/source-documents/'+delay.id
+        browser_logout = delay.logout and scope.get('path')=='/auth/logout' and scope.get('method')=='POST'
+        if scope['type']=='http' and (source_read or browser_logout):
             import asyncio
             messages=[]
             async def capture(message):messages.append(message)

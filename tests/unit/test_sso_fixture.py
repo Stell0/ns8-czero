@@ -141,6 +141,7 @@ def test_real_provider_form_decodes_html_action_and_preserves_hidden_fields():
 def test_provider_logout_relative_action_uses_provider_origin():
     Browser = runpy.run_path(str(ROOT / 'tests/oidc_probe.py'))['Browser']
     browser = Browser.__new__(Browser)
+    browser.origin = 'https://czero7.test'
     provider_logout = 'https://idp.czero.test/realms/test/logout'
     confirmation_url = 'https://idp.czero.test/realms/test/logout-confirm'
     calls = []
@@ -156,8 +157,15 @@ def test_provider_logout_relative_action_uses_provider_origin():
         calls.append(('request', path, (data, headers)))
         if path == provider_logout:
             return 200, b'<form action="/realms/test/logout-confirm"><input type="hidden" name="session_code" value="fixture"></form>', path
-        if data is not None:
-            return 200, b'<html>Application</html>', 'https://czero7.test/'
+        if path == confirmation_url:
+            assert parse_qs(data.decode('ascii')) == {'session_code': ['fixture'], 'confirmLogout': ['Logout']}
+            assert headers == {'Content-Type': 'application/x-www-form-urlencoded'}
+            return 200, b'<html>Application</html>', browser.origin + '/'
+        assert path == '/auth/sign-in'
+        if data is None:
+            return 200, b'<script id="c0-boot" type="application/json">{"intent":"fixture-intent"}</script>', browser.origin + path
+        assert data == b'intent=fixture-intent'
+        assert headers == {'Origin': browser.origin, 'Content-Type': 'application/x-www-form-urlencoded'}
         return 200, b'<form id="kc-form-login" action="/login"></form>', 'https://idp.czero.test/login'
 
     browser.api, browser.request = api, request
@@ -167,11 +175,9 @@ def test_provider_logout_relative_action_uses_provider_origin():
         ('request', provider_logout),
         ('request', confirmation_url),
         ('api', '/api/v1/me'),
-        ('request', '/auth/login'),
+        ('request', '/auth/sign-in'),
+        ('request', '/auth/sign-in'),
     ]
-    data, headers = calls[2][2]
-    assert parse_qs(data.decode('ascii')) == {'session_code': ['fixture'], 'confirmLogout': ['Logout']}
-    assert headers['Content-Type'] == 'application/x-www-form-urlencoded'
 
 
 def test_disposable_ca_is_owned_by_rootless_module_before_mount(monkeypatch, tmp_path):

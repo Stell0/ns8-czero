@@ -268,6 +268,40 @@ def test_vue_unavailable_remembered_signin_and_provider_logout(live,vue_browser)
     expect(page.get_by_role('link',name='Administration',exact=True)).to_have_count(0)
 
 
+def test_delayed_logout_keeps_new_browser_account(live,vue_browser):
+    page=vue_browser
+    page.goto(live.origin+'/account')
+    expect(page.get_by_text('member',exact=True)).to_be_visible()
+    live.delay.logout=True
+    with page.expect_request(live.origin+'/auth/logout') as posted:
+        page.get_by_role('button',name='Sign out',exact=True).click()
+    assert posted.value.method=='POST'
+    try:
+        assert live.delay.captured.wait(10)
+        assert page.request.get(live.origin+'/api/v1/me').status==401
+        page.context.clear_cookies(name='fixture_persona')
+        other=page.context.new_page()
+        try:
+            other.goto(live.origin+'/auth/sign-in')
+            other.get_by_role('button',name='Continue with NethServer',exact=True).click()
+            expect(other.get_by_role('link',name='Administration',exact=True)).to_be_visible()
+        finally:
+            other.close()
+        page.get_by_role('button',name='Reload',exact=True).click()
+        expect(page.get_by_text('owner',exact=True)).to_be_visible()
+        assert page.request.get(live.origin+'/api/v1/me').json()['username']=='owner'
+        with page.expect_response(live.origin+'/auth/logout') as late:
+            live.delay.release.set()
+        assert late.value.status==200
+        page.wait_for_load_state('networkidle')
+        assert page.url==live.origin+'/account'
+        current=page.request.get(live.origin+'/api/v1/me')
+        assert current.status==200 and current.json()['username']=='owner'
+        expect(page.get_by_text('owner',exact=True)).to_be_visible()
+    finally:
+        live.delay.release.set()
+
+
 from test_session_renewal_http import renewing_app
 
 

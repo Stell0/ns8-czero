@@ -264,8 +264,11 @@ def test_failed_public_bearer_and_mcp_requests_do_not_renew_browser(renewing_app
             assert failed.status_code>=400 and 'set-cookie' not in failed.headers
             response=await client.get('/api/v1/me')
             assert response.status_code==200 and 'Max-Age=604800' in response.headers['set-cookie']
+            cookie=client.cookies['c0_session']
             logout=await client.post('/auth/logout',headers={'Origin':ORIGIN,'X-C0-CSRF':profile['csrf_token']})
-            assert logout.status_code==200 and 'Max-Age=0' in logout.headers['set-cookie']
+            assert logout.status_code==200 and 'set-cookie' not in logout.headers
+            assert client.cookies['c0_session']==cookie
+            assert (await client.get('/api/v1/me')).status_code==401
     asyncio.run(check())
 
 

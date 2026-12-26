@@ -14,7 +14,7 @@ from czero_core.identity import PermissionDenied, Role, TokenRejected
 from czero_core.operations import ScopeDenied
 from czero_core.spaces import SpaceService
 from test_access import access, identity, owner_actor, record_unadmitted, account_named
-from test_auth_http import application, ORIGIN
+from test_auth_http import application, begin_website_sign_in, ORIGIN
 from test_knowledge_http import knowledge_http
 from test_mcp_http import transport
 
@@ -136,10 +136,12 @@ def test_browser_create_rest_mcp_logout_and_revoke(knowledge_http):
                             readback = await client.call_tool('wiki_pages_get', {'page_id':page.structured_content['id'],'space_id':shared})
                             assert not readback.is_error and 'Key-authored body' in str(readback.structured_content)
 
-            await browser.post('/auth/logout',headers=headers)
+            assert (await browser.post('/auth/logout',headers=headers)).status_code==200
+            assert (await browser.get('/api/v1/me')).status_code==401
             assert (await browser.get('/api/v1/me',headers=bearer)).status_code==200
-            # Re-enter through a fresh browser to revoke the independently held key.
-            state=parse_qs(urlsplit((await browser.get('/auth/login')).headers['location']).query)['state'][0]
+            # Start a fresh website sign-in to revoke the independently held key.
+            started=await begin_website_sign_in(browser,ORIGIN)
+            state=parse_qs(urlsplit(started.headers['location']).query)['state'][0]
             await browser.get('/auth/callback',params={'state':state,'code':'unit-only-code'})
             headers['X-C0-CSRF']=(await browser.get('/api/v1/me')).json()['csrf_token']
             assert (await browser.delete('/api/v1/api-keys/'+data['id'],headers=headers)).status_code==204
