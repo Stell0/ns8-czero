@@ -196,9 +196,19 @@ class ReportMember(LeasedRequest):
     expected_revision: int = Field(default=0,ge=0,le=2147483646)
 
 
+class FencedReportMember(ReportMember):
+    draft_generation: int | None = Field(default=None,ge=1,le=2147483647,strict=True,
+        description='Draft generation from project_report_prepare. Required after amendment.')
+
+
 class ReportFinalize(LeasedRequest):
     report_reference: str = Field(min_length=36,max_length=36)
     wiki_revision_id: str = Field(min_length=36,max_length=36)
+
+
+class FencedReportFinalize(ReportFinalize):
+    draft_generation: int | None = Field(default=None,ge=1,le=2147483647,strict=True,
+        description='Draft generation from project_report_prepare. Required after amendment.')
 
 
 class ReportDelivery(LeasedRequest):
@@ -209,6 +219,11 @@ class ReportDelivery(LeasedRequest):
     external_reference: str = Field(default='',max_length=512)
     evidence_reference: str = Field(default='',max_length=512)
     observation_source: Literal['operator_report','runner_report','sdk_simulation'] = 'runner_report'
+
+
+class FencedReportDelivery(ReportDelivery):
+    attempt_count: int | None = Field(default=None,ge=1,le=5,strict=True,
+        description='For a terminal external_result observation, use the attempt_count and report_version from its started receipt.')
 
 
 class ReportView(StrictRequest):
@@ -317,6 +332,14 @@ def install_project_routes(app, database, auth, read_context, write_context, *, 
         service = ProjectService(database, auth.access if auth else None, **options)
     app.state.projects = service
     operation = app.state.operation_catalog.bind
+
+    def report_input(method, argument, legacy, guarded):
+        handler = getattr(service, method, None)
+        return guarded if handler is not None and argument in signature(handler).parameters else legacy
+
+    member_input = report_input('set_report_member', 'draft_generation', ReportMember, FencedReportMember)
+    finalize_input = report_input('finalize_report', 'draft_generation', ReportFinalize, FencedReportFinalize)
+    delivery_input = report_input('observe_report_delivery', 'attempt_count', ReportDelivery, FencedReportDelivery)
 
     def invoke(space_id, method, actor, **arguments):
         if auth is None:
@@ -488,13 +511,13 @@ def install_project_routes(app, database, auth, read_context, write_context, *, 
 
     @app.post('/api/v1/project/reports/members',response_model=ProjectReceipt)
     @operation('project_report_member_set','Bind a result to its substantive saved report entry or explicit deferral. Core verifies actual Wiki revision, UTF-8 range and hashes. Appendices require saved references; deferred completed evidence remains due for later reporting.',Role.EDITOR,ProjectReceipt,read_only=False,space_field='space_id')
-    def report_member(data: ReportMember,space_id: UUID,context: RequestAccess=Depends(write_context)):
-        return invoke(space_id,'set_report_member',context.actor,**data.model_dump())
+    def report_member(data: member_input,space_id: UUID,context: RequestAccess=Depends(write_context)):
+        return invoke(space_id,'set_report_member',context.actor,**data.model_dump(exclude_none=True))
 
     @app.post('/api/v1/project/reports/finalize',response_model=ProjectReceipt)
     @operation('project_report_finalize','Save and read back the actual Wiki report revision after checking every completed unreported result is included or explicitly deferred. Coverage failures remain visible. SAVED proves persistence only, not external publication, notification or reading.',Role.EDITOR,ProjectReceipt,read_only=False,space_field='space_id')
-    def report_finalize(data: ReportFinalize,space_id: UUID,context: RequestAccess=Depends(write_context)):
-        return invoke(space_id,'finalize_report',context.actor,**data.model_dump())
+    def report_finalize(data: finalize_input,space_id: UUID,context: RequestAccess=Depends(write_context)):
+        return invoke(space_id,'finalize_report',context.actor,**data.model_dump(exclude_none=True))
 
     @app.get('/api/v1/project/reports',response_model=ReportView)
     @operation('project_report_get','Read the exact local-date report or latest saved daily/weekly report with a pinned Wiki identity that may expire, bounded membership and independent delivery observations. Follow pagination before claiming complete membership.',Role.READER,ReportView,space_field='space_id')
@@ -503,8 +526,8 @@ def install_project_routes(app, database, auth, read_context, write_context, *, 
 
     @app.post('/api/v1/project/reports/delivery',response_model=ProjectReceipt)
     @operation('project_report_delivery_observe','Reserve external publication before its call, then record an attributed observed outcome with actual evidence. Unknown outcomes require reconciliation; retries reuse the saved report. Notification and human reading require separate observations and are never inferred.',Role.EDITOR,ProjectReceipt,read_only=False,space_field='space_id')
-    def report_delivery(data: ReportDelivery,space_id: UUID,context: RequestAccess=Depends(write_context)):
-        return invoke(space_id,'observe_report_delivery',context.actor,**data.model_dump())
+    def report_delivery(data: delivery_input,space_id: UUID,context: RequestAccess=Depends(write_context)):
+        return invoke(space_id,'observe_report_delivery',context.actor,**data.model_dump(exclude_none=True))
     @app.put('/api/v1/project/events',response_model=ObjectView)
     @operation('project_event_set','Save a versioned project calendar event or bounded recurring refresh definition. Dates are distinct from source publication/retrieval. No investigation or ongoing scope is authorized merely by saving an event.',Role.EDITOR,ObjectView,read_only=False,space_field='space_id')
     def event_set(data: EventSet,space_id: UUID,context: RequestAccess=Depends(write_context)):

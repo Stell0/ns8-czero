@@ -11,6 +11,15 @@ from .project_workflows import data_of,digest,receipt
 from .receipts import snapshot
 
 
+def draft_precondition(generation):
+    # Omit an absent argument from the fingerprint so existing receipts replay.
+    if generation is None:
+        return {}
+    if type(generation) is not int or not 1<=generation<=2147483647:
+        raise ValueError('invalid_report_draft_generation')
+    return {'draft_generation':generation}
+
+
 class ProjectReports:
     def _report_context(self,connection,run,report_type,local_date):
         if report_type not in ('daily','weekly'):raise ValueError('invalid_report_type')
@@ -84,12 +93,19 @@ class ProjectReports:
         if len(entry.strip())<8:raise ValueError('report_entry_is_not_substantive')
         return wiki,digest(entry)
 
-    def set_report_member(self,actor,lease,report_reference,data,*,expected_revision=0,idempotency_key):
+    def _check_draft_generation(self,report,generation):
+        # A legacy fresh command has an unambiguous target only before amendment.
+        if report['draft_generation']!=(1 if generation is None else generation):
+            raise self.conflict()
+
+    def set_report_member(self,actor,lease,report_reference,data,*,expected_revision=0,draft_generation=None,idempotency_key):
         data=validate_record(REPORT_MEMBER_INPUT,bounded_json(data))
         if type(expected_revision) is not int or expected_revision<0:raise ValueError('invalid_revision')
-        payload=dict(report_reference=report_reference,data=data,expected_revision=expected_revision)
+        payload=dict(report_reference=report_reference,data=data,expected_revision=expected_revision,
+            **draft_precondition(draft_generation))
         def execute(connection,current,run_row):
             header=self._report_owned(connection,run_row['data'],report_reference);report=header['data']
+            self._check_draft_generation(report,draft_generation)
             result=self._project_resource(connection,'result_v1',data['result_reference'])
             if result['data']['local_date']>report['local_date']:raise ValueError('result_outside_report_cycle')
             if data['disposition']=='included':self._result_ready(connection,result,current=False)
@@ -149,10 +165,13 @@ class ProjectReports:
         if self._wiki_project_marker(wiki).get('report_reference')!=str(row['id']):raise ValueError('wiki_report_binding_missing')
         return values
 
-    def finalize_report(self,actor,lease,report_reference,wiki_revision_id,*,idempotency_key):
+    def finalize_report(self,actor,lease,report_reference,wiki_revision_id,*,draft_generation=None,idempotency_key):
+        payload=dict(report_reference=report_reference,wiki_revision_id=wiki_revision_id,**draft_precondition(draft_generation))
         def execute(connection,current,run_row):
             previous=self._project_resource(connection,'report_v1',report_reference);report=data_of(previous)
+            self._check_draft_generation(report,draft_generation)
             if not report['draft_open']:
+                self._report_context(connection,run_row['data'],report['report_type'],report['local_date'])
                 if report['wiki_revision_id']!=wiki_revision_id:raise self.conflict()
                 self._saved_report(connection,previous)
                 return receipt('SAVED','report_already_verified',previous)
@@ -190,7 +209,7 @@ class ProjectReports:
             history=self._save(connection,current,'report_history_v1',report['report_id']+':'+str(report['current_version']),report)
             self._saved_report(connection,saved)
             return receipt('SAVED','report_saved_and_verified',saved,history)
-        return self._workflow_mutate(actor,'report_finalize',{'report_reference':report_reference,'wiki_revision_id':wiki_revision_id},idempotency_key,lease,execute)
+        return self._workflow_mutate(actor,'report_finalize',payload,idempotency_key,lease,execute)
 
     def get_report(self,actor,report_type='daily',*,local_date='',limit=50,offset=0):
         if report_type not in ('daily','weekly'):raise ValueError('invalid_report_type')
@@ -220,17 +239,22 @@ class ProjectReports:
             return snapshot({'report':public(row),'members':[public(member) for member in members[:limit]],
                 'more':len(members)>limit,'deliveries':[public(item) for item in deliveries]})
 
-    def observe_report_delivery(self,actor,lease,report_reference,channel,state,*,report_version=None,
+    def observe_report_delivery(self,actor,lease,report_reference,channel,state,*,report_version=None,attempt_count=None,
             external_reference='',evidence_reference='',observation_source='runner_report',idempotency_key):
         if report_version is not None and (type(report_version) is not int or report_version<1):
             raise ValueError('invalid_report_version')
         if channel not in ('external_result','notification','human_read') or state not in ('started','succeeded','failed','uncertain'):
             raise ValueError('invalid_delivery_observation')
+        if attempt_count is not None and (type(attempt_count) is not int or not 1<=attempt_count<=5
+                or channel!='external_result' or state=='started'):
+            raise ValueError('invalid_report_attempt_count')
         if observation_source not in ('operator_report','runner_report','sdk_simulation'):raise ValueError('invalid_observation_source')
         if any(type(value) is not str or len(value)>512 for value in (external_reference,evidence_reference)):
             raise ValueError('invalid_delivery_reference')
         payload=dict(report_reference=report_reference,channel=channel,state=state,report_version=report_version,
             external_reference=external_reference,evidence_reference=evidence_reference,observation_source=observation_source)
+        if attempt_count is not None:
+            payload['attempt_count']=attempt_count
         def execute(connection,current,run_row):
             run=run_row['data']
             if run['workflow_type']!='report_publication':raise ValueError('delivery_requires_publication_run')
@@ -248,11 +272,16 @@ class ProjectReports:
                 attempts=(previous['data']['attempt_count'] if previous else 0)+1
             else:
                 if not evidence_reference.strip() or not external_reference.strip():raise ValueError('delivery_observation_requires_evidence')
-                if channel=='external_result' and (not previous or previous['data']['state'] not in ('started','uncertain')):
-                    if previous and previous['data']['state']=='succeeded' and state=='succeeded' and previous['data']['external_reference']==external_reference:
-                        return receipt('SAVED','report_publication_already_observed',previous)
-                    raise self.conflict()
                 attempts=previous['data']['attempt_count'] if previous else 0
+                if channel=='external_result':
+                    if (report_version is None and report['current_version']!=1
+                            or attempts!=(1 if attempt_count is None else attempt_count)):
+                        raise self.conflict()
+                    old=previous['data']
+                    if old['state']=='succeeded' and state=='succeeded' and old['external_reference']==external_reference:
+                        return receipt('SAVED','report_publication_already_observed',previous)
+                    if old['state'] not in ('started','uncertain'):
+                        raise self.conflict()
             retry=(self.clock()+timedelta(seconds=min(3600,30*2**max(0,attempts-1)))).isoformat() if state=='failed' else ''
             values={'report_reference':report_reference,'report_version':report['current_version'],'content_hash':report['content_hash'],
                 'channel':channel,'state':state,'attempt_count':attempts,'retry_after':retry,'run_id':run['run_id'],

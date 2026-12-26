@@ -88,3 +88,107 @@ def test_report_cli_conflicting_dry_run_apply_stops_before_auth_or_network(tmp_p
         'project_space_id':str(uuid4()),'sources':[]}))
     args=SimpleNamespace(group='project',operation='report',config=config,dry_run=True,apply=True,input=tmp_path/'input.json')
     with pytest.raises(C0Error,match='explicit_report_plan_and_apply'):run(args,client_factory=lambda *_:pytest.fail('Network must not run'))
+
+
+def test_amended_draft_fence_through_sdk_and_rest(sample_connection,knowledge_http,monkeypatch):
+    import asyncio
+    from httpx import ASGITransport, AsyncClient
+    from test_auth_http import ORIGIN
+
+    config,_=sample_connection
+    client,_=setup(config)
+    def call(name,**values):
+        return client.call(name,data={**values,'idempotency_key':uuid4().hex})
+    def claim(workflow_type,**values):
+        run=call('project_run_claim',workflow_type=workflow_type,lease_owner='fake-worker',config_version=2,**values)
+        return run['records'][0]['data']
+    try:
+        daily=claim('daily')
+        run=claim('report_publication',cycle_key='report')
+        lease={key:run[key] for key in ('run_id','lease_owner','fencing_generation')}
+        prepared=call('project_report_prepare',lease=lease,report_type='daily')['records'][0]
+        wiki=call('wiki_pages_create',slug='reports/abandoned',title='Abandoned report',body='# Old draft',
+            metadata={'c0_project':{'project_id':client.space_id,'report_reference':prepared['id'],'language':'en'}})
+        current=call('project_report_prepare',lease=lease,report_type='daily',amend=True,
+            expected_revision=prepared['revision'])['records'][0]
+        request={'lease':lease,'report_reference':prepared['id'],'wiki_revision_id':wiki['content']['id']}
+
+        async def post_report(operation,body):
+            app,owner,*_=knowledge_http
+            async with AsyncClient(transport=ASGITransport(app=app),base_url=ORIGIN,
+                                   headers={'Authorization':'Bearer '+owner}) as rest:
+                return await rest.post('/api/v1/project/reports/'+operation,params={'space_id':client.space_id},
+                    json={**body,'idempotency_key':uuid4().hex})
+
+        late=asyncio.run(post_report('finalize',request))
+        assert late.status_code==409 and late.json()['detail']=='project_conflict'
+        with pytest.raises(C0Error):
+            call('project_report_finalize',**request,draft_generation=prepared['data']['draft_generation'])
+        seen=[]
+        original=client.call
+        def observe(name,**values):
+            if name=='project_report_finalize':
+                seen.append(values['data']['draft_generation'])
+            return original(name,**values)
+        monkeypatch.setattr(client,'call',observe)
+        view=save_report(client,{'lease':lease,'report_type':'daily','local_date':daily['local_cycle_date'],
+            'sections':['Synthetic current draft.' for _ in range(9)],'entries':[]})
+        assert seen==[current['data']['draft_generation']]
+        assert view['report']['data']['wiki_revision_id']!=wiki['content']['id']
+
+        delivery={'lease':lease,'report_reference':prepared['id'],'channel':'external_result'}
+        started=call('project_report_delivery_observe',**delivery,state='started')['records'][0]['data']
+        outcome={**delivery,'state':'succeeded','report_version':started['report_version'],
+            'external_reference':'synthetic:published','evidence_reference':'synthetic:readback'}
+        wrong=asyncio.run(post_report('delivery',{**outcome,'attempt_count':started['attempt_count']+1}))
+        assert wrong.status_code==409 and wrong.json()['detail']=='project_conflict'
+        actual=asyncio.run(post_report('delivery',{**outcome,'attempt_count':started['attempt_count']}))
+        assert actual.status_code==200 and actual.json()['outcome']=='report_delivery_succeeded'
+    finally:
+        client.close()
+
+
+def test_sdk_rejects_replayed_prepare_after_amendment(sample_connection,knowledge_http,monkeypatch):
+    config,_=sample_connection
+    client,_=setup(config)
+    def call(name,**values):
+        return client.call(name,data={**values,'idempotency_key':uuid4().hex})
+    def claim(workflow_type,**values):
+        return call('project_run_claim',workflow_type=workflow_type,lease_owner='fake-worker',config_version=2,
+            **values)['records'][0]['data']
+    try:
+        daily=claim('daily')
+        run=claim('report_publication',cycle_key='report')
+        lease={key:run[key] for key in ('run_id','lease_owner','fencing_generation')}
+        plan={'lease':lease,'report_type':'daily','local_date':daily['local_cycle_date'],
+            'sections':['Synthetic abandoned draft.' for _ in range(9)],'entries':[]}
+        original=client.call
+        lost=[]
+        def lose_prepare(name,**values):
+            response=original(name,**values)
+            if name=='project_report_prepare':
+                lost.append(response['records'][0])
+                raise C0Error('synthetic:lost-prepare')
+            return response
+        with monkeypatch.context() as patch:
+            patch.setattr(client,'call',lose_prepare)
+            with pytest.raises(C0Error,match='lost-prepare'):
+                save_report(client,plan)
+        [prior]=lost
+        current=call('project_report_prepare',lease=lease,report_type='daily',amend=True,
+            expected_revision=prior['revision'])['records'][0]
+        writes=[]
+        def observe(name,**values):
+            if name in ('wiki_pages_upsert','project_report_member_set','project_report_finalize'):
+                writes.append(name)
+            return original(name,**values)
+        monkeypatch.setattr(client,'call',observe)
+        with pytest.raises(C0Error) as failed:
+            save_report(client,plan)
+        assert writes==[]
+        assert str(failed.value)=='report_draft_generation_conflict'
+        unchanged=client.call('project_record_get',kind='report_v1',identity='daily:'+daily['local_cycle_date'])
+        assert unchanged['revision']==current['revision']
+        assert unchanged['data']==current['data']
+    finally:
+        client.close()
