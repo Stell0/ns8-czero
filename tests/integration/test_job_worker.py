@@ -12,7 +12,7 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 
 from czero_core.jobs import Handler, Registry
-from czero_core.worker import JobTimedOut, Worker, WORKER_LOCK
+from czero_core.worker import JobTimedOut, Worker, WorkerInterrupted, WORKER_LOCK
 from test_job_services import service, access
 
 pytestmark=pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'),reason='isolated PostgreSQL required')
@@ -85,6 +85,95 @@ def test_timeout_rolls_back_effects_and_records_terminal_attempt(effects):
     assert find_job(queue,owner,job)['state']=='failed'
     with queue.database.engine.connect() as c:
         assert c.execute(text('SELECT count(*) FROM c0_worker_effects')).scalar_one()==0
+
+
+@pytest.mark.parametrize(('failure', 'code'), [
+    ('callback', 'handler_failed'),
+    ('statement_timeout', 'handler_failed'),
+    ('deadline', 'timeout'),
+])
+def test_source_sweep_failure_rolls_back_and_leaves_ready_jobs_eligible(effects, caplog, failure, code):
+    queue, owner = effects
+    attempts = 0
+
+    def sweep(connection, payload):
+        nonlocal attempts
+        attempts += 1
+        assert payload == {'version_id': '00000000-0000-0000-0000-000000000000'}
+        result = write_effect(connection, payload)
+        if attempts == 1:
+            if failure == 'callback':
+                raise ValueError('private sweep detail')
+            if failure == 'statement_timeout':
+                connection.execute(text("SET LOCAL statement_timeout = '50ms'"))
+                connection.execute(text('SELECT pg_sleep(1) /* private sweep detail */'))
+            else:
+                time.sleep(2)
+        return result
+
+    queue.registry.register(Handler('source.cleanup', sweep, timeout_seconds=1))
+    waiting = queue.enqueue(owner, 'health', {}, 'waiting-after-sweep-failure')
+    worker = Worker(queue.database, queue.registry)
+
+    assert worker.tick() == 1
+    assert find_job(queue, owner, waiting)['state'] == 'succeeded'
+    assert [run['state'] for run in queue.job_runs(owner, waiting['id'])] == ['succeeded']
+    with queue.database.engine.connect() as connection:
+        assert connection.execute(text('SELECT count(*) FROM c0_worker_effects')).scalar_one() == 0
+    assert attempts == 1
+    assert [record.getMessage() for record in caplog.records if record.name == 'czero.worker'] == [
+        f'C0 source sweep failed ({code})',
+    ]
+    assert 'private sweep detail' not in caplog.text
+
+    assert worker.tick() == 0
+    assert attempts == 2
+    with queue.database.engine.connect() as connection:
+        assert connection.execute(text('SELECT count(*) FROM c0_worker_effects')).scalar_one() == 1
+
+
+@pytest.mark.parametrize('fatal', ['interrupt', 'session_loss'])
+def test_source_sweep_stops_tick_on_interruption_or_session_loss(effects, caplog, fatal):
+    queue, owner = effects
+    started = False
+    replacement_checkouts = []
+
+    def sweep(connection, payload):
+        nonlocal started
+        result = write_effect(connection, payload)
+        if not started:
+            started = True
+            if fatal == 'interrupt':
+                raise WorkerInterrupted()
+            connection.connection.driver_connection.close()
+            connection.execute(text('SELECT 1'))
+        return result
+
+    def record_checkout(*args):
+        if started:
+            replacement_checkouts.append(True)
+
+    queue.registry.register(Handler('source.cleanup', sweep))
+    waiting = queue.enqueue(owner, 'health', {}, 'waiting-after-sweep-stops')
+    worker = Worker(queue.database, queue.registry)
+    event.listen(queue.database.engine, 'checkout', record_checkout)
+    try:
+        with pytest.raises(WorkerInterrupted if fatal == 'interrupt' else DBAPIError) as error:
+            worker.tick()
+        if fatal == 'session_loss':
+            assert error.value.connection_invalidated
+    finally:
+        event.remove(queue.database.engine, 'checkout', record_checkout)
+
+    assert not replacement_checkouts
+    assert find_job(queue, owner, waiting)['state'] == 'queued'
+    assert queue.job_runs(owner, waiting['id']) == []
+    assert 'C0 source sweep failed' not in caplog.text
+    with queue.database.engine.connect() as connection:
+        assert connection.execute(text('SELECT count(*) FROM c0_worker_effects')).scalar_one() == 0
+
+    assert worker.tick() == 1
+    assert find_job(queue, owner, waiting)['state'] == 'succeeded'
 
 
 def test_post_commit_timeout_does_not_requeue_committed_effects(effects,monkeypatch):

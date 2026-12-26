@@ -159,6 +159,12 @@ scripts outside this package. Optional providers do not determine authorization;
 text search remains independent of inference. Generative operations stay outside
 the runtime.
 
+The worker runs the registered source sweep in its own transaction before
+claiming jobs. A recoverable failure rolls back the sweep's database changes,
+logs `C0 source sweep failed` with a bounded reason in `czero.worker`, and leaves
+ready jobs eligible within the tick budget. The next tick retries the sweep.
+Interruption or loss of the locked database session ends the tick.
+
 ## Knowledge compilation
 
 `CompilationService` supplies disabled-by-default, space-scoped policy, metadata-only proposals, exact original bindings, dependencies, actor-bound run fences and persisted budgets. `CompilationPlans` composes existing knowledge operations for bounded source-backed validation, atomic publication and fresh readback. Discovery and semantic-review services coordinate incremental assessments. These services never call a model or install a scheduler; external agents supply evidence analysis and plans.
