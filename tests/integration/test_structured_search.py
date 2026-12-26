@@ -225,6 +225,7 @@ def test_archive_and_utc_filters_are_explicit_and_combined(sources, structured):
     result = service.search(wiki[1], query, filters=StructuredFilters(**filters, archive='archived'))
     assert len(result['hits']) == 1 and result['hits'][0]['citation']['deleted']
     assert result['hits'][0]['verification']['status'] == 'verified'
+    assert len(service.search(wiki[1], query, filters=StructuredFilters(**filters, archive='all'))['hits']) == 1
     assert service.search(wiki[1], query, filters=StructuredFilters(**{**filters, 'observed_from': '2026-10-17T22:00:01Z', 'observed_to': None}, archive='all'))['hits'] == []
 
 

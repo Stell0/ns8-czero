@@ -37,6 +37,9 @@ cannot advance successful completion. Existing documents are replaced only throu
 the normal staged complete-document pipeline. Manually edited/deleted sources
 cause a conflict rather than being overwritten. Remote disappearance never deletes
 stored evidence. Run receipts contain metadata and hashes, never fetched bodies.
+When extraction cannot complete, GitHub and HTML-only website runs
+stop with a failure. **Update now** can recollect those items using the same
+source IDs, including after failed staging has been cleaned up.
 Extraction rechecks the saved authority at final publication, including the
 parallel parser path. Stopping updates retires unpublished replacements and keeps
 the previous complete document. Explicit resumption fetches fresh content while
@@ -95,8 +98,9 @@ selection. Run **Update now**, inspect **Recent runs**, and
 open the completed documents. An HTML listing without an extractable article
 can still supply approved PDF links. The run records the HTML failure and
 publishes any complete attachments. A partial run records unresolved reasons. A
-completed run covers the recorded frontier under the saved definition. Coverage
-depends on what the publisher exposes through the selected website paths.
+resumed traversal carries unresolved extraction failures forward until it
+finishes. A completed run covers the recorded frontier under the saved definition.
+Coverage depends on what the publisher exposes through the selected website paths.
 
 Collection is serial. Each batch uses the existing website limits of up to
 20 items, 30 HTTP requests, three redirects per request and 2 MiB per file.

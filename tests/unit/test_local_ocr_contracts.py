@@ -29,3 +29,14 @@ def test_tsv_confidence_is_observed_and_invalid_output_cannot_succeed():
     assert (body,confidence,words)==('café',95.5,1)
     with pytest.raises(ExtractionError): _tsv(header.encode())
     with pytest.raises(ExtractionError): _tsv((header+'5\t1\t1\t1\t1\t1\t0\t0\t5\t5\tnan\twrong\n').encode())
+
+
+def test_tsv_preserves_literal_punctuation_and_line_breaks():
+    header = 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n'
+    rows = (
+        '5\t1\t1\t1\t1\t1\t0\t0\t5\t5\t93\t"quoted"\n'
+        '5\t1\t1\t1\t1\t2\t0\t0\t5\t5\t94\t"across\n'
+        '5\t1\t1\t1\t1\t3\t0\t0\t5\t5\t95\twords"\n'
+        '5\t1\t1\t1\t2\t1\t0\t5\t5\t5\t96\t"next"\n'
+    )
+    assert _tsv((header + rows).encode()) == ('"quoted" "across words"\n"next"', 94.5, 4)

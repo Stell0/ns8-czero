@@ -9,7 +9,7 @@ import re
 from tempfile import NamedTemporaryFile
 
 from sqlalchemy import text
-from .automatic_sources import UpdateConflict, UpdateNotFound
+from .automatic_sources import ATTACHMENT_CHECKPOINT, UpdateConflict, UpdateNotFound
 from .drive_sources import DriveAudienceChanged
 from .identity import PermissionDenied
 from .source_collectors import attachment_key, collect, strong_etag
@@ -17,7 +17,6 @@ from .source_http import CollectionError
 from .current_content import content_lock, retire_versions
 from .extraction import ExtractionError, MAX_TEXT_BYTES, MAX_PDF_BYTES, chunks, extract_isolated
 from .sources import SourceConflict, SourceNotFound, _publish_extracted
-from .spaces import hold_authority
 
 
 DRIVE_FILENAMES = {'text/markdown':'source.md','text/plain':'source.txt','application/pdf':'source.pdf'}
@@ -115,16 +114,25 @@ class SourceUpdater:
         sources=self.sources.in_space(row['space_id'])
         drive = None
         collect_attachments = row['kind'] == 'website' and bool(row['config'].get('attachments'))
+        collect_plain = row['kind'] in ('github', 'website') and not collect_attachments
         page_queue = collect_attachments and row['config']['attachments'].get('page_queue', False)
         progress = row['diagnostics']
         awaiting = row['cursor'].get('awaiting_publication', {})
+        # A plain run saved by an older worker has a frontier but no stage IDs.
+        legacy_batch = 'collection_complete' in row['cursor'] and 'awaiting_publication' not in row['cursor']
+        retryable_versions = set()
+        failed_stages = {}
+        restart_collection = False
         try:
             handoff = None
             # Finish extraction from the preceding batch before advancing collection.
-            with service.database.engine.begin() as c:
-                hold_authority(c);content_lock(c);service.fenced(c,row)
+            with service.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as c, c.begin():
+                content_lock(c)
+                service.fenced(c, row)
                 pending=c.execute(text('''SELECT i.*,v.state,v.media_type,v.error_code,v.original_present,v.size_bytes,v.generation,v.job_id,v.content_hash AS version_content_hash,s.revision,s.current_version_id,s.metadata AS source_metadata,
-                        j.state AS job_state,r.state AS extraction_state,r.error_code AS extraction_error
+                        j.state AS job_state,r.state AS extraction_state,r.error_code AS extraction_error,
+                        r.revision AS extraction_revision,
+                        r.state IN ('extracting','assembling') AND r.expires_at>clock_timestamp() AS extraction_active
                     FROM c0_automatic_source_items i
                     LEFT JOIN c0_source_versions v ON v.id=i.version_id AND v.source_id=i.source_id
                     JOIN c0_sources s ON s.id=i.source_id
@@ -140,14 +148,33 @@ class SourceUpdater:
                             raise UpdateConflict('source_changed')
                         continue
                     if old['state'] is None:
-                        if not collect_attachments or old['version_id'] == old['current_version_id']:
+                        if old['version_id'] == old['current_version_id']:
                             raise UpdateConflict('source_changed')
+                        if not collect_attachments and (not collect_plain or not c.execute(text('''
+                            SELECT 1 FROM c0_content_tombstones WHERE space_id=:space AND kind='source_version'
+                                AND id=:version AND resource_id=:source
+                            '''), {'space': row['space_id'], 'version': old['version_id'],
+                                   'source': old['source_id']}).scalar_one_or_none()):
+                            raise UpdateConflict('source_changed')
+                    if old['state'] == 'queued' and old['extraction_active']:
+                        service._finish(c, row, 'pending', cursor=row['cursor'])
+                        return 1
                     if collect_attachments and terminal_failure(old):
                         if version_id in awaiting:
                             record(progress, awaiting[version_id], 'failed')
                             reason = old['error_code'] or old['extraction_error'] or (
                                 'staging_expired' if old['state'] is None else 'source_extraction_failed')
                             record(progress, 'reasons', reason)
+                    elif collect_plain and old['state'] != 'ready' and (
+                            terminal_failure(old) or old['job_state'] not in ('queued', 'running')):
+                        if old['version_id'] == old['current_version_id']:
+                            raise UpdateConflict('source_changed')
+                        if version_id in awaiting or legacy_batch:
+                            if not row['cursor'].get('resuming_failed_run'):
+                                raise CollectionError('source_extraction_failed')
+                            # The inherited frontier already crossed this item.
+                            restart_collection = True
+                        retryable_versions.add(old['version_id'])
                     elif old['state'] == 'failed':
                         raise CollectionError('source_extraction_failed')
                     elif old['state'] != 'ready':
@@ -159,14 +186,27 @@ class SourceUpdater:
                         return 1
                     elif old['current_version_id'] != old['version_id']:
                         raise UpdateConflict('source_changed')
-                    elif version_id in awaiting:
+                    elif collect_attachments and version_id in awaiting:
                         record(progress, awaiting[version_id], 'published')
-                if handoff is None:
-                    row['cursor'].pop('awaiting_publication', None)
-                    if collect_attachments and awaiting:
-                        save_progress(c, row, progress)
-                        c.execute(text("UPDATE c0_source_update_runs SET cursor=CAST(:cursor AS jsonb) WHERE id=:id"),
-                                  {'id': row['run_id'], 'cursor': json.dumps(row['cursor'])})
+                    if old['state'] in ('queued', 'failed'):
+                        failed_stages[old['version_id']] = (old['state'], old['generation'], old['extraction_revision'])
+                if handoff is None and collect_attachments:
+                    if row['cursor'] and row['cursor'].get(ATTACHMENT_CHECKPOINT) != str(row['run_id']):
+                        # Older workers could move the frontier without its diagnostics.
+                        c.execute(text("UPDATE c0_source_update_runs SET cursor='{}',diagnostics='{}',processed=0 WHERE id=:id"),
+                                  {'id': row['run_id']})
+                        row['cursor'], progress, row['processed'] = {}, {}, 0
+                    else:
+                        row['cursor'].pop('awaiting_publication', None)
+                        if awaiting:
+                            save_progress(c, row, progress)
+                            c.execute(text("UPDATE c0_source_update_runs SET cursor=CAST(:cursor AS jsonb) WHERE id=:id"),
+                                      {'id': row['run_id'], 'cursor': json.dumps(row['cursor'])})
+                if collect_plain:
+                    if restart_collection:
+                        row['cursor'] = {}
+                    else:
+                        row['cursor'].pop('resuming_failed_run', None)
                 if row['kind'] == 'google_drive':
                     drive = service._drive_worker_binding(c, row)
                 if handoff is None and row['cursor'].get('collection_complete'):
@@ -213,8 +253,23 @@ class SourceUpdater:
                 queue = self._queue()
                 queue_available = queue is not None and queue.enabled
             if row['processed']+len(items)>10000:raise CollectionError('source_run_item_limit')
-            with service.database.engine.begin() as c:
-                hold_authority(c);content_lock(c);service.fenced(c,row)
+            with service.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as c, c.begin():
+                content_lock(c)
+                service.fenced(c, row)
+                if failed_stages:
+                    # A retry started during collection may already have published.
+                    stages = c.execute(text('''SELECT v.id,v.state,v.generation,r.revision AS extraction_revision,
+                        v.state='queued' AND (j.state IN ('queued','running') OR
+                            (r.state IN ('extracting','assembling') AND r.expires_at>clock_timestamp())) AS active
+                        FROM c0_source_versions v LEFT JOIN c0_jobs j ON j.id=v.job_id
+                        LEFT JOIN c0_extraction_runs r ON r.version_id=v.id AND r.processing_generation=v.generation
+                        WHERE v.space_id=:space AND v.id=ANY(CAST(:ids AS uuid[]))
+                        '''), {'space': row['space_id'], 'ids': list(failed_stages)}).mappings().all()
+                    if len(stages) != len(failed_stages) or any(
+                            stage['active'] or failed_stages[stage['id']] != (
+                                stage['state'], stage['generation'], stage['extraction_revision']) for stage in stages):
+                        service._finish(c, row, 'pending', cursor=row['cursor'])
+                        return 1
                 awaiting = {}
                 previous = {old['external_key']: old for old in pending}
                 for item in items:
@@ -261,7 +316,10 @@ class SourceUpdater:
                                     WHERE definition_id=:id AND external_key=:key'''),
                                     {'id': row['id'], 'key': item['key'], 'version': current['version_id'], 'hash': digest})
                                 continue
-                        if old['content_hash'] == digest and not reindex:
+                        if old['version_id'] in retryable_versions and old['version_id'] != saved['current_version_id']:
+                            # Reconsider the complete fetched item, even if its failed bytes are unchanged.
+                            retire_versions(c, [old['version_id']])
+                        elif old['content_hash'] == digest and not reindex:
                             if collect_attachments:
                                 old_status = previous[old['external_key']]
                                 if terminal_failure(old_status):
@@ -309,7 +367,7 @@ class SourceUpdater:
                             marker['_automatic_attachment_queue'] = True
                         c.execute(text("UPDATE c0_source_versions SET publication_metadata=CAST(publication_metadata AS jsonb) || CAST(:marker AS jsonb) WHERE id=:id"),
                                   {'id': version['id'], 'marker': json.dumps(marker)})
-                        if collect_attachments:
+                        if collect_attachments or collect_plain:
                             awaiting[str(version['id'])] = kind
                     elif collect_attachments and old and terminal_failure(previous[old['external_key']]):
                         # The remote server reverted to the still-current complete bytes.
@@ -328,8 +386,10 @@ class SourceUpdater:
                         if result['state'] != 'ready':
                             raise UpdateConflict('source_changed')
                 cursor={**cursor,'collection_complete':complete}
-                if collect_attachments:
+                if collect_attachments or collect_plain:
                     cursor['awaiting_publication'] = awaiting
+                if collect_attachments:
+                    cursor[ATTACHMENT_CHECKPOINT] = str(row['run_id'])
                     progress['pending'] = len(awaiting) + sum(len(cursor.get(key, ()))
                         for key in ('attachment_pending','pending','inventories'))
                     pdf = progress.setdefault('pdf', {})
@@ -443,6 +503,6 @@ class SourceUpdater:
     def _fail(self,row,state,code,retry_after=''):
         with self.definitions.database.engine.begin() as c:
             c.execute(text('SELECT id FROM c0_automatic_sources WHERE id=:id FOR UPDATE'), {'id':row['id']})
-            current=c.execute(text('SELECT lease,state,lease_until>clock_timestamp() AS lease_current FROM c0_source_update_runs WHERE id=:id FOR UPDATE'),{'id':row['run_id']}).mappings().one_or_none()
+            current=c.execute(text('SELECT lease,state,cursor,lease_until>clock_timestamp() AS lease_current FROM c0_source_update_runs WHERE id=:id FOR UPDATE'),{'id':row['run_id']}).mappings().one_or_none()
             if current and current['state']=='running' and current['lease']==row['lease'] and current['lease_current']:
-                self.definitions._finish(c,row,state,code,retry_after=retry_after)
+                self.definitions._finish(c,row,state,code,cursor=current['cursor'],retry_after=retry_after)

@@ -1,12 +1,16 @@
 # Copyright (C) 2026 C0 contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 import json,os
+from types import SimpleNamespace
 import httpx2
 import pytest
 from sqlalchemy import text
+from czero_core.current_content import ContentSuperseded
+from czero_core.embeddings import EmbeddingStore
 from czero_core.providers import SystemOneClient,ScorerSettings
 from czero_core.retrieval import SearchService,SearchLimits
 from czero_core.knowledge import KnowledgeService
+from czero_core.structured import StructuredFilters, StructuredSearchService
 from test_embeddings import indexed,search,wiki,sources,access
 from test_wiki import create_page,create_entity
 
@@ -46,6 +50,61 @@ def test_embedding_missing_rate_limit_and_model_mismatch_preserve_text_results(i
         store.client._transport=httpx2.MockTransport(lambda _:response)
         fallback=service.search(wiki[1],'alpha',mode='hybrid')
         assert fallback['hits']==before and fallback['retrieval_method']=='text' and fallback['fallback_reason']==reason
+
+
+@pytest.mark.parametrize('mode', ['semantic', 'hybrid'])
+@pytest.mark.parametrize('structured', [False, True])
+@pytest.mark.parametrize('scorer_mode', ['rerank', 'filter'])
+def test_wiki_replacement_after_semantic_selection(indexed, monkeypatch, mode, structured, scorer_mode):
+    store, _, _ = indexed
+    recorded = []
+
+    def score(query, candidates):
+        assert store.database.engine.pool.checkedout() == 0
+        recorded.extend(candidate['text'] for candidate in candidates)
+        return {'scores': {candidate['id']: float('Replacement' in candidate['text']) for candidate in candidates},
+                'usage': {}, 'truncated_candidates': 0}
+
+    scorer = SimpleNamespace(score=score, settings=SimpleNamespace(threshold=.5))
+    scorer_options = {'scorer': scorer, 'scorer_mode': scorer_mode}
+    service, wiki = configured(indexed, **scorer_options)
+    pages, actor, *_ = wiki
+    page = create_page(wiki, body='Initial vehicle evidence')
+    with store.database.engine.begin() as connection:
+        store._index_batch(connection)
+    if structured:
+        service = StructuredSearchService(store.database, pages.access, embedding_client=store.client, **scorer_options)
+        options = {'filters': StructuredFilters(categories=['wiki'])}
+    else:
+        options = {'kind': 'wiki'}
+    query = 'automobile'
+    assert service.search(actor, query, mode='text', rerank='off', **options)['hits'] == []
+    assert service.search(actor, query, mode=mode, rerank='off', **options)['hits'][0]['id'] == page['content']['id']
+
+    nearest = EmbeddingStore.nearest
+    published = []
+
+    def publish_after_selection(self, connection, *args, **kwargs):
+        rows = nearest(self, connection, *args, **kwargs)
+        if not published:
+            assert rows and rows[0]['wiki_chunk_id'] is not None
+            published.append(pages.update_page(actor, page['id'], page['title'], 'Replacement vehicle evidence',
+                expected_revision=1, idempotency_key='semantic-replacement'))
+        return rows
+
+    monkeypatch.setattr(EmbeddingStore, 'nearest', publish_after_selection)
+    with pytest.raises(ContentSuperseded):
+        service.search(actor, query, mode=mode, **options)
+    assert recorded == []
+
+    with store.database.engine.begin() as connection:
+        store._index_batch(connection)
+    current = service.search(actor, query, mode=mode, **options)
+    assert current['fallback_reasons'] == []
+    assert current['retrieval_method'] == f'{mode}+{scorer_mode}'
+    assert current['hits'][0]['id'] == published[0]['content']['id']
+    assert current['hits'][0]['excerpt'] == 'Replacement vehicle evidence'
+    assert recorded == [page['title'] + '\nReplacement vehicle evidence']
 
 
 @pytest.mark.parametrize('model',['gpt-6-luna'])

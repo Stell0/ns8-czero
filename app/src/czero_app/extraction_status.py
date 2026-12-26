@@ -7,6 +7,7 @@ from czero_core.extraction import ExtractionError
 from czero_core.identity import PermissionDenied
 from czero_core.sources import SourceConflict, SourceNotFound
 from czero_app.auth import RequestAccess
+from czero_app.extraction_worker import configured_queue_limit
 
 
 class Revision(BaseModel):
@@ -23,7 +24,8 @@ def install(app,auth,sources,read_context,write_context):
     if not hasattr(sources,'reindex'): return
     from czero_core.extraction_queue import ExtractionQueue
     options = {'pdf_access': sources.pdf_access} if hasattr(sources, 'retry_pdf') else {}
-    queue=ExtractionQueue(sources.database,sources.access,sources.originals,**options)
+    queue=ExtractionQueue(sources.database,sources.access,sources.originals,
+                          max_queued_units=configured_queue_limit(),**options)
     app.state.extraction_queue=queue
     def selected(space_id): return queue.in_space(space_id) if space_id is not None else queue
     def invoke(operation,*args,**kwargs):
@@ -36,6 +38,7 @@ def install(app,auth,sources,read_context,write_context):
         except ValueError as error:
             code=str(error)
             if code=='content_superseded': raise HTTPException(410,code) from None
+            if code=='extraction_queue_full': raise HTTPException(503,code) from None
             allowed={'staging_expired','original_unavailable','managed_source_reindex'}
             raise HTTPException(422,code if code in allowed else 'invalid_extraction_request') from None
 

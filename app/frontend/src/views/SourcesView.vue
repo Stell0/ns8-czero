@@ -46,7 +46,7 @@ const query = computed(() => String(route.query.query || ''))
 const filter = ref(query.value),
   upload = ref(false),
   replacement = ref<Source>(),
-  confirm = ref(false)
+  confirmRevision = ref<number>()
 const reviewVersion = ref<Version>()
 const list = useResource(
   () => `sources:${offset.value}`,
@@ -150,9 +150,11 @@ const versions = useResource(
 )
 interface Progress {
   version_id: string
+  generation: number
   state: string
   error_code: string | null
   current_available: boolean
+  can_retry_version?: boolean
   run: {
     id: string
     state: string
@@ -168,20 +170,50 @@ const progress = useResource(
   () => request<Progress>(`sources/${sourceId.value}/extraction`),
   () => !!sourceId.value,
 )
+const exactSelection = computed(() =>
+  ['version', 'reference', 'revision_id'].some(
+    (key) => route.query[key] !== undefined,
+  ),
+)
+function matchesViewedVersion(versionId?: string) {
+  const viewed = document.data.value
+  return (
+    !!viewed &&
+    !viewed.multipart &&
+    (!exactSelection.value || (!!versionId && versionId === viewed.revision_id))
+  )
+}
+const viewedProgress = computed(() =>
+  matchesViewedVersion(progress.data.value?.version_id)
+    ? progress.data.value
+    : undefined,
+)
 const extractionFailure = computed(() => {
   const viewed = document.data.value
   if (!viewed || viewed.multipart) return
-  const current = progress.data.value
-  const exact =
-    route.query.version || route.query.reference || route.query.revision_id
-  if (current && (!exact || current.version_id === viewed.revision_id)) {
+  const current = viewedProgress.value
+  if (current) {
     return current.state === 'failed'
       ? current.error_code || viewed.error_code || ''
       : undefined
   }
   return viewed.error_code || undefined
 })
-const latest = computed(() => versions.data.value?.versions[0])
+const recoveryVersion = computed(() => {
+  const latest = versions.data.value?.versions[0]
+  const current = progress.data.value
+  if (
+    !session.canWrite ||
+    !latest ||
+    source.data.value?.id !== latest.source_id ||
+    !matchesViewedVersion(latest.id) ||
+    (current?.version_id &&
+      (latest.id !== current.version_id ||
+        latest.generation !== current.generation))
+  )
+    return undefined
+  return latest
+})
 const needsPdfReview = computed(() =>
   [
     'encrypted_pdf',
@@ -189,24 +221,25 @@ const needsPdfReview = computed(() =>
     'pdf_password_incorrect',
     'pdf_extraction_approval_required',
     'pdf_unlock_unavailable',
-  ].includes(latest.value?.error_code || progress.data.value?.error_code || ''),
+  ].includes(
+    recoveryVersion.value?.error_code || viewedProgress.value?.error_code || '',
+  ),
 )
 const retryable = computed(() => {
-  const current = progress.data.value
-  if (
-    !latest.value?.original_present ||
-    (current?.version_id && latest.value.id !== current.version_id)
-  )
-    return false
-  if (current?.run) {
+  const version = recoveryVersion.value
+  const current = viewedProgress.value
+  if (!version?.original_present) return false
+  if (current?.error_code === 'staging_expired')
     return (
-      current.run.state === 'failed' &&
-      current.run.failed > 0 &&
-      current.error_code !== 'staging_expired'
+      current.state === 'failed' &&
+      current.can_retry_version === true &&
+      current.generation === version.generation
     )
+  if (current?.run) {
+    return current.run.state === 'failed' && current.run.failed > 0
   }
   return (
-    latest.value.state === 'failed' &&
+    version.state === 'failed' &&
     ![
       'unsupported_scan',
       'no_text',
@@ -214,15 +247,50 @@ const retryable = computed(() => {
       'too_large',
       'extraction_units_disabled',
       'extraction_manifest_exceeds_queue_limit',
-    ].includes(latest.value.error_code || '')
+    ].includes(version.error_code || '')
   )
 })
+const cancellable = computed(() => {
+  const run = viewedProgress.value?.run
+  return (
+    !!recoveryVersion.value &&
+    !!run &&
+    !['ready', 'superseded', 'failed'].includes(run.state)
+  )
+})
+const reprocessable = computed(
+  () =>
+    // Reindex selects the live original. Publication can change it without a new source revision.
+    !exactSelection.value &&
+    !!viewedProgress.value &&
+    !!recoveryVersion.value?.original_present &&
+    recoveryVersion.value.state === 'ready',
+)
+const reprocessConfirmed = computed(
+  () =>
+    reprocessable.value &&
+    confirmRevision.value !== undefined &&
+    confirmRevision.value === source.data.value?.revision,
+)
+function canRetryPdf() {
+  const selected = recoveryVersion.value
+  const captured = reviewVersion.value
+  return (
+    !!selected &&
+    !!captured &&
+    retryable.value &&
+    needsPdfReview.value &&
+    selected.id === captured.id &&
+    selected.generation === captured.generation
+  )
+}
 const replay = new ReplayIdentity()
 watch([() => route.fullPath, () => session.generation], () => {
   closeUpload()
-  confirm.value = false
+  confirmRevision.value = undefined
   reviewVersion.value = undefined
   replay.clear()
+  recovery.reset()
 })
 function closeUpload() {
   upload.value = false
@@ -244,28 +312,33 @@ async function retryQueued() {
 }
 const recovery = useMutation({
   mutation: async (action: 'reprocess' | 'retry' | 'cancel') => {
-    const run = progress.data.value?.run
+    const version = recoveryVersion.value
+    if (!version) return
+    const current = viewedProgress.value
+    const run = current?.run
     let path: string, data: object
     if (action === 'reprocess') {
+      if (!reprocessConfirmed.value) return
       path = `sources/${sourceId.value}/reindex`
       data = {
-        expected_revision: source.data.value?.revision,
+        expected_revision: confirmRevision.value,
       }
-    } else if (
-      run &&
-      !(
-        action === 'retry' &&
-        progress.data.value?.error_code === 'staging_expired'
-      )
-    ) {
+    } else if (action === 'cancel') {
+      if (!cancellable.value || !run) return
       path = `extraction-runs/${run.id}/${action}`
-      data = {
-        expected_revision: run.revision,
-      }
+      data = { expected_revision: run.revision }
     } else {
-      path = `source-versions/${latest.value?.id}/retry`
-      data = { expected_generation: latest.value?.generation }
+      if (!retryable.value || needsPdfReview.value) return
+      if (run && current?.error_code !== 'staging_expired') {
+        path = `extraction-runs/${run.id}/retry`
+        data = { expected_revision: run.revision }
+      } else {
+        path = `source-versions/${version.id}/retry`
+        data = { expected_generation: version.generation }
+      }
     }
+    const routePath = route.fullPath
+    const generation = session.generation
     await request(path, {
       method: 'POST',
       data:
@@ -274,8 +347,10 @@ const recovery = useMutation({
           ? replay.data(path, data)
           : data,
     })
+    if (routePath !== route.fullPath || generation !== session.generation)
+      return
     replay.clear()
-    confirm.value = false
+    confirmRevision.value = undefined
     await reload()
   },
 })
@@ -296,8 +371,7 @@ async function poll() {
       session.ready &&
       id.value &&
       !window.document.hidden &&
-      !route.query.version &&
-      !route.query.revision_id &&
+      !exactSelection.value &&
       [progress.data.value?.state, document.data.value?.state].some((state) =>
         ['queued', 'processing', 'retrying', 'incomplete'].includes(
           state || '',
@@ -516,20 +590,25 @@ async function uploaded(version: Version) {
     >
       <template v-if="document.data.value">
         <h2 class="text-2xl font-medium">{{ document.data.value.title }}</h2>
-        <div v-if="progress.data.value" role="status" class="space-y-2">
+        <div v-if="viewedProgress" role="status" class="space-y-2">
           <p>
             {{
               t(
-                `sources.states.${progress.data.value.state}`,
+                `sources.states.${viewedProgress.state}`,
                 t('sources.states.incomplete'),
               )
             }}
           </p>
-          <p v-if="progress.data.value.run">
+          <p
+            v-if="
+              viewedProgress.run &&
+              viewedProgress.error_code !== 'staging_expired'
+            "
+          >
             {{
               t('sources.units', {
-                completed: progress.data.value.run.completed,
-                total: progress.data.value.run.expected_units,
+                completed: viewedProgress.run.completed,
+                total: viewedProgress.run.expected_units,
               })
             }}
           </p>
@@ -548,10 +627,8 @@ async function uploaded(version: Version) {
         />
         <NeInlineNotification
           v-if="
-            progress.data.value?.current_available &&
-            ['queued', 'processing', 'retrying'].includes(
-              progress.data.value.state,
-            )
+            viewedProgress?.current_available &&
+            ['queued', 'processing', 'retrying'].includes(viewedProgress.state)
           "
           kind="info"
           :title="t('sources.progress')"
@@ -559,31 +636,22 @@ async function uploaded(version: Version) {
         />
         <NeProgressBar
           v-if="
-            progress.data.value?.run &&
-            !['ready', 'failed', 'cancelled'].includes(
-              progress.data.value.state,
-            )
+            viewedProgress?.run &&
+            !['ready', 'failed', 'cancelled'].includes(viewedProgress.state)
           "
           :label="t('sources.progress')"
           :progress="
             Math.round(
-              (100 * progress.data.value.run.completed) /
-                (progress.data.value.run.expected_units || 1),
+              (100 * viewedProgress.run.completed) /
+                (viewedProgress.run.expected_units || 1),
             )
           "
         />
-        <div
-          v-if="session.canWrite && source.data.value"
-          class="flex flex-wrap gap-3"
-        >
+        <div v-if="recoveryVersion" class="flex flex-wrap gap-3">
           <NeButton
-            v-if="
-              progress.data.value &&
-              latest?.original_present &&
-              latest.state === 'ready'
-            "
+            v-if="reprocessable"
             kind="secondary"
-            @click="confirm = true"
+            @click="confirmRevision = source.data.value?.revision"
             >{{ t('sources.reprocess') }}</NeButton
           >
           <NeButton
@@ -593,7 +661,7 @@ async function uploaded(version: Version) {
             :disabled="recovery.isLoading.value"
             @click="
               needsPdfReview
-                ? (reviewVersion = latest)
+                ? (reviewVersion = recoveryVersion)
                 : recovery.mutate('retry')
             "
             >{{
@@ -601,12 +669,7 @@ async function uploaded(version: Version) {
             }}</NeButton
           >
           <NeButton
-            v-if="
-              progress.data.value?.run &&
-              !['ready', 'superseded', 'failed'].includes(
-                progress.data.value.run.state,
-              )
-            "
+            v-if="cancellable"
             kind="tertiary"
             :loading="recovery.isLoading.value"
             :disabled="recovery.isLoading.value"
@@ -615,7 +678,7 @@ async function uploaded(version: Version) {
           >
         </div>
         <ErrorNotice
-          v-if="recovery.error.value"
+          v-if="recoveryVersion && recovery.error.value"
           :error="recovery.error.value"
         />
         <SourceDocument
@@ -631,21 +694,22 @@ async function uploaded(version: Version) {
       @uploaded="uploaded"
     />
     <PdfRetry
-      v-if="reviewVersion && session.canWrite"
+      v-if="reviewVersion && canRetryPdf()"
       :version="reviewVersion"
       :title="source.data.value?.title || ''"
+      :can-retry="canRetryPdf"
       @close="reviewVersion = undefined"
       @queued="retryQueued"
     />
     <NeModal
-      :visible="confirm"
+      :visible="reprocessConfirmed"
       :title="t('sources.reprocess')"
       :primary-label="t('sources.reprocess')"
       :cancel-label="t('common.cancel')"
       :close-aria-label="t('common.close')"
       :primary-button-loading="recovery.isLoading.value"
       :primary-button-disabled="recovery.isLoading.value"
-      @close="confirm = false"
+      @close="confirmRevision = undefined"
       @primary-click="recovery.mutate('reprocess')"
       ><p>{{ t('sources.confirmReprocess') }}</p></NeModal
     >

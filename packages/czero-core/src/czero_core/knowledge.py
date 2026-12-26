@@ -10,7 +10,7 @@ from sqlalchemy import bindparam, text
 from .spaces import content_row
 from .object_schema import name
 from .objects import page
-from .sources import SourceService, SourceNotFound, _metadata, _uuid
+from .sources import SourceService, SourceNotFound, _CURRENT_CITATIONS_SQL, _metadata, _uuid
 from .wiki import WikiService, KnowledgeConflict, KnowledgeNotFound, _view
 
 _LINKS = {'object': ('c0_objects', 'object_id'), 'page': ('c0_wiki_pages', 'page_id'),
@@ -111,13 +111,36 @@ class KnowledgeService(WikiService):
             'valid_to': valid_to.isoformat() if valid_to else None}, idempotency_key, execute)
 
     def get_claim(self, actor, claim_id):
-        with self.database.engine.connect() as connection:
-            self._authorize(connection, actor)
-            row = self._claim(connection, claim_id)
-            links = connection.execute(text('SELECT chunk_id,unavailable FROM c0_evidence_links WHERE space_id=:space AND claim_id=:id ORDER BY chunk_id'), {'space': self._space(connection), 'id': row['id']}).mappings().all()
-            evidence=[{'chunk_id':link['chunk_id'],'status':'superseded','body':None} if link['unavailable'] else
-                SourceService._citation(connection,link['chunk_id'],space_id=self._space(connection)) for link in links]
-            return _view({**row,'evidence':evidence})
+        with self.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as connection:
+            current = self._authorize(connection, actor)
+            # Keep claim state and citations in one statement after the authority lock.
+            rows = connection.execute(text(f'''SELECT claim.*, link.chunk_id AS evidence_chunk_id,
+                link.unavailable AS evidence_unavailable, row_to_json(citation) AS evidence_citation
+                FROM c0_claims claim LEFT JOIN c0_evidence_links link
+                    ON link.space_id=claim.space_id AND link.claim_id=claim.id
+                LEFT JOIN LATERAL (
+                    {_CURRENT_CITATIONS_SQL} AND c.id=link.chunk_id AND NOT link.unavailable
+                ) citation ON TRUE
+                WHERE claim.space_id=:space AND claim.id=:id ORDER BY link.chunk_id'''),
+                {'space': current.space_id, 'id': _uuid(claim_id)}).mappings().all()
+            if not rows:
+                raise KnowledgeNotFound()
+            claim = content_row(rows[0])
+            del claim['evidence_chunk_id'], claim['evidence_unavailable'], claim['evidence_citation']
+            evidence = []
+            for row in rows:
+                chunk_id = row['evidence_chunk_id']
+                if chunk_id is None:
+                    continue
+                if row['evidence_unavailable']:
+                    evidence.append({'chunk_id': chunk_id, 'status': 'superseded', 'body': None})
+                else:
+                    if row['evidence_citation'] is None:
+                        from .current_content import check_retired
+                        check_retired(connection, current.space_id, 'chunk', chunk_id)
+                        raise SourceNotFound()
+                    evidence.append(row['evidence_citation'])
+            return _view({**claim, 'evidence': evidence})
 
     def list_claims(self, actor, *, entity_id=None, page_id=None, predicate=None, limit=50, offset=0, include_deleted=False):
         page(limit, offset)

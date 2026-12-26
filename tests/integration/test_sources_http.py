@@ -81,6 +81,80 @@ def test_signed_upload_worker_full_text_citation_search_reference_and_dedup(sour
     asyncio.run(check())
 
 
+@pytest.mark.parametrize('read', ['document', 'chunks', 'original', 'original_after_cleanup'])
+def test_exact_source_read_during_publication(source_http, monkeypatch, read):
+    from czero_core.sources import OriginalStore, SourceService
+
+    fixture, created = source_http
+    app, owner, _, _, database, *_ = fixture
+    registry = app.state.jobs.registry
+
+    async def check():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                               headers={'Authorization': 'Bearer ' + owner}) as client:
+            fields = {'title': 'Exact read fixture', 'media_type': 'text/plain', 'retain_original': 'true'}
+            endpoint = '/api/v1/sources/upload'
+            original_bytes = b'Exact original before retirement'
+            uploaded = await client.post(endpoint, data=fields, files={'file': ('evidence.txt', original_bytes)})
+            assert uploaded.status_code == 202
+            initial = uploaded.json()
+            created.append(initial['source_id'])
+            version_path = f"/api/v1/source-versions/{initial['id']}"
+            assert (await client.get(version_path + '/document')).status_code == 404
+            Worker(database, registry).tick()
+            document = await client.get(version_path + '/document')
+            document_path = f"/api/v1/documents/{document.json()['id']}/chunks"
+            paths = {'document': version_path + '/document', 'chunks': document_path,
+                     'original': version_path + '/original', 'original_after_cleanup': version_path + '/original'}
+            path = paths[read]
+            assert (await client.get(document_path, params={'offset': 1})).json() == {'chunks': []}
+            before = await client.get(path)
+            assert before.status_code == 200
+            if read == 'chunks':
+                assert before.json()['chunks'][0]['body'] == original_bytes.decode()
+            updated = await client.post(endpoint,
+                data={**fields, 'source_id': initial['source_id'], 'expected_revision': '1'},
+                files={'file': ('evidence.txt', b'New generation')})
+            assert updated.status_code == 202
+            replacement_id = updated.json()['id']
+
+            publications = []
+
+            def publish():
+                with database.engine.begin() as writer:
+                    publications.append(registry.get('source.extract').execute(writer, {'version_id': replacement_id}))
+
+            validate = SourceService._read_version
+
+            def publish_after_validation(service, connection, current, version_id):
+                validate(service, connection, current, version_id)
+                if str(version_id) == initial['id'] and not publications:
+                    publish()
+
+            check_original = OriginalStore.check
+
+            def publish_before_file_check(store, version):
+                if str(version['id']) == initial['id'] and not publications:
+                    publish()
+                    with database.engine.begin() as writer:
+                        registry.get('source.cleanup').execute(writer, {'version_id': str(UUID(int=0))})
+                    assert not store.path(initial['id']).exists()
+                return check_original(store, version)
+
+            if read == 'original_after_cleanup':
+                monkeypatch.setattr(OriginalStore, 'check', publish_before_file_check)
+            else:
+                monkeypatch.setattr(SourceService, '_read_version', publish_after_validation)
+            concurrent = await client.get(path)
+            assert len(publications) == 1
+            assert concurrent.status_code == 410 and concurrent.json()['detail'] == 'content_superseded'
+            expired = await client.get(path)
+            assert expired.status_code == 410 and expired.json()['detail'] == 'content_superseded'
+            assert (await client.get(f'/api/v1/source-versions/{replacement_id}/document')).json()['body'] == 'New generation'
+
+    asyncio.run(check())
+
+
 def test_source_roles_revocation_cookie_csrf_and_failed_original_retry(source_http):
     async def check():
         application, created = source_http

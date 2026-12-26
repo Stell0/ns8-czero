@@ -9,7 +9,11 @@ import { usePdfReview } from '../api/pdfReview'
 import ErrorNotice from './ErrorNotice.vue'
 import PdfReviewFields from './PdfReviewFields.vue'
 
-const props = defineProps<{ version: Version; title: string }>()
+const props = defineProps<{
+  version: Version
+  title: string
+  canRetry: () => boolean
+}>()
 const emit = defineEmits<{ close: []; queued: [] }>()
 const { t } = useI18n()
 const review = usePdfReview()
@@ -22,7 +26,7 @@ onBeforeUnmount(() => {
 
 const mutation = useMutation({
   mutation: async () => {
-    if (!canSubmit.value) return
+    if (!active || !props.canRetry() || !canSubmit.value) return
     try {
       await request(`source-versions/${props.version.id}/pdf-retry`, {
         method: 'POST',

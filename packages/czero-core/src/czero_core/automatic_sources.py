@@ -13,6 +13,9 @@ from .spaces import SpaceBound, hold_authority, _paging
 from .jobs import bounded_json
 
 
+ATTACHMENT_CHECKPOINT = 'attachment_progress_checkpoint'
+
+
 class UpdateConflict(ValueError):
     pass
 
@@ -208,10 +211,25 @@ class AutomaticSourceService(DriveSources, SpaceBound):
         identifier = uuid4()
         number = c.execute(text('UPDATE c0_automatic_sources SET run_number=run_number+1 WHERE id=:id AND run_number<9223372036854775807 RETURNING run_number'), {'id':row['id']}).scalar_one_or_none()
         if number is None:raise UpdateConflict('source_run_limit')
-        previous = c.execute(text("SELECT id,state,cursor FROM c0_source_update_runs WHERE definition_id=:id AND revision=:revision ORDER BY number DESC LIMIT 1"), {'id':row['id'],'revision':row['revision']}).mappings().one_or_none()
+        previous = c.execute(text("SELECT id,state,cursor,diagnostics FROM c0_source_update_runs WHERE definition_id=:id AND revision=:revision ORDER BY number DESC LIMIT 1"), {'id':row['id'],'revision':row['revision']}).mappings().one_or_none()
         cursor = previous['cursor'] if previous and previous['state'] in ('partial','failed') else {}
-        c.execute(text('INSERT INTO c0_source_update_runs(id,definition_id,number,revision,cursor) VALUES (:id,:definition,:number,:revision,CAST(:cursor AS jsonb))'),
-                  {'id': identifier, 'definition': row['id'], 'number': number, 'revision': row['revision'], 'cursor': json.dumps(cursor)})
+        diagnostics = {}
+        if cursor and row['kind'] == 'website' and row['config'].get('attachments'):
+            # A resumed frontier does not revisit reconciled extraction failures.
+            prior = previous['diagnostics']
+            if reasons := prior.get('reasons'):
+                diagnostics['reasons'] = reasons
+            for kind in ('pdf', 'html'):
+                if failed := prior.get(kind, {}).get('failed'):
+                    diagnostics[kind] = {'failed': failed}
+            if cursor.get(ATTACHMENT_CHECKPOINT) == str(previous['id']):
+                cursor = {**cursor, ATTACHMENT_CHECKPOINT: str(identifier)}
+        elif cursor and previous['state'] == 'failed' and row['kind'] in ('github', 'website'):
+            cursor = {**cursor, 'resuming_failed_run': True}
+        c.execute(text('''INSERT INTO c0_source_update_runs(id,definition_id,number,revision,cursor,diagnostics)
+            VALUES (:id,:definition,:number,:revision,CAST(:cursor AS jsonb),CAST(:diagnostics AS jsonb))'''),
+                  {'id': identifier, 'definition': row['id'], 'number': number, 'revision': row['revision'],
+                   'cursor': json.dumps(cursor), 'diagnostics': json.dumps(diagnostics)})
         if previous:
             c.execute(text("UPDATE c0_source_update_runs SET cursor='{}' WHERE id=:id"), {'id':previous['id']})
         return identifier

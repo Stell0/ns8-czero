@@ -5,6 +5,7 @@ from uuid import UUID,uuid4
 import os
 import pytest
 from httpx import ASGITransport,AsyncClient
+from sqlalchemy import text
 from czero_core.extraction_queue import ExtractionQueue
 from czero_core.worker import Worker
 from test_auth_http import application,ORIGIN
@@ -124,18 +125,154 @@ def test_actual_reader_editor_admin_cookie_csrf_and_recovery(source_http):
             assert (await client.post(path,json=payload,headers=headers)).json()==result.json()
             assert (await client.post(path,json={**payload,'private':'RAW-PRIVATE-TEST'},headers=headers)).status_code==422
             assert 'RAW-PRIVATE-TEST' not in (await client.post(path,json={'expected_revision':'RAW-PRIVATE-TEST'},headers=headers)).text
-            # Persistent role reduction wins over a captured token and cookie.
+            # Use two browsers so bearer precedence cannot mask the member cookie.
             client.headers['Authorization']='Bearer '+owner
-            await client.get('/api/v1/me',headers={'Authorization':'Bearer '+member})
+            member_headers={'Authorization':'Bearer '+member}
+            assert (await client.get('/api/v1/me',headers=member_headers)).status_code==403
             accounts=(await client.get('/api/v1/access/accounts')).json()['accounts']
             account=next(a for a in accounts if a['username']=='member')
-            assert (await client.put('/api/v1/access/accounts/'+account['id'],json={'role':'reader'})).status_code==204
+            account_path='/api/v1/access/accounts/'+account['id']
+            assert (await client.put(account_path,json={'role':'admin'})).status_code==204
+            summary_path='/api/v1/sources/'+version['source_id']+'/extraction'
+            units_path='/api/v1/extraction-runs/'+str(run['id'])+'/units'
+            async with AsyncClient(transport=ASGITransport(app=app),base_url=ORIGIN) as browser:
+                start=await browser.get('/auth/login')
+                state=parse_qs(urlsplit(start.headers['location']).query)['state'][0]
+                signed=await browser.get('/auth/callback',params={'state':state,'code':'unit-only-forbidden-code'})
+                assert signed.status_code==302
+                member_profile=(await browser.get('/api/v1/me')).json()
+                assert member_profile['id']==account['id'] and member_profile['role']=='admin'
+                assert 'Authorization' not in browser.headers
+                cookie=browser.cookies['c0_session']
+                assert (await browser.get('/api/v1/extraction-runs')).status_code==200
+                assert (await browser.get(units_path)).status_code==200
+                assert (await client.put(account_path,json={'role':'reader'})).status_code==204
+                assert (await browser.get('/api/v1/extraction-runs')).status_code==403
+                assert (await browser.get(units_path)).status_code==403
+                assert (await browser.get(summary_path)).status_code==200
+                assert (await browser.get('/api/v1/me')).json()['role']=='reader'
+                assert browser.cookies['c0_session']==cookie
             client.headers['Authorization']='Bearer '+member
-            assert (await client.get('/api/v1/sources/'+version['source_id']+'/extraction')).status_code==200
+            assert (await client.get(summary_path)).status_code==200
             assert (await client.get('/api/v1/extraction-runs')).status_code==403
             assert (await client.get('/api/v1/extraction-runs/'+str(run['id'])+'/units')).status_code==403
             assert (await client.post(path,json=payload)).status_code==403
             assert (await client.post('/api/v1/sources/'+version['source_id']+'/reindex',json={'expected_revision':1,'idempotency_key':uuid4().hex})).status_code==403
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize('abandoned', [False, True], ids=['retryable', 'retired-by-sweep'])
+def test_expired_extraction_http_restarts_from_retained_original(source_http, abandoned):
+    from czero_core.pdf_units import extract_page_isolated
+    from test_pdf_unit_pipeline import drain
+
+    async def check():
+        fixture, created = source_http
+        app, owner, member, _, database, _ = fixture
+        access = app.state.auth.access
+        owner_actor = access.resolve(app.state.auth.oidc.verify_access_token(owner))
+        queue = ExtractionQueue(database, access, app.state.sources.originals, enabled=True)
+        member_headers = {'Authorization': 'Bearer ' + member}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                               headers={'Authorization': 'Bearer ' + owner}) as client:
+            assert (await client.get('/api/v1/me', headers=member_headers)).status_code == 403
+            accounts = (await client.get('/api/v1/access/accounts')).json()['accounts']
+            account = next(item for item in accounts if item['username'] == 'member')
+            member_path = '/api/v1/access/accounts/' + account['id']
+            assert (await client.put(member_path, json={'role': 'editor'})).status_code == 204
+            previous_body = 'Previously published evidence'
+            previous_upload = await client.post('/api/v1/sources/upload', headers=member_headers,
+                data={'title': 'Expired recovery', 'media_type': 'text/plain', 'retain_original': 'true'},
+                files={'file': ('current.txt', previous_body.encode())})
+            assert previous_upload.status_code == 202
+            previous = previous_upload.json()
+            created.append(previous['source_id'])
+            with database.engine.begin() as connection:
+                assert app.state.jobs.registry.get('source.extract').execute(
+                    connection, {'version_id': previous['id']})['state'] == 'ready'
+            source = (await client.get(f"/api/v1/sources/{previous['source_id']}",
+                                      headers=member_headers)).json()
+            uploaded = await client.post('/api/v1/sources/upload', headers=member_headers,
+                data={'title': 'Expired recovery', 'media_type': 'application/pdf', 'retain_original': 'true',
+                      'source_id': previous['source_id'], 'expected_revision': str(source['revision'])},
+                files={'file': ('fixture.pdf', (FIXTURES / 'blank-pages.pdf').read_bytes())})
+            assert uploaded.status_code == 202
+            version = uploaded.json()
+            actor = access.resolve(app.state.auth.oidc.verify_access_token(member))
+            run = queue.enqueue(actor, version['id'], expected_generation=1)
+            claim = queue.claim()
+            assert queue.complete(claim, extract_page_isolated(queue.originals.check(claim.original), claim.ordinal))
+            with database.engine.begin() as connection:
+                connection.execute(text("UPDATE c0_extraction_runs SET expires_at=now()-interval '1 second' WHERE id=:id"),
+                                   {'id': run['id']})
+                if abandoned:
+                    connection.execute(text("UPDATE c0_source_versions SET created_at=now()-interval '25 hours' WHERE id=:id"),
+                                       {'id': version['id']})
+            space = {'space_id': str(run['space_id'])}
+            diagnostics = '/api/v1/ingestion-diagnostics'
+            progress_path = f"/api/v1/sources/{version['source_id']}/extraction"
+            retry_path = f"/api/v1/source-versions/{version['id']}/retry"
+            previous_document = f"/api/v1/source-versions/{previous['id']}/document"
+            worker = Worker(database, app.state.jobs.registry)
+            if abandoned:
+                before = (await client.get(progress_path, params=space, headers=member_headers)).json()
+                assert before['version_id'] == version['id'] and before['can_retry_version']
+                staged_original = queue.originals.path(UUID(version['id']))
+                worker.tick(max_jobs=1)
+                assert staged_original.is_file()
+                retired = await client.post(retry_path, params=space, headers=member_headers,
+                                            json={'expected_generation': 1})
+                assert retired.status_code == 410 and retired.json()['detail'] == 'content_superseded'
+                progress = (await client.get(progress_path, params=space, headers=member_headers)).json()
+                assert progress['version_id'] == previous['id'] and progress['state'] == 'ready'
+                assert 'can_retry_version' not in progress
+                worker.tick(max_jobs=1)
+                assert not staged_original.exists()
+                current = await client.get(previous_document, params=space, headers=member_headers)
+                assert current.status_code == 200 and current.json()['body'] == previous_body
+                return
+            worker.tick(max_jobs=1)
+            found = (await client.get(diagnostics, params=space, headers=member_headers)).json()['items']
+            item = next(row for row in found if row['source_id'] == version['source_id'])
+            assert item['state'] == 'expired' and item['original'] == 'present'
+            assert item['next_step'] == 'retry_version'
+            progress = (await client.get(progress_path, params=space, headers=member_headers)).json()
+            assert progress['error_code'] == 'staging_expired' and progress['can_retry_version']
+            assert progress['current_available']
+            assert not progress['run']['completed'] and not progress['run']['failed']
+            current = await client.get(previous_document, params=space, headers=member_headers)
+            assert current.status_code == 200 and current.json()['body'] == previous_body
+            selective = await client.post(f"/api/v1/extraction-runs/{run['id']}/retry", params=space,
+                headers=member_headers, json={'expected_revision': progress['run']['revision'],
+                                              'idempotency_key': uuid4().hex})
+            assert selective.status_code == 422 and selective.json()['detail'] == 'staging_expired'
+            restarted = await client.post(retry_path, params=space,
+                                          headers=member_headers, json={'expected_generation': 1})
+            assert restarted.status_code == 202 and restarted.json()['generation'] == 2
+            stale = await client.post(retry_path, params=space,
+                                      headers=member_headers, json={'expected_generation': 1})
+            assert stale.status_code == 409
+            next_run = queue.enqueue(actor, version['id'], expected_generation=2)
+            assert next_run['id'] != run['id'] and not next_run['succeeded']
+            with database.engine.connect() as connection:
+                units = connection.execute(text(
+                    'SELECT id,run_id,body IS NOT NULL AS has_result FROM c0_extraction_units '
+                    'WHERE run_id IN (:old,:new)'),
+                    {'old': run['id'], 'new': next_run['id']}).mappings().all()
+                old_ids = {row['id'] for row in units if row['run_id'] == run['id']}
+                new_ids = {row['id'] for row in units if row['run_id'] == next_run['id']}
+                assert len(old_ids) == len(new_ids) == run['expected_units']
+                assert old_ids.isdisjoint(new_ids)
+                assert not any(row['has_result'] for row in units)
+            drain(queue)
+            assert queue.status(owner_actor, next_run['id'])['state'] == 'ready'
+            retired = await client.get(previous_document, params=space, headers=member_headers)
+            assert retired.status_code == 410 and retired.json()['detail'] == 'content_superseded'
+            previous_original = f"/api/v1/source-versions/{previous['id']}/original"
+            assert (await client.get(previous_original, params=space, headers=member_headers)).status_code == 410
+            with database.engine.begin() as connection:
+                app.state.jobs.registry.get('source.cleanup').execute(connection, {'version_id': str(UUID(int=0))})
+            assert not queue.originals.path(UUID(previous['id'])).exists()
     asyncio.run(check())
 
 

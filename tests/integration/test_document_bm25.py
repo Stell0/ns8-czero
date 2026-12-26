@@ -285,7 +285,7 @@ def test_document_evidence_loading_is_batched_and_keeps_exact_citations(search):
         event.remove(service.database.engine, 'before_cursor_execute', capture)
     assert len(hits) == 8
     assert sum('c.id AS chunk_id' in sql for sql in statements) == 1
-    assert sum('SELECT id,current_version_id FROM c0_sources' in sql for sql in statements) == 1
+    assert sum('SELECT id,current_version_id,deleted FROM c0_sources' in sql for sql in statements) == 1
     for hit in hits:
         citation = source[0].citation(source[1], UUID(hit['id']))
         assert hit['citation'] == {key: str(value) if isinstance(value, UUID) else value

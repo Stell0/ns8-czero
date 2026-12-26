@@ -1,12 +1,14 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 from collections import Counter
+import hashlib
 from io import BytesIO
 import os
+import subprocess
 import pytest
 from sqlalchemy import text
 from czero_core.extraction import ExtractionError
 from czero_core.extraction_queue import ExtractionQueue,ExtractionPool
-from czero_core.local_ocr import preflight,extract_unit
+from czero_core.local_ocr import DATA, ENGINE, RENDERER, preflight, extract_unit
 from czero_core.pdf_units import extract_page_isolated
 from ocr_original import PHRASE,scanned_original
 from test_access import access
@@ -31,6 +33,40 @@ def test_real_scan_requires_opt_in_and_preserves_observed_provenance(sources,tmp
     with queue.database.engine.connect() as c:
         row=c.execute(text('SELECT body,provenance,provenance_sha256 FROM c0_extraction_units WHERE run_id=:id'),{'id':run['id']}).mappings().one()
         assert row['body'] is row['provenance'] is None and len(row['provenance_sha256'])==64
+
+
+def test_published_ocr_preserves_literal_tesseract_text(sources, tmp_path):
+    phrase = 'Say "hello" again.'
+    original = scanned_original(phrase)
+    pdf = tmp_path / 'quoted.pdf'
+    pdf.write_bytes(original)
+    raster = tmp_path / 'reference'
+    environment = {'PATH':'/usr/bin:/bin', 'LANG':'C.UTF-8', 'OMP_THREAD_LIMIT':'1',
+                   'TMPDIR':str(tmp_path), 'HOME':str(tmp_path)}
+    subprocess.run([RENDERER, '-f', '1', '-l', '1', '-singlefile', '-gray', '-png',
+                    '-r', '150', '-scale-to', '2400', pdf, raster],
+                   env=environment, check=True, capture_output=True, timeout=10)
+    raw = subprocess.run([ENGINE, raster.with_suffix('.png'), 'stdout', '--tessdata-dir', DATA,
+                          '-l', 'eng', '--psm', '3', 'tsv'],
+                         env=environment, check=True, capture_output=True, timeout=15).stdout
+    fields = [line.split('\t') for line in raw.decode().splitlines() if line.startswith('5\t')]
+    literal = ' '.join(row[-1] for row in fields)
+    assert literal == phrase
+
+    service, owner, _, _ = sources
+    version = upload(sources, original, media_type='application/pdf', retain_original=True)
+    queue = ExtractionQueue(service.database, service.access, service.originals, enabled=True, ocr_language='eng')
+    run = queue.enqueue(owner, version['id'], expected_generation=1)
+    assert ExtractionPool(queue).tick()['processed'] == 1
+    assert queue.status(owner, run['id'])['state'] == 'ready'
+
+    document = service.document(owner, version['id'], include_derivatives=True)
+    assert document['body'] == literal
+    assert document['text_hash'] == hashlib.sha256(literal.encode()).hexdigest()
+    assert document['locations'] == [{'kind':'page', 'index':1, 'start':0, 'end':len(literal)}]
+    provenance, = document['structure']['ocr']['pages']
+    assert provenance['words'] == len(fields)
+    assert provenance['confidence'] == round(sum(float(row[-2]) for row in fields) / len(fields), 4)
 
 
 def test_disabled_scan_fails_explicitly_without_invoking_local_adapter(sources,monkeypatch):

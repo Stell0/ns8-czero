@@ -251,7 +251,7 @@
       "parser_timeout": "L’elaborazione ha richiesto troppo tempo. Dividi il file o carica una copia più semplice.",
       "lease_expired": "L’elaborazione si è interrotta prima del completamento.",
       "ocr_unavailable": "Il riconoscimento del testo non era disponibile. Carica una copia con testo ricercabile.",
-      "staging_expired": "I risultati dell’estrazione salvati sono scaduti. Riprova per riavviare l’estrazione completa."
+      "staging_expired": "I risultati salvati dell’estrazione sono scaduti. Un nuovo tentativo rielabora integralmente il file originale. Ogni nuova pubblicazione riceve nuovi ID delle evidenze."
     },
     "failedHelp": "Impossibile elaborare il file. Se hai accesso in scrittura, riprova o carica una nuova copia."
   },

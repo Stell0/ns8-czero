@@ -6,7 +6,7 @@ import json
 from io import BytesIO
 import os
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
@@ -16,6 +16,7 @@ from czero_core.jobs import default_registry
 from czero_core.sources import OriginalStore, SourceService, SourceConflict, register_source_handlers
 from czero_core.worker import Worker
 from test_access import access, owner_actor, record_unadmitted, account_named, identity
+from test_projects import initialize, project
 
 pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
 
@@ -188,6 +189,90 @@ def test_extraction_rollback_and_cleanup_crash_recovery(sources, monkeypatch):
     assert service.document(owner, row['id'])['body'] == 'Inventory evidence café'
     monkeypatch.setattr(service.originals, 'remove', real_remove)
     assert execute(sources, 'source.cleanup', row['id']) == {'removed': True}
+
+
+def test_abandoned_original_survives_retirement_rollback_and_is_retried(sources, monkeypatch):
+    service, owner, registry, _ = sources
+    data = b'Abandoned replacement evidence'
+    row = upload(sources, data, retain_original=True)
+    identifier = row['id']
+    original = service.originals.path(identifier)
+    sweep = UUID(int=0)
+    with service.database.engine.begin() as connection:
+        connection.execute(text("UPDATE c0_source_versions SET created_at=now()-interval '25 hours' WHERE id=:id"), {'id':identifier})
+        connection.execute(text("UPDATE c0_jobs SET created_at=now()-interval '25 hours' WHERE id=:id"), {'id':row['job_id']})
+
+    with service.database.engine.connect() as connection:
+        transaction = connection.begin()
+        registry.get('source.cleanup').execute(connection, {'version_id':str(sweep)})
+        assert connection.execute(text('SELECT 1 FROM c0_source_versions WHERE id=:id'), {'id':identifier}).scalar_one_or_none() is None
+        transaction.rollback()
+    assert service.versions(owner, row['source_id'])[0]['id'] == identifier
+    assert original.read_bytes() == data
+
+    execute(sources, 'source.cleanup', sweep)
+    assert service.versions(owner, row['source_id']) == []
+    assert original.read_bytes() == data
+
+    real_remove = service.originals.remove
+    attempts = []
+
+    def fail_once(version_id):
+        if version_id == identifier:
+            attempts.append(version_id)
+            if len(attempts) == 1:
+                raise OSError('simulated unavailable original storage')
+        real_remove(version_id)
+
+    monkeypatch.setattr(service.originals, 'remove', fail_once)
+    execute(sources, 'source.cleanup', sweep)
+    execute(sources, 'source.cleanup', sweep)  # Respect the backoff.
+    assert attempts == [identifier] and original.read_bytes() == data
+    with service.database.engine.begin() as connection:
+        assert connection.execute(text('SELECT attempts FROM c0_original_cleanup WHERE version_id=:id'), {'id':identifier}).scalar_one() == 1
+        connection.execute(text('UPDATE c0_original_cleanup SET available_at=now() WHERE version_id=:id'), {'id':identifier})
+
+    with service.database.engine.connect() as connection:
+        transaction = connection.begin()
+        registry.get('source.cleanup').execute(connection, {'version_id':str(sweep)})
+        assert not original.exists()
+        transaction.rollback()  # The committed retirement still holds.
+    execute(sources, 'source.cleanup', sweep)
+    assert attempts == [identifier] * 3 and not original.exists()
+    with service.database.engine.connect() as connection:
+        assert connection.execute(text('SELECT 1 FROM c0_original_cleanup WHERE version_id=:id'), {'id':identifier}).scalar_one_or_none() is None
+
+def test_original_sweep_keeps_current_and_project_part_owners(project, sources):
+    initialize(project)
+    service, owner, registry, created = sources
+    scoped = service.in_space(project[0]._space_id)
+    fixture = scoped, owner, registry, created
+    current = upload(fixture, b'Current evidence', retain_original=True)
+    execute(fixture, 'source.extract', current['id'])
+    part = upload(fixture, b'Project-owned evidence', retain_original=True,
+                  metadata={'parent_external_id':'synthetic-project-document'})
+    execute(fixture, 'source.extract', part['id'])
+
+    with service.database.engine.begin() as connection:
+        connection.execute(text("UPDATE c0_source_versions SET created_at=now()-interval '25 hours' WHERE id IN (:current,:part)"),
+                           {'current':current['id'], 'part':part['id']})
+        connection.execute(text("UPDATE c0_jobs SET created_at=now()-interval '25 hours' WHERE id=:id"), {'id':part['job_id']})
+        # Seed the ownership row that a multipart publication records.
+        connection.execute(text("""INSERT INTO c0_objects (id,space_id,type_name,data,tags)
+            VALUES (:id,:space,'c0_project_source_part_v1',CAST(:data AS jsonb),ARRAY[]::text[])"""),
+            {'id':uuid4(), 'space':scoped._space_id, 'data':json.dumps({'version_id':str(part['id'])})})
+        # A due intent cannot override an existing version's ownership.
+        connection.execute(text("""INSERT INTO c0_original_cleanup (version_id,space_id)
+            VALUES (:current,:space),(:part,:space)"""),
+            {'current':current['id'], 'part':part['id'], 'space':scoped._space_id})
+
+    for _ in range(2):
+        execute(fixture, 'source.cleanup', UUID(int=0))
+    assert scoped.get(owner, current['source_id'])['current_version_id'] == current['id']
+    assert scoped.get(owner, part['source_id'])['current_version_id'] is None
+    assert scoped.versions(owner, part['source_id'])[0]['id'] == part['id']
+    assert service.originals.path(current['id']).read_bytes() == b'Current evidence'
+    assert service.originals.path(part['id']).read_bytes() == b'Project-owned evidence'
 
 
 def test_duplicate_and_concurrent_version_revision_contract(sources):

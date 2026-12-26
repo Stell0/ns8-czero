@@ -5,7 +5,7 @@ import os
 from uuid import uuid4
 import pytest
 from sqlalchemy import text
-from czero_core.retrieval import SearchService
+from czero_core.retrieval import PASSAGE_FIELDS, SearchService
 from czero_core.identity import Actor, PermissionDenied, Role
 from czero_core.migrate import migrate_database
 from test_wiki import wiki, create_page
@@ -18,6 +18,16 @@ pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason
 @pytest.fixture
 def search(wiki, sources):
     yield SearchService(wiki[0].database,wiki[0].access),wiki,sources
+
+
+class ArchivingScorer:
+    def __init__(self, archive):
+        self.archive = archive
+
+    def score(self, query, candidates):
+        self.archive()
+        return {'scores': {candidate['id']: 1.0 for candidate in candidates},
+                'usage': {}, 'truncated_candidates': 0}
 
 
 def test_provider_free_search_sources_and_current_wiki_have_exact_stable_citations(search):
@@ -56,6 +66,62 @@ def test_text_search_excludes_obsolete_wiki_and_archives_preserves_raw_history(s
     assert service.search(wiki[1],query)['hits']==[]
     assert wiki[0].get_page(wiki[1],page2['id'])['content']['body']==query
     with pytest.raises(ContentSuperseded):wiki[0].get_page(wiki[1],page2['id'],revision=1)
+
+
+@pytest.mark.parametrize('kind', ('source', 'wiki'))
+def test_search_rechecks_archive_after_scoring(search, kind):
+    _, wiki, sources = search
+    query = 'archiveduringsearch' + uuid4().hex
+    if kind == 'source':
+        version = upload(sources, data=query.encode())
+        execute(sources, 'source.extract', version['id'])
+        archive = lambda: sources[0].delete(sources[1], version['source_id'], expected_revision=1)
+    else:
+        page = create_page(wiki, body=query)
+        archive = lambda: wiki[0].delete_page(wiki[1], page['id'], expected_revision=1,
+                                               idempotency_key=uuid4().hex)
+    service = SearchService(wiki[0].database, wiki[0].access)
+    assert len(service.search(wiki[1], query, kind=kind)['hits']) == 1
+    service.scorer, service.scorer_mode = ArchivingScorer(archive), 'rerank'
+    with pytest.raises(ContentSuperseded):
+        service.search(wiki[1], query, kind=kind)
+    assert service.search(wiki[1], query, kind=kind)['hits'] == []
+
+
+@pytest.mark.parametrize('archived_before_scoring', [False, True])
+def test_search_rechecks_archived_supporting_passage(search, monkeypatch, archived_before_scoring):
+    service, wiki, sources = search
+    query = 'archivesupport' + uuid4().hex
+    versions = [upload(sources, data=f'{query} item {index}'.encode()) for index in range(2)]
+    for version in versions:
+        execute(sources, 'source.extract', version['id'])
+    original_text = service._text
+    support_ids = []
+    scorer_called = []
+
+    def archive_support():
+        sources[0].delete(sources[1], support_ids[0], expected_revision=1)
+
+    def with_support(connection, query, *, limit, kind):
+        hits, strategy = original_text(connection, query, limit=limit, kind=kind)
+        assert len(hits) == 2
+        primary, support = hits
+        support_ids.append(support['resource_id'])
+        if archived_before_scoring:
+            archive_support()
+        return [{**primary, 'supporting_passages': [
+            {field: support[field] for field in PASSAGE_FIELDS}]}], strategy
+
+    def score_started():
+        scorer_called.append(True)
+        if not archived_before_scoring:
+            archive_support()
+
+    monkeypatch.setattr(service, '_text', with_support)
+    service.scorer, service.scorer_mode = ArchivingScorer(score_started), 'rerank'
+    with pytest.raises(ContentSuperseded):
+        service.search(wiki[1], query, kind='source')
+    assert bool(scorer_called) == (not archived_before_scoring)
 
 
 def test_search_roles_are_rechecked_and_invalid_options_are_bounded(search):

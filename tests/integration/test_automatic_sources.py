@@ -34,6 +34,12 @@ def definition(automatic,**kwargs):
     return service.save(owner,**args)
 
 
+def plain_definition(automatic, kind='github'):
+    config = ({'repositories': ['synthetic/example']} if kind == 'github' else
+              {'website': {'seeds': ['https://example.org/docs'], 'allowed_roots': ['https://example.org/docs']}})
+    return definition(automatic, kind=kind, config=config, interval_seconds=None)
+
+
 def collector(body=b'# Verified\n\nComplete original evidence.'):
     def collect(*args,**kwargs):
         return [{'key':'f'*64,'title':'Evidence','body':body,'media_type':'text/markdown','metadata':{'original_url':'https://example.org/docs'}}],{},True
@@ -170,6 +176,323 @@ def test_changed_document_replaces_current_generation_atomically(automatic):
     fresh=sources.get(owner,old['id'])
     assert fresh['current_version_id']!=old['current_version_id']
     with pytest.raises(ValueError,match='content_superseded'):sources.document(owner,old['current_version_id'])
+
+
+def test_structured_search_rejects_source_replaced_before_finalization(automatic, monkeypatch):
+    from czero_core.current_content import ContentSuperseded
+    from czero_core.retrieval_filters import StructuredFilters
+    from czero_core.structured import StructuredSearchService
+
+    service, sources, owner, registry = automatic
+    saved = plain_definition(automatic)
+    run = (service, sources, owner, registry, saved['id'])
+    assert published_run(*run, collector(b'Checkpoint search evidence before publication'))['state'] == 'complete'
+    original = sources.list(owner, external_key='f'*64)[0]
+    service.command(owner, saved['id'], expected_revision=1, action='run', idempotency_key=str(uuid4()))
+    replacement = collector(b'Checkpoint search evidence after publication')
+    SourceUpdater(service, sources, collector=replacement).tick()
+
+    search = StructuredSearchService(service.database, service.access)
+    filters = StructuredFilters(categories=('source', 'entity'))
+    query = 'checkpoint search evidence'
+    before = search.search(owner, query, filters=filters, mode='text')['hits']
+    assert before[0]['citation']['version_id'] == str(original['current_version_id'])
+
+    structured = search._structured
+
+    def publish_during_search(*args):
+        Worker(sources.database, registry).tick()
+        assert sources.get(owner, original['id'])['current_version_id'] != original['current_version_id']
+        return structured(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(search, '_structured', publish_during_search)
+        with pytest.raises(ContentSuperseded):
+            search.search(owner, query, filters=filters, mode='text')
+
+    assert published_run(*run, replacement)['state'] == 'complete'
+    current = sources.get(owner, original['id'])['current_version_id']
+    after = search.search(owner, query, filters=filters, mode='text')['hits']
+    assert after[0]['citation']['version_id'] == str(current)
+    assert after[0]['citation']['body'] == 'Checkpoint search evidence after publication'
+
+
+@pytest.mark.parametrize('kind', ['github', 'website'])
+@pytest.mark.parametrize('cleanup_stage', [False, True])
+def test_fresh_collection_recovers_failed_plain_stage(automatic, kind, cleanup_stage):
+    service, sources, owner, registry = automatic
+    saved = plain_definition(automatic, kind)
+    run = (service, sources, owner, registry, saved['id'])
+
+    def enqueue():
+        return service.command(owner, saved['id'], expected_revision=1, action='run', idempotency_key=str(uuid4()))
+
+    assert published_run(*run, collector())['state'] == 'complete'
+    source = sources.list(owner, external_key='f'*64)[0]
+    original = sources.document(owner, source['current_version_id'])
+    old_chunk = sources.chunks(owner, original['id'])[0]
+    previous_success = service.list(owner)[0]['last_success_at']
+    enqueue()
+    failed = published_run(*run, collector(b' \n\t'))
+    assert (failed['state'], failed['error_code']) == ('blocked', 'source_extraction_failed')
+    assert service.list(owner)[0]['last_success_at'] == previous_success
+    stage = sources.versions(owner, source['id'])[0]
+    assert stage['state'] == 'failed' and stage['error_code'] == 'no_text'
+    if cleanup_stage:
+        with service.database.engine.begin() as writer:
+            writer.execute(text("UPDATE c0_source_versions SET created_at=now()-interval '25 hours' WHERE id=:id"),
+                           {'id': stage['id']})
+        Worker(service.database, registry).tick()
+        assert stage['id'] not in {version['id'] for version in sources.versions(owner, source['id'])}
+
+    def corrected(*args):
+        fixed, _, _ = collector(b'Corrected original evidence')()
+        return [*fixed, {**fixed[0], 'key': 'e'*64, 'body': b'Another selected item'}], {}, True
+
+    assert enqueue()['id'] != str(failed['id'])
+    SourceUpdater(service, sources, collector=corrected).tick()
+    assert service.runs(owner, saved['id'])[0]['state'] == 'pending'
+    assert sources.citation(owner, old_chunk['id'])['body'] == old_chunk['body']
+    assert published_run(*run, corrected)['state'] == 'complete'
+    current = sources.get(owner, source['id'])
+    assert sources.document(owner, current['current_version_id'])['body'] == 'Corrected original evidence'
+    sibling = sources.list(owner, external_key='e'*64)[0]
+    assert sources.document(owner, sibling['current_version_id'])['body'] == 'Another selected item'
+    assert service.list(owner)[0]['last_success_at'] > previous_success
+
+
+@pytest.mark.parametrize('kind', ['github', 'website'])
+@pytest.mark.parametrize('legacy_cursor', [False, True])
+def test_plain_collection_exits_pending_after_terminal_extraction_job(automatic, kind, legacy_cursor):
+    from datetime import datetime, timezone
+    from czero_core.jobs import default_registry
+
+    service, sources, owner, registry = automatic
+    saved = plain_definition(automatic, kind)
+    run = (service, sources, owner, registry, saved['id'])
+
+    def enqueue():
+        return service.command(owner, saved['id'], expected_revision=1, action='run', idempotency_key=str(uuid4()))
+
+    assert published_run(*run, collector())['state'] == 'complete'
+    source = sources.list(owner, external_key='f'*64)[0]
+    previous_success = service.list(owner)[0]['last_success_at']
+    update = enqueue()
+    fetch = collector(b'Complete replacement after worker recovery')
+    updater = SourceUpdater(service, sources, collector=fetch)
+    updater.tick()
+    updater.tick()
+    stage = sources.versions(owner, source['id'])[0]
+    assert stage['state'] == 'queued' and stage['job_state'] == 'queued'
+    assert service.runs(owner, saved['id'])[0]['state'] == 'pending'
+
+    # Pause the worker between its claim and execution to observe a running job.
+    worker = Worker(service.database, default_registry())
+    with service.database.engine.connect() as connection:
+        with connection.begin():
+            if legacy_cursor:
+                connection.execute(text("UPDATE c0_source_update_runs SET cursor=cursor-'awaiting_publication' WHERE id=:id"),
+                                   {'id': update['id']})
+            job = worker._claim(connection, datetime.now(timezone.utc))
+        assert job['id'] == stage['job_id']
+        updater.tick()
+        assert service.runs(owner, saved['id'])[0]['state'] == 'pending'
+        # Without the extraction handler, only the job terminates.
+        worker._execute(connection, job)
+    stage = sources.versions(owner, source['id'])[0]
+    assert stage['state'] == 'queued' and stage['job_state'] == 'failed'
+    updater.tick()
+    blocked = service.runs(owner, saved['id'])[0]
+    assert str(blocked['id']) == update['id']
+    assert (blocked['state'], blocked['error_code']) == ('blocked', 'source_extraction_failed')
+    assert service.list(owner)[0]['last_success_at'] == previous_success
+    assert sources.get(owner, source['id'])['current_version_id'] == source['current_version_id']
+
+    assert enqueue()['id'] != str(blocked['id'])
+    assert published_run(*run, fetch)['state'] == 'complete'
+    current = sources.get(owner, source['id'])
+    assert current['current_version_id'] != stage['id']
+    assert sources.document(owner, current['current_version_id'])['body'] == 'Complete replacement after worker recovery'
+
+
+@pytest.mark.parametrize('parallel', [False, True])
+def test_plain_collection_keeps_manual_extraction_retry_started_during_fetch(automatic, parallel):
+    from czero_core.extraction_queue import ExtractionQueue, ExtractionWorker
+    from czero_core.jobs import default_registry
+
+    service, sources, owner, registry = automatic
+    saved = plain_definition(automatic)
+    run = (service, sources, owner, registry, saved['id'])
+
+    def enqueue():
+        return service.command(owner, saved['id'], expected_revision=1, action='run', idempotency_key=str(uuid4()))
+
+    assert published_run(*run, collector())['state'] == 'complete'
+    source = sources.list(owner, external_key='f'*64)[0]
+    enqueue()
+    updater = SourceUpdater(service, sources, collector=collector(b'Pending original'))
+    updater.tick()
+    Worker(service.database, default_registry()).tick()
+    updater.tick()
+    assert service.runs(owner, saved['id'])[0]['state'] == 'blocked'
+    stage = sources.versions(owner, source['id'])[0]
+    enqueue()
+
+    fetch = collector(b'Newer remote content')
+    queue = ExtractionQueue(service.database, sources.access, sources.originals, enabled=True)
+    extractions = []
+
+    def retried(*args):
+        attempt = sources.retry(owner, stage['id'], expected_generation=stage['generation'])
+        if parallel:
+            extractions.append(queue.enqueue(owner, attempt['id'], expected_generation=attempt['generation']))
+        return fetch()
+
+    SourceUpdater(service, sources, collector=retried).tick()
+    versions = sources.versions(owner, source['id'])
+    assert versions[0]['id'] == stage['id']
+    assert versions[0]['job_state'] == ('succeeded' if parallel else 'queued')
+    assert sources.get(owner, source['id'])['current_version_id'] == source['current_version_id']
+    if parallel:
+        assert queue.status(owner, extractions[0]['id'])['state'] == 'extracting'
+        ExtractionWorker(queue).tick()
+    else:
+        Worker(service.database, registry).tick()
+    assert sources.get(owner, source['id'])['current_version_id'] == stage['id']
+    assert published_run(*run, fetch)['state'] == 'complete'
+    current = sources.get(owner, source['id'])
+    assert sources.document(owner, current['current_version_id'])['body'] == 'Newer remote content'
+
+
+@pytest.mark.parametrize('legacy_cursor', [False, True])
+def test_plain_collection_restarts_failed_frontier_with_terminal_stage(automatic, legacy_cursor):
+    from czero_core.jobs import default_registry
+
+    service, sources, owner, registry = automatic
+    saved = plain_definition(automatic)
+    run = (service, sources, owner, registry, saved['id'])
+    assert published_run(*run, collector())['state'] == 'complete'
+    source = sources.list(owner, external_key='f'*64)[0]
+    action = {'expected_revision': 1, 'action': 'run'}
+    failed = service.command(owner, saved['id'], **action, idempotency_key=str(uuid4()))
+    SourceUpdater(service, sources, collector=collector(b'Pending original')).tick()
+    Worker(service.database, default_registry()).tick()
+    stage = sources.versions(owner, source['id'])[0]
+    assert stage['state'] == 'queued' and stage['job_state'] == 'failed'
+    with service.database.engine.begin() as writer:
+        writer.execute(text('''UPDATE c0_source_update_runs SET state='failed',error_code='source_update_failed',
+            finished_at=now(), cursor=CASE WHEN :legacy THEN cursor-'awaiting_publication'
+                ELSE (cursor-'collection_complete') ||
+                    jsonb_build_object('awaiting_publication', jsonb_build_object(CAST(:stage AS text), 'html')) END
+            WHERE id=:id'''), {'id': failed['id'], 'legacy': legacy_cursor, 'stage': str(stage['id'])})
+
+    successor = service.command(owner, saved['id'], **action, idempotency_key=str(uuid4()))
+    assert successor != failed
+    checkpoints = []
+
+    def corrected(kind, config, cursor):
+        checkpoints.append(dict(cursor))
+        return collector(b'Recovered by restarting the traversal')()
+
+    assert published_run(*run, corrected)['state'] == 'complete'
+    assert checkpoints == [{}]
+    current = sources.get(owner, source['id'])
+    assert sources.document(owner, current['current_version_id'])['body'] == 'Recovered by restarting the traversal'
+
+
+def test_plain_collection_requires_retirement_proof_for_missing_version(automatic):
+    service, sources, owner, registry = automatic
+    saved = plain_definition(automatic)
+    assert published_run(service, sources, owner, registry, saved['id'], collector())['state'] == 'complete'
+    with service.database.engine.begin() as writer:
+        writer.execute(text('UPDATE c0_automatic_source_items SET version_id=:version WHERE definition_id=:id'),
+                       {'id': saved['id'], 'version': uuid4()})
+    service.command(owner, saved['id'], expected_revision=1, action='run', idempotency_key=str(uuid4()))
+
+    def unexpected(*args):
+        pytest.fail('A missing version without a matching tombstone should block collection')
+
+    SourceUpdater(service, sources, collector=unexpected).tick()
+    blocked = service.runs(owner, saved['id'])[0]
+    assert (blocked['state'], blocked['error_code']) == ('blocked', 'source_changed')
+
+
+@pytest.mark.parametrize('phase', ['reconciliation', 'publication'])
+def test_collection_checks_revocation_after_taking_content_mutex(automatic, monkeypatch, phase):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from czero_core import source_updates
+    from czero_core.current_content import CONTENT_LOCK, content_lock
+
+    service, sources, owner, registry = automatic
+    access = sources.access
+    key = uuid4()
+    record_unadmitted(access, key, 'collection-editor')
+    account = account_named(access, owner, 'collection-editor')
+    access.set_role(owner, account['id'], Role.EDITOR)
+    editor = access.resolve(identity(access, key, 'collection-editor'))
+    saved = service.save(editor, name='Editor collection', kind='github',
+        config={'repositories': ['synthetic/example']}, enabled=True, interval_seconds=None,
+        idempotency_key=str(uuid4()))
+    assert published_run(service, sources, owner, registry, saved['id'], collector())['state'] == 'complete'
+    original = sources.list(owner, external_key='f'*64)[0]
+    service.command(editor, saved['id'], expected_revision=1, action='run', idempotency_key=str(uuid4()))
+
+    authority_keys = {49372, 49378, 49379, 49382}
+    before_content = []
+    during_authorization = []
+    waiting, collecting, allow_fetch = Event(), Event(), Event()
+    expected_calls = 1 if phase == 'reconciliation' else 2
+
+    def locks(connection):
+        return set(connection.execute(text('''SELECT objid FROM pg_locks WHERE locktype='advisory'
+            AND pid=pg_backend_pid() AND granted''')).scalars())
+
+    def observe_lock(connection):
+        before_content.append(locks(connection) & authority_keys)
+        if len(before_content) == expected_calls:
+            waiting.set()
+        content_lock(connection)
+
+    background_actor = service._background_actor
+
+    def observe_authority(connection, row):
+        held = locks(connection)
+        if CONTENT_LOCK in held:
+            during_authorization.append(held & authority_keys)
+        return background_actor(connection, row)
+
+    def changed(*args):
+        if phase == 'publication':
+            collecting.set()
+            assert allow_fetch.wait(10)
+        return collector(b'Unpublished content after revoked access')()
+
+    monkeypatch.setattr(source_updates, 'content_lock', observe_lock)
+    monkeypatch.setattr(service, '_background_actor', observe_authority)
+    updater = SourceUpdater(service, sources, collector=changed)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            if phase == 'publication':
+                updating = pool.submit(updater.tick)
+                assert collecting.wait(10)
+            with service.database.engine.begin() as blocker:
+                content_lock(blocker)
+                if phase == 'reconciliation':
+                    updating = pool.submit(updater.tick)
+                allow_fetch.set()
+                assert waiting.wait(10)
+                assert before_content == [set()] * expected_calls
+                access.set_role(owner, editor.user_id, None)
+            assert updating.result(timeout=10) == 1
+        finally:
+            allow_fetch.set()
+
+    assert during_authorization == [authority_keys] * expected_calls
+    blocked = service.runs(owner, saved['id'])[0]
+    assert (blocked['state'], blocked['error_code']) == ('blocked', 'authority_changed')
+    assert sources.get(owner, original['id'])['current_version_id'] == original['current_version_id']
+    assert len(sources.versions(owner, original['id'])) == 1
 
 
 def test_remote_retry_after_is_honored_without_installing_another_schedule(automatic):
@@ -370,9 +693,13 @@ def test_parallel_extraction_rechecks_native_authority_before_publication(automa
         item=dict(c.execute(text('SELECT * FROM c0_automatic_source_items WHERE definition_id=:id'),{'id':saved['id']}).mappings().one())
     queue=ExtractionQueue(service.database,acl,sources.originals,enabled=True)
     run=queue.enqueue(owner,item['version_id'],expected_generation=1)
+    updater.tick()
+    assert service.runs(owner,saved['id'])[0]['state']=='pending'
     claim=queue.claim()
     result=extract_isolated(sources.originals.check(claim.original),claim.original['media_type'])
     assert queue.complete(claim,result)
+    updater.tick()
+    assert service.runs(owner,saved['id'])[0]['state']=='pending'
     if revoke:acl.set_role(owner,account['id'],Role.READER)
     assert queue.publish(run['id']) is (not revoke)
     current=sources.get(owner,item['source_id'])['current_version_id']
@@ -557,6 +884,210 @@ def test_website_pdf_continuation_readback_and_failed_replacement(automatic, web
     assert sources.original(owner, new_version)[0].read_bytes() == updated
     with pytest.raises(ContentSuperseded):
         sources.citation(owner, citation['chunk_id'])
+
+
+@pytest.mark.parametrize('remote', ['changed', 'reverted'])
+@pytest.mark.parametrize('legacy_checkpoint', [False, True])
+@pytest.mark.parametrize('retry_completed', [False, True])
+def test_website_collection_rechecks_attachment_retry_after_fetch(
+        automatic, website_pdf, remote, legacy_checkpoint, retry_completed):
+    import json
+    from czero_core.jobs import default_registry
+    from czero_core.source_collectors import attachment_key
+
+    service, sources, owner, registry = automatic
+    config, fetch, update, notice, _, _ = website_pdf
+    old_bytes = update('original.pdf', ['Previously published attachment'])
+    saved = definition(automatic, kind='website', config=config, interval_seconds=None)
+    params = (service, sources, owner, registry, saved['id'])
+    assert published_run(*params, fetch)['state'] == 'complete'
+    source = sources.list(owner, external_key=attachment_key(notice))[0]
+    original = source['current_version_id']
+    update('retry.pdf', ['Attachment awaiting extraction retry'])
+
+    def enqueue():
+        return service.command(owner, saved['id'], expected_revision=1, action='run', idempotency_key=str(uuid4()))
+
+    failed = enqueue()
+    updater = SourceUpdater(service, sources, collector=fetch)
+    for _ in range(10):
+        updater.tick()
+        stage = sources.versions(owner, source['id'])[0]
+        if stage['id'] != original and stage['state'] == 'queued':
+            break
+    else:
+        pytest.fail('Attachment did not reach extraction')
+    with service.database.engine.connect() as connection:
+        old_cursor = connection.execute(text('''SELECT cursor-'attachment_progress_checkpoint'-'awaiting_publication'
+            FROM c0_source_update_runs WHERE id=:id'''), {'id': failed['id']}).scalar_one()
+    Worker(service.database, default_registry()).tick()
+    assert published_run(*params, fetch)['state'] == 'partial'
+
+    run = enqueue()
+    if legacy_checkpoint:
+        with service.database.engine.begin() as writer:
+            writer.execute(text('UPDATE c0_source_update_runs SET cursor=CAST(:cursor AS jsonb) WHERE id=:id'),
+                           {'id': run['id'], 'cursor': json.dumps(old_cursor)})
+    if remote == 'reverted':
+        assert update('original.pdf', ['Previously published attachment']) == old_bytes
+        expected = old_bytes
+    else:
+        expected = update('changed.pdf', ['New remote attachment'])
+
+    retries = []
+
+    def fetch_and_retry(kind, config, cursor, **options):
+        items, following, complete = fetch(kind, config, cursor, **options)
+        if any(item['key'] == attachment_key(notice) for item in items) and not retries:
+            retries.append(sources.retry(owner, stage['id'], expected_generation=stage['generation']))
+            if retry_completed:
+                Worker(service.database, registry).tick()
+                assert sources.get(owner, source['id'])['current_version_id'] == stage['id']
+        return items, following, complete
+
+    updater = SourceUpdater(service, sources, collector=fetch_and_retry)
+    for _ in range(10):
+        updater.tick()
+        if retries:
+            break
+    assert len(retries) == 1
+    current_stage = sources.versions(owner, source['id'])[0]
+    assert current_stage['id'] == stage['id']
+    assert current_stage['generation'] == retries[0]['generation']
+    assert service.runs(owner, saved['id'])[0]['state'] == 'pending'
+    current = sources.get(owner, source['id'])['current_version_id']
+    assert current == (stage['id'] if retry_completed else original)
+    if not retry_completed:
+        assert current_stage['job_state'] == 'queued'
+        Worker(service.database, registry).tick()
+        assert sources.get(owner, source['id'])['current_version_id'] == stage['id']
+
+    assert published_run(*params, fetch)['state'] == 'complete'
+    final = sources.get(owner, source['id'])['current_version_id']
+    assert sources.original(owner, final)[0].read_bytes() == expected
+
+
+@pytest.mark.parametrize('legacy_successor', [False, True])
+def test_website_interrupted_continuation_keeps_reconciled_pdf_failure(automatic, website_pdf, legacy_successor):
+    from czero_core.source_http import CollectionError
+
+    service, sources, owner, registry = automatic
+    config, collect_pdf, update, notice, second, _ = website_pdf
+    update('notice.pdf', ['Synthetic notice'])
+    update('original.pdf', ['Previously published attachment'], url=second)
+    saved = definition(automatic, kind='website', config=config, interval_seconds=None)
+    params = (service, sources, owner, registry, saved['id'])
+
+    def enqueue():
+        return service.command(owner, saved['id'], expected_revision=1, action='run', idempotency_key=str(uuid4()))
+
+    def interrupted(kind, config, cursor, **options):
+        if second in cursor.get('attachment_seen', ()) and notice in cursor['attachment_pending']:
+            raise CollectionError('website_collection_budget_stalled')
+        return collect_pdf(kind, config, cursor, **options)
+
+    assert published_run(*params, collect_pdf)['state'] == 'complete'
+    previous_success = service.list(owner)[0]['last_success_at']
+    assert previous_success is not None
+
+    update('failed.pdf', ['Synthetic replacement', 'SCAN'], url=second)
+    enqueue()
+    first = published_run(*params, interrupted)
+    assert first['state'] == 'partial' and first['error_code'] == 'website_collection_budget_stalled'
+    assert first['diagnostics']['reasons'] == {'unsupported_scan': 1}
+    enqueue()
+    assert published_run(*params, interrupted)['error_code'] == 'website_collection_budget_stalled'
+
+    successor = enqueue()
+    if legacy_successor:
+        with service.database.engine.begin() as writer:
+            assert writer.execute(text('''UPDATE c0_source_update_runs SET diagnostics='{}',
+                cursor=cursor-'attachment_progress_checkpoint' WHERE id=:id AND cursor<>'{}' RETURNING id'''),
+                {'id': successor['id']}).scalar_one()
+    continued = published_run(*params, collect_pdf)
+    assert continued['state'] == 'partial'
+    assert continued['error_code'] == 'website_collection_incomplete'
+    assert continued['diagnostics']['reasons'] == {'unsupported_scan': 1}
+    assert continued['diagnostics']['pdf']['failed'] == 1
+    assert service.list(owner)[0]['last_success_at'] == previous_success
+
+    update('recovered.pdf', ['Recovered attachment'], url=second)
+    enqueue()
+    recovered = published_run(*params, collect_pdf)
+    assert recovered['state'] == 'complete'
+    assert recovered['diagnostics']['reasons'] == {}
+    assert service.list(owner)[0]['last_success_at'] > previous_success
+
+
+def test_website_reconciliation_commit_failure_keeps_awaiting_stage(automatic, website_pdf):
+    from sqlalchemy import event
+    from czero_core.source_collectors import attachment_key
+
+    service, sources, owner, registry = automatic
+    config, fetch, update, _, second, _ = website_pdf
+    update('notice.pdf', ['Synthetic notice'])
+    update('original.pdf', ['Previously published attachment'], url=second)
+    saved = definition(automatic, kind='website', config=config, interval_seconds=None)
+    params = (service, sources, owner, registry, saved['id'])
+    assert published_run(*params, fetch)['state'] == 'complete'
+    previous_success = service.list(owner)[0]['last_success_at']
+    update('failed.pdf', ['Synthetic replacement', 'SCAN'], url=second)
+
+    def enqueue():
+        return service.command(owner, saved['id'], expected_revision=1, action='run', idempotency_key=str(uuid4()))
+
+    run = enqueue()
+    updater = SourceUpdater(service, sources, collector=fetch)
+    engine = service.database.engine
+
+    def checkpoint():
+        with engine.connect() as connection:
+            return connection.execute(text('SELECT cursor,diagnostics FROM c0_source_update_runs WHERE id=:id'),
+                                      {'id': run['id']}).one()
+
+    for _ in range(10):
+        updater.tick()
+        Worker(service.database, registry).tick()
+        with engine.connect() as connection:
+            failed = connection.execute(text('''SELECT v.id FROM c0_automatic_source_items i
+                JOIN c0_source_versions v ON v.id=i.version_id
+                WHERE i.definition_id=:id AND i.external_key=:key AND v.state='failed' '''),
+                {'id': saved['id'], 'key': attachment_key(second)}).scalar_one_or_none()
+        if failed:
+            break
+    else:
+        pytest.fail('Attachment did not reach a failed stage before reconciliation')
+
+    before = checkpoint()
+    assert str(failed) in before.cursor['awaiting_publication']
+    saving = []
+    rejected = []
+
+    def capture(connection, cursor, statement, params, context, many):
+        if 'UPDATE c0_source_update_runs SET diagnostics=' in statement:
+            saving.append(connection)
+
+    def reject_commit(connection):
+        if saving and connection is saving[0] and not rejected:
+            rejected.append(True)
+            raise RuntimeError('Injected reconciliation commit failure')
+
+    event.listen(engine, 'after_cursor_execute', capture)
+    event.listen(engine, 'commit', reject_commit)
+    try:
+        updater.tick()
+    finally:
+        event.remove(engine, 'commit', reject_commit)
+        event.remove(engine, 'after_cursor_execute', capture)
+    assert rejected == [True]
+    assert service.runs(owner, saved['id'])[0]['state'] == 'failed'
+    assert checkpoint() == before
+
+    enqueue()
+    continued = published_run(*params, fetch)
+    assert continued['state'] == 'partial'
+    assert continued['diagnostics']['reasons'] == {'unsupported_scan': 1}
+    assert service.list(owner)[0]['last_success_at'] == previous_success
 
 
 def test_native_worker_hands_off_opted_in_website_pdf(automatic, website_pdf, monkeypatch, sources):
