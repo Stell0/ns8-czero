@@ -162,6 +162,36 @@ class AccessService:
             """), {"owner": self.owner_account_key, "issuer": self.issuer, "limit": limit}).mappings().all()
             return [dict(row) for row in rows]
 
+    def page_accounts(self, actor: Actor, *, limit: int = 100, after: UUID | str | None = None) -> dict:
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError('invalid_limit')
+        if after is not None:
+            if not isinstance(after, (UUID, str)):
+                raise ValueError('invalid_cursor')
+            try:
+                after = UUID(str(after))
+            except ValueError:
+                raise ValueError('invalid_cursor') from None
+        with self.database.engine.connect() as connection:
+            current = self.checked_actor(connection, actor)
+            current.require(Role.ADMIN)
+            require_scope(current, Role.ADMIN)
+            # The existing (issuer, account_key) uniqueness index bounds each page.
+            after_clause = 'AND a.account_key > :after' if after is not None else ''
+            rows = connection.execute(text(f'''
+                SELECT a.id, a.username, a.display_name, a.account_key, a.last_seen,
+                       CASE WHEN a.account_key = :owner THEN 'admin' ELSE m.role END AS role,
+                       a.account_key = :owner AS is_owner
+                FROM c0_accounts a LEFT JOIN c0_memberships m ON m.account_id = a.id
+                WHERE a.issuer = :issuer {after_clause}
+                ORDER BY a.account_key LIMIT :limit
+            '''), {'owner': self.owner_account_key, 'issuer': self.issuer,
+                   'after': after, 'limit': limit + 1}).mappings().all()
+            more = len(rows) > limit
+            page = [dict(row) for row in rows[:limit]]
+            return {'accounts': page, 'has_more': more,
+                    'next_cursor': str(page[-1]['account_key']) if more else None}
+
     def profile(self, actor: Actor) -> dict:
         with self.database.engine.connect() as connection:
             current = self.checked_actor(connection, actor)

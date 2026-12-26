@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useMutation } from '@pinia/colada'
@@ -49,51 +49,95 @@ interface Grant {
   role: string | null
   revision: number
 }
-const { data, error, isPending, refetch } = useResource(
-  () => `grants:${session.space?.id}`,
+interface Account {
+  id: string
+  username: string
+  role: string
+  is_owner: boolean
+}
+const cursors = ref<(string | null)[]>([null]),
+  pageIndex = ref(0),
+  cursor = computed(() => cursors.value[pageIndex.value])
+const {
+  data: result,
+  error,
+  isPending,
+  refetch,
+} = useResource(
+  () => `grants:${cursor.value}`,
   async () => {
-    const [accounts, grants] = await Promise.all([
-      request<{
-        accounts: {
-          id: string
-          username: string
-          role: string
-          is_owner: boolean
-        }[]
-      }>('access/accounts?limit=1000', {}, false),
-      (async () => {
-        const grants: Grant[] = []
-        for (let offset = 0; ; offset += 100) {
-          const page = await request<{ grants: Grant[] }>(
-            `spaces/${session.space!.id}/grants?limit=100&offset=${offset}`,
-            {},
-            false,
-          )
-          grants.push(...page.grants)
-          if (page.grants.length < 100) return { grants }
-        }
-      })(),
-    ])
-    return accounts.accounts.map((account) => {
-      const grant = grants.grants.find((item) => item.account_id === account.id)
-      return { ...account, grant }
-    })
+    const space = session.space!.id,
+      generation = session.generation,
+      after = cursor.value,
+      accounts = await request<{
+        accounts: Account[]
+        has_more: boolean
+        next_cursor: string | null
+      }>(
+        `access/accounts?page_size=100${after ? `&after=${after}` : ''}`,
+        {},
+        false,
+      )
+    const params = new URLSearchParams()
+    for (const account of accounts.accounts)
+      params.append('account_ids', account.id)
+    const grants = accounts.accounts.length
+      ? await request<{ grants: Grant[] }>(
+          `spaces/${space}/grants/selected?${params}`,
+          {},
+          false,
+        )
+      : { grants: [] }
+    const byAccount = new Map(
+      grants.grants.map((grant) => [grant.account_id, grant]),
+    )
+    return {
+      space,
+      generation,
+      after,
+      accounts: accounts.accounts.map((account) => ({
+        ...account,
+        grant: byAccount.get(account.id),
+      })),
+      has_more: accounts.has_more,
+      next_cursor: accounts.next_cursor,
+    }
   },
   () => !!session.space && !session.space.shared,
 )
+const data = computed(() =>
+  result.value?.space === session.space?.id &&
+  result.value?.generation === session.generation &&
+  result.value?.after === cursor.value
+    ? result.value
+    : undefined,
+)
+function nextPage() {
+  if (!data.value?.has_more || !data.value.next_cursor) return
+  cursors.value = [
+    ...cursors.value.slice(0, pageIndex.value + 1),
+    data.value.next_cursor,
+  ]
+  pageIndex.value++
+}
+function previousPage() {
+  if (pageIndex.value) pageIndex.value--
+}
 const observed = ref<Record<string, { role: string; revision: number }>>({})
 watch(
-  () => session.space?.id,
+  () => [session.space?.id, session.generation],
   () => {
+    cursors.value = [null]
+    pageIndex.value = 0
     choices.value = {}
     grantRevisions.value = {}
     observed.value = {}
   },
   { flush: 'sync' },
 )
-watch(data, (accounts) => {
+watch(data, (page) => {
   const nextObserved: typeof observed.value = {}
-  for (const account of accounts || []) {
+  for (const account of page?.accounts || []) {
     const role = account.grant?.role || 'none'
     const revision = account.grant?.revision ?? 0
     if (
@@ -159,6 +203,7 @@ const saveAudience = useMutation({
 const save = useMutation({
   mutation: async (account: string) => {
     const space = session.space?.id
+    const generation = session.generation
     const choice = choices.value[account]
     if (
       !space ||
@@ -178,7 +223,7 @@ const save = useMutation({
       },
       false,
     )
-    if (session.space?.id !== space) return
+    if (session.space?.id !== space || session.generation !== generation) return
     replay.clear()
     await refetch()
   },
@@ -242,7 +287,7 @@ const save = useMutation({
       :loading="isPending"
       ><ul class="space-y-5">
         <li
-          v-for="account in data"
+          v-for="account in data?.accounts"
           :key="account.id"
           class="flex flex-wrap items-end gap-4"
         >
@@ -277,5 +322,23 @@ const save = useMutation({
         </li>
       </ul></ResourceState
     >
+    <div
+      v-if="
+        session.space && !session.space.shared && (pageIndex || data?.has_more)
+      "
+      class="flex gap-3"
+    >
+      <NeButton
+        kind="secondary"
+        :disabled="!pageIndex || save.isLoading.value"
+        @click="previousPage"
+        >{{ t('common.previous') }}</NeButton
+      ><NeButton
+        kind="secondary"
+        :disabled="!data?.has_more || save.isLoading.value"
+        @click="nextPage"
+        >{{ t('common.next') }}</NeButton
+      >
+    </div>
   </div>
 </template>
