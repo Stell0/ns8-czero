@@ -37,6 +37,7 @@ DESCRIPTIONS = {
     'compilation_policy_set': 'Admin: replace bounded compiler policy at the expected revision. Enabling requires actual operator authorization reference. Installs no scheduler and publishes no knowledge.',
     'compilation_source_bindings_get': 'Read exact current original source/chunk bindings for a bounded selection. Metadata only, no writes. Expired citations return 410; never substitute another generation.',
     'compilation_propose': 'Editor: queue a bounded source-backed improvement under enabled policy; retrieval origin also requires retrieval_feedback and an after-answer external workflow; deduplicates stable targets and exact inputs. No raw queries, answers or prompts. Contradictions remain held. Does not compile or publish.',
+    'compilation_proposal_match': 'Read the selected-space task candidate using the canonical proposal identity. Read back the exact task and current Wiki before reuse. No proposal or receipt is created.',
     'compilation_tasks_list': 'Read bounded selected-space proposal metadata and keyset recovery cursor. Does not lease or process work.',
     'compilation_tasks_get': 'Read one exact selected-space proposal, revisions and recovery identities.',
     'compilation_run_claim': 'Editor: claim/renew/recover one bounded logical run under enabled policy, retaining actor/owner/fence, budgets and retry history. No model execution. Keep actual returned revisions; stale replay is denied.',

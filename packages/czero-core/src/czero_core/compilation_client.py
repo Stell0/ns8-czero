@@ -210,7 +210,8 @@ async def feedback_after_answer(call, space_id, observation=None, *, answer_deli
         return {'outcome':'skipped','reason':'read_only_or_answer_not_delivered','compiled':False}
     submitted=False; saved_id=None; calls=0
     try:
-        if not FEEDBACK_TOOLS <= set(operation_names):
+        operations=set(operation_names)
+        if not FEEDBACK_TOOLS <= operations:
             return {'outcome':'skipped','reason':'capability_unavailable','compiled':False}
         if type(timeout_seconds) not in (int,float) or not math.isfinite(timeout_seconds) or not 0<timeout_seconds<=5:
             raise ValueError('invalid_feedback_budget')
@@ -243,10 +244,23 @@ async def feedback_after_answer(call, space_id, observation=None, *, answer_deli
             packet=await invoke('compilation_source_bindings_get',{'data':{'selections':candidate['selections']}})
             bindings=sorted([{**s,'chunks':sorted(s['chunks'],key=lambda c:c['chunk_id'])}
                 for s in packet['source_bindings']],key=lambda s:s['logical_document_id'])
+            proposal={'policy_revision':policy['revision'],'origin':'retrieval',
+                'reason':candidate['reason'],'topic_key':candidate['topic_key'],
+                'source_label':candidate['source_label'],'source_bindings':bindings,'target':target}
+            canonical_lookup=bool(target and 'compilation_proposal_match' in operations)
             def matches(task):
-                return (task.get('purpose','knowledge')=='knowledge' and task['source_bindings']==bindings
-                    and task['profile_id']==config['profile_id'] and task['profile_version']==config['profile_version']
-                    and task['reason']==candidate['reason'] and task['target']==(target or {}))
+                if (task.get('purpose','knowledge')!='knowledge' or task['source_bindings']!=bindings
+                        or task['profile_id']!=config['profile_id'] or task['profile_version']!=config['profile_version']):
+                    return False
+                # Core resolves equivalent reasons in a canonical lookup. A contradiction can strengthen a hold.
+                if task['reason']!=candidate['reason'] and (not canonical_lookup or candidate['reason']=='contradiction'):
+                    return False
+                if task['target']==(target or {}):
+                    return True
+                # A managed page may be the output of a task with no explicit target.
+                return bool(target and any(
+                    all(record.get(field)==value for field,value in target.items())
+                    for record in (task.get('publication') or {}).get('records',[])))
             async def inspect_wiki(task=None):
                 reference=target
                 if not reference and task:
@@ -265,24 +279,28 @@ async def feedback_after_answer(call, space_id, observation=None, *, answer_deli
                         'query':candidate['source_label'],'kind':'wiki','limit':3,'mode':'text','rerank':'off','graph_depth':0}})
                     if result['hits']: return 'wiki_resolution_required'
                 return None
-            listed=await invoke('compilation_tasks_list',{'topic_key':candidate['topic_key'],'limit':5})
-            if len(listed['tasks'])>5: raise ValueError('feedback_task_budget')
-            previous=next((t for t in listed['tasks'] if matches(t)),None)
+            incomplete=False
+            if canonical_lookup:
+                matched=await invoke('compilation_proposal_match',{'data':{'data':proposal}})
+                task=matched['task']
+                previous=task if task and matches(task) else None
+            else:
+                listed=await invoke('compilation_tasks_list',{'topic_key':candidate['topic_key'],'limit':5})
+                if len(listed['tasks'])>5: raise ValueError('feedback_task_budget')
+                previous=next((t for t in listed['tasks'] if matches(t)),None)
+                incomplete=bool(listed.get('next_cursor'))
             if previous:
                 actual=await invoke('compilation_tasks_get',{'task_id':previous['id']})
-                if not matches(actual):
+                if actual['id']!=previous['id'] or not matches(actual):
                     return {'outcome':'deferred','reason':'task_changed','compiled':False}
                 issue=await inspect_wiki(actual)
                 if issue: return {'outcome':'deferred','reason':issue,'compiled':False}
                 return {'outcome':'existing','task_id':actual['id'],'task_revision':actual['revision'],
                     'state':actual['state'],'compiled':False}
-            if listed.get('next_cursor'):
+            if incomplete:
                 return {'outcome':'deferred','reason':'task_comparison_incomplete','compiled':False}
             issue=await inspect_wiki()
             if issue: return {'outcome':'deferred','reason':issue,'compiled':False}
-            proposal={'policy_revision':policy['revision'],'origin':'retrieval',
-                'reason':candidate['reason'],'topic_key':candidate['topic_key'],
-                'source_label':candidate['source_label'],'source_bindings':bindings,'target':target}
             submitted=True
             saved=await invoke('compilation_propose',{'data':{'data':proposal,'idempotency_key':request_key}})
             if saved.get('outcome')=='deferred_capacity' and 'task' not in saved:

@@ -53,8 +53,11 @@ class PolicySet(StrictRequest):
     idempotency_key: str = Field(min_length=1, max_length=128)
 
 
-class Proposal(StrictRequest):
+class ProposalMatch(StrictRequest):
     data: dict = Field(json_schema_extra=schema('PROPOSAL'))
+
+
+class Proposal(ProposalMatch):
     idempotency_key: str = Field(min_length=1, max_length=128)
 
 
@@ -152,6 +155,12 @@ def install(app, database, auth, read_context, write_context):
     @operation('compilation_propose', 'Editor: queue a bounded source-backed improvement under enabled policy; deduplicates stable targets and exact inputs. No raw queries, answers or prompts. Contradictions remain held. Does not compile or publish.', Role.EDITOR, dict, read_only=False, space_field='space_id', additional_scopes=('c0:read',))
     def propose(data: Proposal, space_id: UUID, context: RequestAccess = Depends(write_context)):
         return invoke(space_id, 'propose', context.actor, **data.model_dump())
+
+    if hasattr(service, 'match_proposal'):
+        @app.post('/api/v1/compilation/proposals/match', response_model=dict)
+        @operation('compilation_proposal_match', 'Read the selected-space task candidate using the canonical proposal identity. No proposal or receipt is created.', Role.READER, dict, space_field='space_id')
+        def proposal_match(data: ProposalMatch, space_id: UUID, context: RequestAccess = Depends(read_context)):
+            return invoke(space_id, 'match_proposal', context.actor, **data.model_dump())
 
     @app.get('/api/v1/compilation/tasks', response_model=dict)
     @operation('compilation_tasks_list', 'Read bounded selected-space proposal metadata and keyset recovery cursor. Does not lease or process work.', Role.READER, dict, space_field='space_id')
