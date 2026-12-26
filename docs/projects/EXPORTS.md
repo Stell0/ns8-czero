@@ -23,7 +23,10 @@ failures produce PARTIAL preparation. Retain it and retry into a new directory.
 every request. Catalog descriptors specify key fields and text/hash kinds. Pages
 contain at most 100 rows/262144 bytes; cursors bind space and kind. Text fragments
 contain at most 32768 characters with immutable IDs/character offsets. The client
-checks complete UTF-8 hashes, without truncation.
+checks complete UTF-8 hashes, without truncation. After checking current access to
+the selected project, REST and MCP report retired document and Wiki revision
+identities as `410 content_superseded`. Unknown fragment IDs, fragment IDs outside
+the selected project and invalid offsets return `422 invalid_project_request`.
 
 The deterministic version1 manifest includes configuration, topics, queue,
 workflows, budgets, source receipts, results, reports, maintenance, used object
