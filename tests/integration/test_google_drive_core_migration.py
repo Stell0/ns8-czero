@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
+from czero_core.database import SCHEMA_REVISION
 from test_current_content_migration import current_core_python
 
 pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
@@ -106,7 +107,7 @@ db.close()
             run([str(current_core_python),'-I','-m','czero_core.migrate'], runtime=runtime)
             assert public_state() == before
             with db.connect() as c:
-                assert c.execute(text('SELECT version_num FROM alembic_version')).scalar_one() == '0051_space_automation'
+                assert c.execute(text('SELECT version_num FROM alembic_version')).scalar_one() == SCHEMA_REVISION
                 assert c.execute(text("SELECT count(*) FROM c0_source_update_runs WHERE diagnostics<>'{}'")).scalar_one() == 0
                 assert c.execute(text('SELECT enabled,revision,next_run_at FROM c0_automatic_sources WHERE id=:id'),
                                  {'id':legacy}).one()==(False,2,None)

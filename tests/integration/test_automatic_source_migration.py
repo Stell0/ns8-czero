@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
+from czero_core.database import SCHEMA_REVISION
 from test_current_content_migration import current_core_python
 
 
@@ -67,16 +68,30 @@ def test_published_personal_upgrade_preserves_all_rows_and_import_fences(
         with database.connect() as c:
             assert c.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0041_personal_aliases'
             names=c.execute(text("SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename<>'alembic_version' ORDER BY tablename")).scalars().all()
-            def snapshot():
-                return {table:c.exec_driver_sql('SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),\'[]\'::jsonb) FROM "'+table+'" t').scalar_one() for table in names}
+            added_fields = {
+                'c0_personal_checkpoints': ['inventory_generation', 'inventory_hash', 'inventory_scan_id'],
+                'c0_personal_imports': ['local_override_version_id'],
+            }
+            def snapshot(*, upgraded=False):
+                result = {}
+                for table in names:
+                    new_fields = added_fields.get(table, []) if upgraded else []
+                    result[table] = c.execute(text(f'''SELECT COALESCE(jsonb_agg(payload ORDER BY payload::text), '[]'::jsonb)
+                        FROM (SELECT to_jsonb(t)-CAST(:new_fields AS text[]) AS payload FROM "{table}" t) rows'''),
+                        {'new_fields': new_fields}).scalar_one()
+                return result
             before=snapshot()
             for _ in range(2):
                 # Release the snapshot's read locks before a separate connection
                 # replaces the PDF size constraint on the populated table.
                 c.commit()
                 run(current_core_python,'-m','czero_core.migrate')
-                assert snapshot()==before
-                assert c.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0051_space_automation'
+                assert c.execute(text('''SELECT inventory_generation,inventory_hash,inventory_scan_id
+                    FROM c0_personal_checkpoints''')).one() == (None, None, None)
+                assert c.execute(text('''SELECT count(*) FROM c0_personal_imports
+                    WHERE local_override_version_id IS NOT NULL''')).scalar_one() == 0
+                assert snapshot(upgraded=True)==before
+                assert c.execute(text('SELECT version_num FROM alembic_version')).scalar_one()==SCHEMA_REVISION
                 assert c.execute(text('SELECT count(*) FROM c0_automatic_sources')).scalar_one()==0
         with database.begin() as c:c.execute(text('UPDATE c0_personal_config SET validated=false'))
         run(current_core_python,probe,CZERO_PERSONAL_STAGE='verify')

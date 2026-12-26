@@ -17,7 +17,7 @@ from sqlalchemy.exc import DataError, DBAPIError, IntegrityError
 
 from czero_core.access import AccessService
 from czero_core.compilation import CompilationService
-from czero_core.database import Database
+from czero_core.database import Database, SCHEMA_REVISION
 from czero_core import migrate
 from czero_core.migrate import migrate_database
 from czero_core.projects import ProjectService
@@ -30,7 +30,6 @@ from test_compilation import checkpoint
 pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL URL required')
 RELEASE = 'a85dac044bc4b38e0bb581111cda4a04a104124a'
 MONITORING_REVISION = '0049_monitor_receipt_lookup'
-REVISION = '0051_space_automation'
 OFFSET_CHECK = 'c0_compilation_dependencies_paired_offsets'
 COUNTER_CHECK = 'c0_compilation_runs_budget_integer_counters'
 COUNTER_LIMITS = {'requests': 1000000, 'charged_tokens': 1000000000000,
@@ -166,7 +165,7 @@ def _compilation_rows(connection):
 def test_fresh_compilation_integrity_migration_can_run_twice(compilation_upgrade_db):
     for _ in range(2):
         migrate_database(compilation_upgrade_db)
-        assert compilation_upgrade_db.health()['schema_revision'] == REVISION
+        assert compilation_upgrade_db.health()['schema_revision'] == SCHEMA_REVISION
         with compilation_upgrade_db.engine.connect() as connection:
             assert _validated_checks(connection) == {OFFSET_CHECK: True, COUNTER_CHECK: True}
 
@@ -185,7 +184,7 @@ def test_compilation_upgrade_can_retry_after_lock_timeout(released_compilation):
         assert _validated_checks(competing_connection) == {}
 
     migrate_database(database)
-    assert database.health()['schema_revision'] == REVISION
+    assert database.health()['schema_revision'] == SCHEMA_REVISION
     with database.engine.connect() as connection:
         assert _compilation_rows(connection) == before
         assert _validated_checks(connection) == {OFFSET_CHECK: True, COUNTER_CHECK: True}
@@ -238,7 +237,7 @@ def test_compilation_upgrade_blocks_invalid_rows_then_preserves_debits_on_retry(
 
     for _ in range(2):
         migrate_database(database)
-        assert database.health()['schema_revision'] == REVISION
+        assert database.health()['schema_revision'] == SCHEMA_REVISION
         with database.engine.connect() as connection:
             assert _validated_checks(connection) == {OFFSET_CHECK: True, COUNTER_CHECK: True}
             assert _compilation_rows(connection) == expected
@@ -359,7 +358,7 @@ print(json.dumps(_seed_monitoring_receipt(Database(), json.load(sys.stdin))))
 
     for _ in range(2):
         migrate_database(database)
-        assert database.health()['schema_revision'] == REVISION
+        assert database.health()['schema_revision'] == SCHEMA_REVISION
         with database.engine.connect() as connection:
             assert _validated_checks(connection) == {OFFSET_CHECK: True, COUNTER_CHECK: True}
             assert _compilation_rows(connection) == expected
