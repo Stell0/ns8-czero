@@ -3,6 +3,8 @@
 
 Retain library-only cases; native application collectors belong to their own PR.
 """
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 import os
 import time
 from uuid import UUID, uuid4
@@ -12,19 +14,20 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
 
 from czero_core.access import AccessService
+from czero_core.current_content import CONTENT_LOCK, content_lock
 from czero_core.database import Database
 from czero_core.identity import PermissionDenied, Role, VerifiedIdentity
 from czero_core.jobs import default_registry
 from czero_core.migrate import migrate_database
 from czero_core.personal_data import PersonalDataConflict, PersonalDataService, require_consent_role
-from czero_core.sources import OriginalStore, SourceService, register_source_handlers
+from czero_core.sources import OriginalStore, SourceConflict, SourceService, register_source_handlers
 from czero_core.spaces import SpaceService
 
 pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
 
 
 @pytest.fixture
-def personal(tmp_path):
+def personal(tmp_path, request):
     base = make_url(os.environ['CZERO_TEST_DATABASE_URL'])
     name = 'c0_personal_' + uuid4().hex
     admin = create_engine(base.set(database='postgres'), isolation_level='AUTOCOMMIT')
@@ -32,8 +35,20 @@ def personal(tmp_path):
         c.exec_driver_sql(f'CREATE DATABASE {name}')
     db = Database(base.set(database=name).render_as_string(hide_password=False))
     try:
-        migrate_database(db)
-        migrate_database(db)
+        if revision := getattr(request, 'param', None):
+            from pathlib import Path
+            from alembic import command
+            from alembic.config import Config
+            from czero_core import migrate
+
+            migration_config = Config()
+            migration_config.set_main_option('script_location', str(Path(migrate.__file__).with_name('migrations')))
+            with db.engine.begin() as c:
+                migration_config.attributes['connection'] = c
+                command.upgrade(migration_config, revision)
+        else:
+            migrate_database(db)
+            migrate_database(db)
         issuer = 'https://idp.example.test/realms/test'
         access = AccessService(db, issuer, uuid4(), admit_readers=True)
         def login(key, username='person'):
@@ -245,6 +260,129 @@ def test_local_edit_can_publish_while_managed_pending_generation_is_fenced(perso
     assert submit(personal,row)['state']=='overridden'
 
 
+def wait_for_blocked_transaction(connection):
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        if connection.execute(text("""SELECT EXISTS (
+            SELECT 1 FROM pg_locks WHERE NOT granted
+            AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))""")).scalar_one():
+            return
+        time.sleep(0.01)
+    pytest.fail('The second transaction did not wait for the first')
+
+
+@pytest.mark.parametrize('collector_first', [True, False], ids=['collector-first', 'upload-first'])
+def test_binary_upload_and_import_refresh_serialize(personal, collector_first):
+    service, _, _, instance, login, _ = personal
+    row = provision(personal)
+    actor = login(row['directory_id'])
+    first = submit(personal, row)
+    selected = service.sources.in_space(row['space_id'])
+    scan_id = uuid4()
+
+    def upload():
+        return selected.ingest(actor, BytesIO(b'Locally edited evidence'), title='Local edit',
+            filename='local.txt', media_type='text/plain', source_id=first['source_id'], expected_revision=1)
+
+    def refresh():
+        return service.submit(owner_id=row['id'], generation=1, connector='webtop', instance_id=instance,
+            remote_key='INBOX/42', kind='message', title='Synthetic mail', content=b'Refreshed message',
+            scan_id=scan_id)
+
+    lead, follow = (refresh, upload) if collector_first else (upload, refresh)
+    engine = service.database.engine
+    pending = None
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def overlap(connection, cursor, statement, parameters, context, executemany):
+            nonlocal pending
+            if pending is not None:
+                return
+            if collector_first:
+                ready = statement.startswith('SELECT pg_advisory_xact_lock(') and parameters['key'] == CONTENT_LOCK
+            else:
+                ready = statement.startswith('UPDATE c0_personal_imports SET state=')
+            if ready:
+                # Pause the leading writer until PostgreSQL proves the other writer is waiting.
+                pending = pool.submit(follow)
+                wait_for_blocked_transaction(connection)
+
+        event.listen(engine, 'after_cursor_execute', overlap)
+        try:
+            winner = lead()
+        finally:
+            event.remove(engine, 'after_cursor_execute', overlap)
+        assert pending is not None
+        if collector_first:
+            assert winner['state'] == 'staged'
+            with pytest.raises(SourceConflict):
+                pending.result(timeout=5)
+            winner_version = UUID(winner['version_id'])
+            assert winner['source_id'] == first['source_id']
+        else:
+            assert pending.result(timeout=5) == {'state': 'overridden', 'source_id': first['source_id']}
+            assert str(winner['source_id']) == first['source_id']
+            winner_version = winner['id']
+
+    assert selected.get(actor, first['source_id'])['revision'] == 2
+    versions = selected.versions(actor, first['source_id'])
+    assert [(version['id'], version['number']) for version in versions] == [(winner_version, 2)]
+    with engine.connect() as connection:
+        receipt = connection.execute(text('SELECT * FROM c0_personal_imports')).mappings().one()
+    assert receipt['source_id'] == UUID(first['source_id'])
+    assert receipt['last_seen_scan'] == scan_id
+    if collector_first:
+        # The losing upload must roll back its receipt update along with the revision conflict.
+        assert receipt['state'] == 'managed'
+        assert receipt['source_revision'] == 2
+        assert receipt['version_id'] == winner_version
+        assert receipt['content_hash'] == versions[0]['content_hash']
+    else:
+        assert receipt['state'] == 'overridden'
+        assert receipt['source_revision'] == 1
+        assert receipt['version_id'] == UUID(first['version_id'])
+
+
+@pytest.mark.parametrize('isolation_level', [None, 'REPEATABLE READ'], ids=['default', 'repeatable-read'])
+def test_binary_upload_rechecks_delegated_authority_after_content_wait(personal, monkeypatch, isolation_level):
+    from czero_core.api_keys import ApiKeyService
+    from czero_core.operations import ScopeDenied
+
+    service, _, _, _, login, _ = personal
+    row = provision(personal)
+    actor = login(row['directory_id'])
+    first = submit(personal, row)
+    selected = service.sources.in_space(row['space_id'])
+    keys = ApiKeyService(service.access, client_id='native-test', client_secret='synthetic-secret',
+        resource='https://c0.example.test/mcp')
+    writable = keys.create(actor, name='Personal write', scopes={'c0:read', 'c0:write'}, space_ids=[row['space_id']])
+    writer = keys.verify(writable['key'], resource=keys.resource).actor
+    readonly = keys.create(actor, name='Personal read', scopes={'c0:read'}, space_ids=[row['space_id']])
+    reader = keys.verify(readonly['key'], resource=keys.resource).actor
+
+    def upload(delegated_actor):
+        return selected.ingest(delegated_actor, BytesIO(b'Locally edited evidence'), title='Local edit',
+            filename='local.txt', media_type='text/plain', source_id=first['source_id'], expected_revision=1)
+
+    engine = service.database.engine
+    if isolation_level is not None:
+        engine = engine.execution_options(isolation_level=isolation_level)
+        monkeypatch.setattr(service.database, 'engine', engine)
+    with pytest.raises(ScopeDenied):
+        upload(reader)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with engine.begin() as connection:
+            content_lock(connection)
+            pending = pool.submit(upload, writer)
+            wait_for_blocked_transaction(connection)
+            keys.revoke(actor, writable['id'])
+        with pytest.raises(PermissionDenied):
+            pending.result(timeout=5)
+
+    assert selected.get(actor, first['source_id'])['revision'] == 1
+    assert len(selected.versions(actor, first['source_id'])) == 1
+    assert submit(personal, row)['state'] == 'unchanged'
+
+
 def test_disable_reenable_reimports_without_turning_cleanup_into_user_exclusion(personal):
     service,owner,provider,instance,_,_=personal
     row=provision(personal);first=submit(personal,row)
@@ -296,7 +434,6 @@ def test_operation_discovery_and_selected_personal_write(personal):
 
 
 def test_partial_inventory_cannot_supply_removal_candidates(personal):
-    from datetime import datetime,timedelta,timezone
     from czero_core.personal_data import inventory_candidates,record_checkpoint,queue_confirmed_removal
     service,owner,provider,instance,_,_=personal
     row=provision(personal);first=submit(personal,row)
@@ -308,14 +445,15 @@ def test_partial_inventory_cannot_supply_removal_candidates(personal):
         cursor={'inventory_hash':digest},status='partial',complete=False)
     _,missing=inventory_candidates(service,owner_id=row['id'],generation=1,connector='webtop',instance_id=instance,scan_id=scan)
     assert missing==[]
-    # Even two immediately repeated complete scans cannot delete during page shifts.
+    # Even a distinct traversal cannot supply candidates before the stability interval.
     record_checkpoint(service,owner_id=row['id'],generation=1,connector='webtop',instance_id=instance,
-        cursor={'inventory_hash':digest},status='reconciled',complete=True)
-    _,missing=inventory_candidates(service,owner_id=row['id'],generation=1,connector='webtop',instance_id=instance,scan_id=scan)
+        cursor={'inventory_hash':digest},status='reconciled',complete=True,complete_scan_id=scan)
+    next_scan=uuid4()
+    _,missing=inventory_candidates(service,owner_id=row['id'],generation=1,connector='webtop',instance_id=instance,scan_id=next_scan)
     assert missing==[]
     with service.database.engine.begin() as c:
         c.execute(text("UPDATE c0_personal_checkpoints SET last_inventory=now()-interval '6 minutes' WHERE owner_id=:owner"),{'owner':UUID(row['id'])})
-    _,missing=inventory_candidates(service,owner_id=row['id'],generation=1,connector='webtop',instance_id=instance,scan_id=scan)
+    _,missing=inventory_candidates(service,owner_id=row['id'],generation=1,connector='webtop',instance_id=instance,scan_id=next_scan)
     assert len(missing)==1 and str(missing[0]['source_id'])==first['source_id']
     # Candidates themselves did not delete anything; only a separately confirmed read can queue retirement.
     with service.database.engine.connect() as c:
@@ -349,15 +487,18 @@ def test_confirmed_removal_survives_local_override_retry(personal):
     assert inventory_candidates(service, owner_id=row['id'], generation=1, connector='webtop',
         instance_id=instance, scan_id=scan)[1] == []
     record_checkpoint(service, owner_id=row['id'], generation=1, connector='webtop', instance_id=instance,
-        cursor={'inventory_hash': digest}, status='reconciled', complete=True)
+        cursor={'inventory_hash': digest}, status='reconciled', complete=True, complete_scan_id=scan)
     assert inventory_candidates(service, owner_id=row['id'], generation=1, connector='webtop',
         instance_id=instance, scan_id=scan)[1] == []
     assert service.cleanup() == 0
     with service.database.engine.begin() as c:
         c.execute(text("UPDATE c0_personal_checkpoints SET last_inventory=now()-interval '6 minutes' WHERE owner_id=:owner"),
             {'owner': UUID(row['id'])})
+    next_scan = uuid4()
+    service.submit(owner_id=row['id'], generation=1, connector='webtop', instance_id=instance,
+        remote_key='INBOX/43', kind='message', title='Still present', content=b'Managed body', scan_id=next_scan)
     _, missing = inventory_candidates(service, owner_id=row['id'], generation=1, connector='webtop',
-        instance_id=instance, scan_id=scan)
+        instance_id=instance, scan_id=next_scan)
     assert [(item['remote_key'], str(item['source_id'])) for item in missing] == [('INBOX/42', first['source_id'])]
 
     queue_confirmed_removal(service, owner_id=row['id'], generation=1, connector='webtop',

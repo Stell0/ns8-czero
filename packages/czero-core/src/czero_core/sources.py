@@ -212,13 +212,20 @@ class SourceService(SpaceBound):
             raise ValueError('invalid_upload')
         encoded = _metadata({} if metadata is None else metadata)
         with self.database.engine.begin() as connection:
+            # A caller may configure the engine for repeatable reads. The snapshot
+            # must be refreshed after the content mutex wait to see revocations.
+            connection.exec_driver_sql('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+            from .current_content import content_lock
+            # Match the importer before authorizing or updating its receipt.
+            content_lock(connection)
             hold_authority(connection)
             self._authorize(connection, actor, Role.EDITOR)
             from .personal_data import mark_local_change
-            mark_local_change(connection, source_id)
+            local_override = mark_local_change(connection, source_id)
             return self._ingest(connection, stream, title=title, filename=filename,
                 media_type=media_type, retain_original=retain_original, encoded=encoded,
-                source_id=source_id, expected_revision=expected_revision, pdf_authorization=_pdf_authorization)
+                source_id=source_id, expected_revision=expected_revision, pdf_authorization=_pdf_authorization,
+                local_override=local_override)
 
     def ingest_text(self, actor, *, idempotency_key, title, body, media_type='text/plain',
                     metadata=None, source_id=None, expected_revision=None):
@@ -249,18 +256,26 @@ class SourceService(SpaceBound):
             'source_id': str(source_id) if source_id else None, 'expected_revision': expected_revision}
         def execute(connection, current):
             from .personal_data import mark_local_change
-            mark_local_change(connection, source_id)
+            local_override = mark_local_change(connection, source_id)
             return self._ingest(connection, BytesIO(content), title=title,
                 filename='evidence.md' if media_type == 'text/markdown' else 'evidence.txt',
                 media_type=media_type, retain_original=False, encoded=encoded,
-                source_id=source_id, expected_revision=expected_revision)
+                source_id=source_id, expected_revision=expected_revision, local_override=local_override)
         return mutate(self.database, self._authorize, actor, 'source.ingest_text', payload,
                       idempotency_key, execute, conflict=SourceConflict)
 
+    @staticmethod
+    def _pending_versions(connection, source):
+        return connection.execute(text('''SELECT id FROM c0_source_versions
+            WHERE source_id=:source AND id IS DISTINCT FROM CAST(:current AS uuid)'''),
+            {'source':source['id'],'current':source['current_version_id']}).scalars().all()
+
     def _ingest(self, connection, stream, *, title, filename, media_type,
-                retain_original, encoded, source_id, expected_revision, force_reindex=False, queue_extraction=True, pdf_authorization=None):
+                retain_original, encoded, source_id, expected_revision, force_reindex=False,
+                queue_extraction=True, pdf_authorization=None, retired_source=None, local_override=False):
         """Trusted writer; callers own validation, authorization and transaction."""
         from .current_content import content_lock,retire_versions
+        from .personal_data import bind_local_publication
         content_lock(connection)
         version_id = uuid4()
         if source_id is None:
@@ -285,7 +300,12 @@ class SourceService(SpaceBound):
             # Identical first uploads with the same provenance deduplicate,
             # including concurrent deliveries. Different provenance stays
             # a separate source; changed bytes require explicit versioning.
-            ingest_key = hashlib.sha256(json.dumps([title, encoded, media_type, digest], ensure_ascii=False).encode()).hexdigest()
+            key_parts = [title, encoded, media_type, digest]
+            if retired_source is not None:
+                # A returning import starts a new source lineage. Keep the
+                # old source and its first-upload key reserved.
+                key_parts.append(str(retired_source))
+            ingest_key = hashlib.sha256(json.dumps(key_parts, ensure_ascii=False).encode()).hexdigest()
             source = connection.execute(text('''INSERT INTO c0_sources(space_id,id,ingest_key,title,metadata)
                 VALUES (:space,:id,:key,:title,CAST(:metadata AS jsonb))
                 ON CONFLICT(space_id,ingest_key) DO UPDATE SET ingest_key=EXCLUDED.ingest_key RETURNING *'''),
@@ -308,12 +328,21 @@ class SourceService(SpaceBound):
             connection.execute(text('DELETE FROM c0_original_cleanup WHERE version_id=:id'),{'id':version_id})
             if existing['media_type'] != media_type or existing['retain_original'] != retain_original:
                 raise SourceConflict()
+            if local_override and existing['id'] == source['current_version_id']:
+                # The local edit chose the current evidence. Pending imports
+                # must not inherit the receipt's new local override status.
+                from .extraction_queue import cancel_versions
+                pending = self._pending_versions(connection, source)
+                cancel_versions(connection, pending)
+                retire_versions(connection, pending)
             if existing['id']==source['current_version_id'] and (source['title']!=title or source['metadata']!=json.loads(encoded)):
                 self._update_current_metadata(connection,source_id,title,encoded)
             elif existing['id']!=source['current_version_id'] and (existing['publication_title']!=title or existing['publication_metadata']!=json.loads(encoded)):
                 connection.execute(text('UPDATE c0_source_versions SET publication_title=:title,publication_metadata=CAST(:metadata AS jsonb) WHERE id=:id'),
                     {'id':existing['id'],'title':title,'metadata':encoded})
                 connection.execute(text('UPDATE c0_sources SET revision=revision+1,updated_at=now() WHERE id=:id'),{'id':source_id})
+            if local_override:
+                bind_local_publication(connection, source_id, existing['id'])
             if pdf_authorization is not None:
                 if existing['state'] == 'failed' and existing['error_code'] == 'encrypted_pdf':
                     self.originals.check(existing)
@@ -323,9 +352,7 @@ class SourceService(SpaceBound):
                     self.pdf_access.save(connection, existing, pdf_authorization)
             return version_view(existing)
         # Bound abandoned replacements; current publication remains protected.
-        pending=connection.execute(text('SELECT id FROM c0_source_versions WHERE source_id=:source AND id IS DISTINCT FROM CAST(:current AS uuid)'),
-            {'source':source_id,'current':source['current_version_id']}).scalars().all()
-        retire_versions(connection,pending)
+        retire_versions(connection,self._pending_versions(connection, source))
         number=connection.execute(text('UPDATE c0_sources SET next_version_number=next_version_number+1 WHERE id=:id RETURNING next_version_number-1'),{'id':source_id}).scalar_one()
         job_id = None
         if queue_extraction:
@@ -338,6 +365,8 @@ class SourceService(SpaceBound):
              'media': media_type, 'hash': digest, 'size': size, 'retain': retain_original, 'job': job_id,'title':title,'metadata':encoded,'reindex':force_reindex}).mappings().one()
         if pdf_authorization is not None:
             self.pdf_access.save(connection, row, pdf_authorization)
+        if local_override:
+            bind_local_publication(connection, source_id, version_id)
         if number > 1:
             connection.execute(text('UPDATE c0_sources SET revision=revision+1,updated_at=now() WHERE id=:id'), {'id': source_id})
         connection.execute(text('DELETE FROM c0_original_cleanup WHERE version_id=:id'),{'id':version_id})
@@ -486,7 +515,7 @@ class SourceService(SpaceBound):
                 return self._ingest(connection,original,title=source['title'],filename=row['filename'],
                     media_type=row['media_type'],retain_original=row['retain_original'],encoded=json.dumps(source['metadata']),
                     source_id=identifier,expected_revision=expected_revision,force_reindex=True,
-                    pdf_authorization=authorization)
+                    pdf_authorization=authorization, local_override=True)
         return mutate(self.database,self._authorize,actor,'source.reindex',payload,idempotency_key,
             execute,conflict=SourceConflict)
 
@@ -653,7 +682,7 @@ class SourceService(SpaceBound):
 def _publish_extracted(connection,row,evidence,segments,jobs,*,reuse_identical=True,structure=None,chunking_profile='fixed-v1',access=None):
     """Trusted complete evidence; caller owns the content lock/transaction."""
     from .personal_data import guard_publication
-    guard_publication(connection, row['source_id'], row['id'])
+    personal_import = guard_publication(connection, row['source_id'], row['id'], access=access)
     from .automatic_sources import guard_publication as guard_automatic
     automatic=guard_automatic(connection,row,access)
     if automatic is False:return {'state':'cancelled'}
@@ -673,6 +702,12 @@ def _publish_extracted(connection,row,evidence,segments,jobs,*,reuse_identical=T
             from .current_content import retire_versions
             connection.execute(text('UPDATE c0_sources SET title=:title,metadata=CAST(:metadata AS jsonb),updated_at=now() WHERE id=:id'),
                 {'id':source['id'],'title':row['publication_title'],'metadata':json.dumps(row['publication_metadata'])})
+            if personal_import:
+                # A repeat of the new raw input should resolve to the retained
+                # evidence even though the candidate version is retired.
+                connection.execute(text('''UPDATE c0_personal_imports SET version_id=:current
+                    WHERE source_id=:source AND version_id=:candidate'''),
+                    {'current':source['current_version_id'], 'source':source['id'], 'candidate':version_id})
             retire_versions(connection,[version_id])
             return {'state':'unchanged','current_version_id':str(source['current_version_id'])}
     document_id = uuid5(version_id, 'document')

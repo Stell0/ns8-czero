@@ -58,6 +58,29 @@ source `280ca06639bf6df55082aca397c2a6a585d988e0`. See the upstream
 [contract](https://github.com/Stell0/ns8-czero/blob/280ca06639bf6df55082aca397c2a6a585d988e0/docs/personal-data/CONTRACT.md).
 Native personal-data collection and application controls remain separate work.
 
+Schema 0052 retains resumable personal inventory cursors during upgrade. It
+starts a new comparison with the first verified complete traversal after upgrade.
+Use a unique scan ID per traversal and provide it to `record_checkpoint` with
+the inventory digest for a successful reconciled completion. Collectors that
+reset their cursor on completion pass `complete_scan_id` separately. Completions
+without a scan ID can save progress. Candidates require a distinct matching
+traversal in the same generation at least five minutes after the saved
+completion, followed by the collector's positive control and exact absence
+check before it queues removal.
+
+Use the current issuer's configured `AccessService` when registering source
+workers so they recognize a configured owner's historical block marker the
+same way as staging. A byte-identical return after confirmed remote removal
+starts a new source lineage. User exclusions persist. Equivalent text can
+retain the current evidence and record the newest raw observation in the
+import receipt. Receipts already pointing at retired staging versions may need
+one fresh extraction on the next observation. Workers also fence obsolete
+queued versions left by an earlier return to current bytes. Explicit local
+overrides bind the selected version for ordinary source publication. For older
+overrides without a version binding, workers reject versions with matching
+collector provenance and the collector filename. Local edits that reuse
+current evidence retire pending replacements for the imported source.
+
 ## Structured table browsing producer (0.49)
 
 `ObjectService.list_types(populated_only=True)` returns only types with records
