@@ -5,14 +5,17 @@ import asyncio
 import hashlib
 import json
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 from oauth_browser import OAuthBrowser
 from httpx import ASGITransport
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from test_session_renewal_http import renewing_app, login, refresh
 from test_auth_http import ORIGIN, application
+from czero_core.identity import Role, VerifiedIdentity
 from czero_core.sessions import REMEMBER_SECONDS
 
 
@@ -93,6 +96,72 @@ def test_user_read_still_renews_browser_and_native_idle(renewing_app, remembered
             assert current[0] > original[0] and current[2] > original[2]
             assert (current[1] > original[1]) is remembered
             assert ('c0_session=' in response.headers.get('set-cookie', '')) is remembered
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize('operation', ['read', 'write'])
+def test_renewal_storage_failure_preserves_completed_response(renewing_app, monkeypatch, caplog, operation):
+    async def check():
+        app, _, clock, state = renewing_app
+        auth = app.state.auth
+        async with OAuthBrowser(transport=ASGITransport(app=app, raise_app_exceptions=False),
+                                base_url=ORIGIN) as client:
+            profile = await remembered_login(client, state)
+            cookie = client.cookies.get('c0_session')
+            expires_at = browser_deadlines(app, cookie)[1]
+            clock[0] += 60
+            renewals = []
+
+            def unavailable(value):
+                renewals.append(value == cookie)
+                raise SQLAlchemyError('private renewal storage detail')
+
+            with monkeypatch.context() as faults:
+                faults.setattr(auth.sessions, 'renew_browser', unavailable)
+                if operation == 'read':
+                    result = await client.get('/api/v1/me')
+                    assert (result.status_code, result.headers.get('cache-control')) == (200, 'no-store')
+                    assert result.json() == profile
+                else:
+                    key = str(uuid4())
+                    member = auth.access.resolve(VerifiedIdentity(auth.access.issuer, key, key, 'member',
+                                                                  'Member', clock[0] + 300))
+                    result = await client.put(f'/api/v1/access/accounts/{member.user_id}', json={'role': 'editor'},
+                                              headers={'Origin': ORIGIN, 'X-C0-CSRF': profile['csrf_token']})
+                    assert auth.access.profile(member)['role'] == Role.EDITOR.value
+                    assert (result.status_code, result.headers.get('cache-control')) == (204, 'no-store')
+                    assert result.content == b''
+                assert 'set-cookie' not in result.headers
+                assert client.cookies.get('c0_session') == cookie
+                assert browser_deadlines(app, cookie)[1] == expires_at
+
+            assert renewals == [True]
+            assert [record.getMessage() for record in caplog.records if record.name == 'czero.auth'] == [
+                'Remembered browser session renewal failed (storage_error)',
+            ]
+            assert 'private renewal storage detail' not in caplog.text
+            recovered = await client.get('/api/v1/me')
+            assert recovered.status_code == 200 and 'Max-Age=604800' in recovered.headers['set-cookie']
+            assert browser_deadlines(app, cookie)[1] > expires_at
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize('failure_at', ['initial_authentication', 'handler'])
+def test_pre_renewal_storage_failures_keep_the_sanitized_error(renewing_app, monkeypatch, failure_at):
+    async def check():
+        app, _, _, state = renewing_app
+        auth = app.state.auth
+        async with OAuthBrowser(transport=ASGITransport(app=app), base_url=ORIGIN) as client:
+            await remembered_login(client, state)
+
+            def unavailable(*args, **kwargs):
+                raise SQLAlchemyError('private request storage detail')
+
+            subject, method = (auth.sessions, 'get') if failure_at == 'initial_authentication' else (auth.access, 'profile')
+            monkeypatch.setattr(subject, method, unavailable)
+            result = await client.get('/api/v1/me')
+            assert result.status_code == 503 and result.json() == {'detail': 'service_unavailable'}
+            assert result.headers['cache-control'] == 'no-store' and 'set-cookie' not in result.headers
     asyncio.run(check())
 
 

@@ -232,8 +232,10 @@ includes real offline issuance, owned provider logout, renewal and revocation;
 local/fake-clock tests do not establish scheduled-client acceptance.
 
 Remembered website login stays server-bound, one-use, Origin-checked and renewable
-only after verified offline issuance and successful authenticated traffic. Browser
-logout and exact connection disconnect remain distinct. API-key creation defaults
+only after verified offline issuance and successful authenticated traffic. A
+storage error during post-handler renewal preserves the operation response with
+\`Cache-Control: no-store\` and skips the cookie extension. Browser logout and
+exact connection disconnect remain distinct. API-key creation defaults
 to 90 days with a visible 1–365-day range; only explicit **Never expires** selects
 indefinite authority. Preserve the nullable lifetime API, account/space revision
 bindings through trusted Actor refreshes, scopes and revocation. Keys never gain

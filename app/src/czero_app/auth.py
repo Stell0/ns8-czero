@@ -222,6 +222,8 @@ def install_auth_routes(app: FastAPI, auth: AppAuth | None, base_path: str) -> t
                         secure=True, httponly=True, samesite='lax', path=cookie_path)
             except (SessionRejected, RenewalRejected, PermissionDenied):
                 pass
+            except SQLAlchemyError:
+                logging.getLogger("czero.auth").warning("Remembered browser session renewal failed (storage_error)")
         if "/api/v1/" in request.url.path or "/auth/" in request.url.path:
             response.headers["Cache-Control"] = "no-store"
         return response

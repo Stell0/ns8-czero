@@ -159,7 +159,8 @@ class CrossSpaceReferenceService:
                         VALUES (:space,:actor,:key,:fingerprint,CAST(:result AS jsonb))'''),
                         {'space': space, 'actor': current.user_id, 'key': key,
                          'fingerprint': fingerprint, 'result': json.dumps(result)})
-                self.access.checked_actor(c, actor).require(Role.EDITOR)
+                # The selected source role can differ from the application role.
+                self._source_actor(c, actor, space, [], Role.EDITOR, read=target is not None)
                 return snapshot(result) if target else None
         except IntegrityError:
             raise ReferenceConflict() from None

@@ -84,7 +84,9 @@ Use one short READ COMMITTED transaction. Reads acquire hold_authority locks
 49372→49378→49379→49382 before credential/membership reads, authorize selection,
 check source, query summaries, revalidate time-sensitive credentials and materialize
 before commit. Mutations take object49375→knowledge49376 before authority locks,
-then the existing content lock, then validate endpoints and receipts. Do not use
+then the existing content lock, then validate endpoints and receipts. Before
+commit, revalidate the effective source-space Editor role and operation scopes
+for both new mutations and receipt replays. Do not use
 the generic mutation helper's source-only replay or preliminary authorization.
 No network/model/extraction/streaming work under locks. Existing DB deadlines apply.
 An admitted read may finish before waiting revocation; reads after committed
