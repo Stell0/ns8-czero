@@ -178,7 +178,9 @@ def test_drive_consent_preview_save_and_disconnect(request, monkeypatch, tmp_pat
     later = read('source-documents/' + indexed['Later'])
     assert later['state'] == 'ready' and later['media_type'] == 'application/pdf' and later['body'].strip()
 
-    page.goto(live.origin + '/auth/login')
+    page.goto(live.origin + '/auth/sign-in')
+    page.get_by_role('button', name='Continue with NethServer', exact=True).click()
+    expect(page.get_by_role('link', name='Administration', exact=True)).to_be_visible()
     page.goto(live.origin + '/sources/' + indexed['Later'] + '?' + urlencode({'space_id':live.space}))
     expect(page.get_by_role('article')).to_contain_text(later['body'].strip()[:20])
     page.goto(live.origin + '/automatic-sources?' + urlencode({'space_id':live.space}))
