@@ -178,6 +178,11 @@ def test_provider_logout_relative_action_uses_provider_origin():
         ('request', '/auth/sign-in'),
         ('request', '/auth/sign-in'),
     ]
+    assert calls[4][2] == (None, None)
+    assert calls[5][2] == (
+        b'intent=fixture-intent',
+        {'Origin': browser.origin, 'Content-Type': 'application/x-www-form-urlencoded'},
+    )
 
 
 def test_disposable_ca_is_owned_by_rootless_module_before_mount(monkeypatch, tmp_path):
