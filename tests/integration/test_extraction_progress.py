@@ -77,6 +77,97 @@ def test_expired_staging_requires_full_restart(sources):
     q.cleanup()
 
 
+def test_expired_restart_guidance_checks_actor_original_and_workflow(spaces, sources):
+    import json
+    from czero_core.api_keys import ApiKeyService
+    from czero_core.extraction import ExtractionError
+    from czero_core.extraction_status import reconciliation
+    from czero_core.project_schema import SCHEMAS
+
+    q, owner, version, run = pdf(sources, 'blank-pages.pdf')
+    service = sources[0]
+    reader = member(spaces, Role.READER)
+    keys = ApiKeyService(service.access, client_id='fixture', client_secret='synthetic',
+                         resource='https://c0.example.test/mcp')
+    token = keys.create(owner, name='Read only', scopes={'c0:read'},
+                        space_ids=[str(run['space_id'])])['key']
+    read_only = keys.verify(token, resource=keys.resource).actor
+    with q.database.engine.begin() as connection:
+        connection.execute(text("UPDATE c0_extraction_runs SET expires_at=now()-interval '1 second' WHERE id=:id"),
+                           {'id': run['id']})
+
+    def guidance(actor, can_retry, step, original='present'):
+        status = q.progress(actor, version['source_id'])
+        assert status['error_code'] == 'staging_expired'
+        assert status['can_retry_version'] is can_retry
+        item = next(item for item in reconciliation(q, actor)
+                    if item['source_id'] == version['source_id'])
+        assert item['state'] == 'expired'
+        assert item['next_step'] == step and item['original'] == original
+        return item
+
+    guidance(owner, True, 'retry_version')
+    for actor in (reader, read_only):
+        item = guidance(actor, False, 'ask_editor')
+        assert item['version_id'] is None and item['processing_generation'] is None
+        with pytest.raises(PermissionDenied):
+            service.retry(actor, version['id'], expected_generation=1)
+
+    for state in ('queued', 'running'):
+        with q.database.engine.begin() as connection:
+            connection.execute(text('UPDATE c0_jobs SET state=:state WHERE id=:id'),
+                               {'state': state, 'id': version['job_id']})
+        guidance(owner, False, 'wait_for_work')
+        with pytest.raises(SourceConflict):
+            service.retry(owner, version['id'], expected_generation=1)
+    with q.database.engine.begin() as connection:
+        connection.execute(text("UPDATE c0_jobs SET state='succeeded' WHERE id=:id"),
+                           {'id': version['job_id']})
+    for metadata, action in (
+        ('{"parent_external_id":"fixture"}', 'reimport_complete_document'),
+        ('{"_automatic_attachment_queue":true}', 'reacquire_original'),
+        ('{"automatic_source_id":"fixture"}', 'reacquire_original'),
+    ):
+        with q.database.engine.begin() as connection:
+            connection.execute(text('UPDATE c0_source_versions SET publication_metadata=CAST(:data AS jsonb) WHERE id=:id'),
+                               {'id': version['id'], 'data': metadata})
+        guidance(owner, False, action)
+    with q.database.engine.begin() as connection:
+        connection.execute(text("UPDATE c0_source_versions SET publication_metadata='{}' WHERE id=:id"),
+                           {'id': version['id']})
+    receipt = {'id': uuid4(), 'space': run['space_id'], 'source': str(version['source_id'])}
+    with q.database.engine.begin() as connection:
+        created_type = connection.execute(text("""
+            INSERT INTO c0_object_types(name,label,schema,unique_fields)
+            VALUES ('c0_project_source_part_v1','Source part',CAST(:schema AS jsonb),ARRAY['key'])
+            ON CONFLICT DO NOTHING RETURNING name
+        """), {'schema': json.dumps(SCHEMAS['source_part_v1'])}).scalar_one_or_none()
+        connection.execute(text("""
+            INSERT INTO c0_objects(id,space_id,type_name,data,tags)
+            VALUES (:id,:space,'c0_project_source_part_v1',
+                jsonb_build_object('source_id',CAST(:source AS text)),ARRAY[]::text[])
+        """), receipt)
+    try:
+        guidance(owner, False, 'reimport_complete_document')
+    finally:
+        with q.database.engine.begin() as connection:
+            connection.execute(text('DELETE FROM c0_objects WHERE id=:id'), {'id': receipt['id']})
+            if created_type is not None:
+                connection.execute(text('DELETE FROM c0_object_types WHERE name=:name'), {'name': created_type})
+
+    original = q.originals.path(version['id'])
+    size = original.stat().st_size
+    original.write_bytes(b'x' * size)
+    guidance(owner, True, 'retry_version')  # Status only checks metadata.
+    with pytest.raises(ExtractionError, match='invalid_file'):
+        service.retry(owner, version['id'], expected_generation=1)
+    original.write_bytes(b'truncated')
+    guidance(owner, False, 'reacquire_original', 'missing')
+    original.unlink()
+    guidance(owner, False, 'reacquire_original', 'missing')
+    assert q.progress(owner, version['source_id'])['generation'] == 1
+
+
 def test_ready_counts_remain_complete_after_staging_is_erased_and_cancel_is_rejected(sources):
     q,owner,v,run=pdf(sources,'blank-pages.pdf')
     ExtractionPool(q).tick()

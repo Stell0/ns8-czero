@@ -8,9 +8,42 @@ from .identity import Role
 from .sources import SourceNotFound
 
 
+_MANAGED_SOURCE = """(s.metadata ? 'parent_external_id' OR EXISTS (
+    SELECT 1 FROM c0_objects o WHERE o.space_id=s.space_id
+    AND o.type_name IN ('c0_project_source_part_v1', 'c0_project_source_sync_v1')
+    AND o.data->>'source_id'=s.id::text))"""
+_AUTOMATIC_SOURCE = """(s.metadata ? 'automatic_source_id' OR
+    COALESCE(v.publication_metadata->>'_automatic_attachment_queue' = 'true'
+        OR v.publication_metadata->>'automatic_source_id' IS NOT NULL, false))"""
+
+
 def page(limit, offset):
     if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or not 0 <= offset <= 10000:
         raise ValueError('invalid_page')
+
+
+def _can_recover(actor):
+    return actor.role is not Role.READER and (
+        actor.delegated_scopes is None or 'c0:write' in actor.delegated_scopes)
+
+
+def _original_state(queue, row):
+    # Status is advisory. Recovery verifies the full hash before queuing work.
+    if row['original_present']:
+        try:
+            info = (queue.originals.root / row['version_id'].hex).lstat()
+            if S_ISREG(info.st_mode) and info.st_size == row['size_bytes']:
+                return 'present'
+        except OSError:
+            pass
+        return 'missing'
+    return 'missing' if row['retain_original'] else 'not_retained'
+
+
+def _manual_restart(row):
+    return (row['version_state'] in ('queued', 'failed')
+            and row['job_state'] not in ('queued', 'running')
+            and not (row['managed'] or row['managed_stage'] or row['automatic']))
 
 
 def progress(queue, actor, source_id):
@@ -20,12 +53,19 @@ def progress(queue, actor, source_id):
         current = queue._space_authorize(c, actor)
         row = c.execute(text(f'''SELECT s.id AS source_id, s.current_version_id,
             v.id AS source_version_id, v.generation, v.state AS version_state, v.error_code AS version_error,
+            v.original_present, v.retain_original, v.size_bytes,
+            {_MANAGED_SOURCE} AS managed,
+            v.publication_metadata->>'parent_external_id' IS NOT NULL AS managed_stage,
+            {_AUTOMATIC_SOURCE} AS automatic,
+            j.state AS job_state,
             {RUN_SUMMARY_COLUMNS}, counts.completed, counts.retrying, counts.failed AS failed_units,
             statement_timestamp() AS checked_at
             FROM c0_sources s JOIN LATERAL (
-                SELECT id,generation,state,error_code FROM c0_source_versions
+                SELECT id,generation,state,error_code,original_present,retain_original,size_bytes,publication_metadata,job_id
+                FROM c0_source_versions
                 WHERE source_id=s.id AND space_id=s.space_id ORDER BY number DESC LIMIT 1
             ) v ON true
+            LEFT JOIN c0_jobs j ON j.id=v.job_id AND j.space_id=s.space_id
             LEFT JOIN c0_extraction_runs r ON r.version_id=v.id AND r.processing_generation=v.generation
                 AND r.space_id=s.space_id
             LEFT JOIN LATERAL (
@@ -50,6 +90,10 @@ def progress(queue, actor, source_id):
                 'failed' if state in ('failed','superseded') else 'ready' if state=='ready' else
                 'retrying' if counts['retrying'] else 'processing' if row['claimed'] else 'queued')
             result['error_code']=result['run']['error_code']
+            if result['error_code'] == 'staging_expired':
+                result['can_retry_version'] = (
+                    _can_recover(current) and _manual_restart(row)
+                    and _original_state(queue, row) == 'present')
         return result
 
 
@@ -58,19 +102,20 @@ def reconciliation(queue, actor, *, limit=50, offset=0):
     page(limit, offset)
     with queue.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as c:
         current = queue._space_authorize(c, actor)
-        can_recover = current.role is not Role.READER and (
-            current.delegated_scopes is None or 'c0:write' in current.delegated_scopes)
-        rows = c.execute(text("""WITH selected AS MATERIALIZED (
-            SELECT id,title,revision,current_version_id,metadata ? 'parent_external_id' AS managed
+        can_recover = _can_recover(current)
+        rows = c.execute(text(f"""WITH selected AS MATERIALIZED (
+            SELECT id,space_id,title,revision,current_version_id,metadata
             FROM c0_sources WHERE space_id=:space AND NOT deleted
             ORDER BY title,id LIMIT :limit OFFSET :offset
         )
-        SELECT s.*, current_doc.id IS NOT NULL AS current_available,
+        SELECT s.id,s.title,s.revision,s.current_version_id,{_MANAGED_SOURCE} AS managed,
+            current_doc.id IS NOT NULL AS current_available,
             published_version.content_hash AS published_content_hash, v.id AS version_id, v.generation,
             v.state AS version_state, v.error_code AS version_error, v.original_present,
             v.retain_original, v.size_bytes, v.media_type,
             v.publication_metadata->>'parent_external_id' IS NOT NULL AS managed_stage,
             COALESCE(v.publication_metadata->>'_automatic_attachment_queue' = 'true', false) AS automatic_queue,
+            {_AUTOMATIC_SOURCE} AS automatic,
             j.state AS job_state, r.id AS run_id, r.revision AS run_revision, r.state AS run_state,
             r.error_code AS run_error, r.expires_at<=clock_timestamp() AS expired,
             EXISTS (SELECT 1 FROM c0_extraction_units u WHERE u.run_id=r.id AND u.state='failed') AS failed_unit,
@@ -95,18 +140,7 @@ def reconciliation(queue, actor, *, limit=50, offset=0):
 
 
 def reconciliation_item(queue, row, can_recover, duplicates):
-    # File stat identifies missing or truncated originals without loading or
-    # hashing bodies. The existing recovery operations verify the full hash.
-    original = 'not_retained'
-    if row['original_present'] or row['retain_original']:
-        original = 'missing'
-        if row['original_present']:
-            try:
-                info = (queue.originals.root / row['version_id'].hex).lstat()
-                if S_ISREG(info.st_mode) and info.st_size == row['size_bytes']:
-                    original = 'present'
-            except OSError:
-                pass
+    original = _original_state(queue, row)
     error = row['run_error'] or row['version_error']
     state, action = 'ready', 'read_current'
     if row['current_version_id'] and not row['current_available']:
@@ -115,6 +149,10 @@ def reconciliation_item(queue, row, can_recover, duplicates):
         state, action = 'incomplete', 'reacquire_original'
     elif row['expired'] and row['run_state'] not in ('ready', 'superseded'):
         state, action, error = 'expired', 'reacquire_original', 'staging_expired'
+        if row['job_state'] in ('queued', 'running'):
+            action = 'wait_for_work'
+        elif original == 'present' and _manual_restart(row):
+            action = 'retry_version'
     elif row['run_state'] == 'superseded':
         state = 'cancelled' if error == 'cancelled' else 'stale_dependency'
         action = 'reacquire_original'

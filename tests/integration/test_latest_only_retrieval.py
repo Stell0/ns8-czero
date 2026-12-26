@@ -32,6 +32,14 @@ def test_real_publisher_staged_retired_and_unchanged_vectors(logical):
     store=EmbeddingStore(documents.database,provider,documents.access)
     search=SearchService(documents.database,documents.access,embedding_client=provider).in_space(client.space_id)
     filtered=StructuredSearchService(documents.database,documents.access,embedding_client=provider).in_space(client.space_id)
+    source_filters = StructuredFilters(categories=['source'])
+
+    def matching_versions(query, mode):
+        result = filtered.search(actor, query, filters=source_filters, mode=mode, rerank='off')
+        assert result['requested_mode'] == result['retrieval_method'] == mode
+        assert result['fallback_reason'] is None
+        return {hit['reference']['id'] for hit in result['hits']}
+
     try:
         first,receipts=publish(client,definition,path,'# alpha\n\nOLD-ONLY-EVIDENCE\n')
         old_version=receipts[0]['version_id']
@@ -49,8 +57,9 @@ def test_real_publisher_staged_retired_and_unchanged_vectors(logical):
         for mode in ('text','semantic','hybrid'):
             hits=search.search(actor,'NEW-ONLY-EVIDENCE',mode=mode,rerank='off')['hits']
             assert staged_ids.isdisjoint(hit['id'] for hit in hits)
-            hits=filtered.search(actor,'NEW-ONLY-EVIDENCE',filters=StructuredFilters(categories=['source']),mode=mode,rerank='off')['hits']
-            assert staged_ids.isdisjoint(hit['reference']['id'] for hit in hits)
+            hits=filtered.search(actor,'NEW-ONLY-EVIDENCE',filters=source_filters,mode=mode,rerank='off')['hits']
+            assert pending['version_id'] not in {hit['reference']['id'] for hit in hits}
+            assert old_version in matching_versions('OLD-ONLY-EVIDENCE', mode)
         assert documents.read_document(actor,first['id'])['body']=='# alpha\n\nOLD-ONLY-EVIDENCE\n'
         second=save_snapshot(client,changed,[pending]);assert second['id']==first['id']
         with documents.database.engine.begin() as connection:
@@ -61,8 +70,8 @@ def test_real_publisher_staged_retired_and_unchanged_vectors(logical):
         for mode in ('text','semantic','hybrid'):
             hits=search.search(actor,'NEW-ONLY-EVIDENCE',mode=mode,rerank='off')['hits']
             assert hits and old_ids.isdisjoint(hit['id'] for hit in hits)
-            typed=filtered.search(actor,'NEW-ONLY-EVIDENCE',filters=StructuredFilters(categories=['source']),mode=mode,rerank='off')['hits']
-            assert typed and old_ids.isdisjoint(hit['reference']['id'] for hit in typed)
+            versions = matching_versions('NEW-ONLY-EVIDENCE', mode)
+            assert pending['version_id'] in versions and old_version not in versions
         before=len(calls)
         again=sync_part(client,next(parts(changed)),path/'pending.json',definition_hash=sha(definition),attempts=4,seconds=0)
         assert again['version_id']==pending['version_id'] and save_snapshot(client,changed,[again])==second

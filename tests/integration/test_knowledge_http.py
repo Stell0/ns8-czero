@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from czero_core.worker import Worker
 from test_auth_http import application, ORIGIN
@@ -40,11 +40,15 @@ def knowledge_http(application, tmp_path):
             c.execute(text('DELETE FROM c0_knowledge_receipts WHERE actor_id=:id'), {'id': actor})
         source_ids = c.execute(text("SELECT id FROM c0_sources WHERE title LIKE 'HTTP Wiki evidence %'")).scalars().all()
         for key in source_ids:
-            versions = c.execute(text('SELECT id FROM c0_source_versions WHERE source_id=:id'), {'id': key}).scalars().all()
+            versions = c.execute(text("""SELECT id FROM c0_source_versions WHERE source_id=:id
+                UNION SELECT id FROM c0_content_tombstones WHERE kind='source_version' AND resource_id=:id"""),
+                {'id': key}).scalars().all()
             c.execute(text('DELETE FROM c0_chunks WHERE document_id IN (SELECT id FROM c0_documents WHERE version_id IN (SELECT id FROM c0_source_versions WHERE source_id=:id))'), {'id': key})
             c.execute(text('DELETE FROM c0_documents WHERE version_id IN (SELECT id FROM c0_source_versions WHERE source_id=:id)'), {'id': key})
             c.execute(text('DELETE FROM c0_source_versions WHERE source_id=:id'), {'id': key})
             c.execute(text('DELETE FROM c0_sources WHERE id=:id'), {'id': key})
+            c.execute(text('DELETE FROM c0_content_tombstones WHERE resource_id=:id'), {'id': key})
+            c.execute(text('DELETE FROM c0_original_cleanup WHERE version_id=ANY(CAST(:ids AS uuid[]))'), {'ids': versions})
             for version in versions: c.execute(text("DELETE FROM c0_jobs WHERE payload->>'version_id'=:id"), {'id': str(version)})
         for row in schedules: c.execute(text('UPDATE c0_scheduled_tasks SET enabled=:enabled,next_run_at=:next_run_at WHERE id=:id'), row)
 
@@ -75,6 +79,67 @@ def test_installed_performance_probe_through_real_signed_http(knowledge_http):
             metrics = await asyncio.to_thread(probe.measure, SimpleNamespace(api=api), updated.json())
             assert metrics['health']['requests'] == 50
             assert metrics['wiki_text_search']['requests'] == 20
+    asyncio.run(check())
+
+
+def test_claim_detail_keeps_evidence_coherent_during_publication(knowledge_http):
+    app, owner, _, _, database, *_ = knowledge_http
+    registry = app.state.jobs.registry
+
+    async def check():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                               headers={'Authorization': 'Bearer ' + owner}) as client:
+            fields = {'title': 'HTTP Wiki evidence ' + uuid4().hex, 'media_type': 'text/plain'}
+
+            async def upload(body, **replacement):
+                result = await client.post('/api/v1/sources/upload', data={**fields, **replacement},
+                                           files={'file': ('evidence.txt', body)})
+                assert result.status_code == 202
+                return result.json()
+
+            retired = await upload(b'Evidence scheduled for retirement')
+            retained = await upload(b'Evidence that stays current')
+            Worker(database, registry).tick()
+
+            async def chunk(version):
+                document = await client.get(f"/api/v1/source-versions/{version['id']}/document")
+                chunks = await client.get(f"/api/v1/documents/{document.json()['id']}/chunks")
+                return chunks.json()['chunks'][0]['id']
+
+            old_chunk, live_chunk = await chunk(retired), await chunk(retained)
+            entity = await client.post('/api/v1/entities',
+                json={'kind': 'system', 'label': 'Claim fixture', 'idempotency_key': 'entity'})
+            claim = await client.post('/api/v1/claims', json={'entity_id': entity.json()['id'],
+                'predicate': 'observed', 'value': {'authored': True}, 'evidence_chunk_ids': [old_chunk, live_chunk],
+                'idempotency_key': 'claim'})
+            assert claim.status_code == 201
+            path = f"/api/v1/claims/{claim.json()['id']}"
+            before = (await client.get(path)).json()
+            assert not before['evidence_stale'] and len(before['evidence']) == 2
+            replacement = await upload(b'New evidence', source_id=retired['source_id'], expected_revision='1')
+
+            publications = []
+
+            def publish(_, __, statement, *args):
+                if 'FROM c0_claims ' in statement and not publications:
+                    with database.engine.begin() as writer:
+                        publications.append(registry.get('source.extract').execute(writer, {'version_id': replacement['id']}))
+
+            event.listen(database.engine, 'after_cursor_execute', publish)
+            try:
+                concurrent = await client.get(path)
+            finally:
+                event.remove(database.engine, 'after_cursor_execute', publish)
+            assert len(publications) == 1
+            assert concurrent.status_code == 200
+            assert concurrent.json() == before
+
+            current = (await client.get(path)).json()
+            assert current['evidence_stale'] and current['value'] == {'authored': True}
+            current_evidence = {entry['chunk_id']: entry for entry in current['evidence']}
+            assert current_evidence[old_chunk] == {'chunk_id': old_chunk, 'status': 'superseded', 'body': None}
+            assert current_evidence[live_chunk] == next(entry for entry in before['evidence'] if entry['chunk_id'] == live_chunk)
+
     asyncio.run(check())
 
 

@@ -9,14 +9,14 @@ from pathlib import Path
 PHRASE='SCANNED SAFETY KEY K17'
 
 
-def scanned_original():
+def scanned_original(phrase=PHRASE):
     from pypdf import PdfWriter
     from pypdf.generic import DictionaryObject,NameObject,DecodedStreamObject,NumberObject
     with TemporaryDirectory() as directory:
         root=Path(directory); writer=PdfWriter(); page=writer.add_blank_page(width=612,height=792)
         font=DictionaryObject({NameObject('/Type'):NameObject('/Font'),NameObject('/Subtype'):NameObject('/Type1'),NameObject('/BaseFont'):NameObject('/Helvetica')})
         page[NameObject('/Resources')]=DictionaryObject({NameObject('/Font'):DictionaryObject({NameObject('/F1'):writer._add_object(font)})})
-        stream=DecodedStreamObject(); stream.set_data(('BT /F1 24 Tf 36 700 Td ('+PHRASE+') Tj ET').encode())
+        stream=DecodedStreamObject(); stream.set_data(('BT /F1 24 Tf 36 700 Td ('+phrase+') Tj ET').encode())
         page[NameObject('/Contents')]=writer._add_object(stream); writer.write(root/'printed.pdf')
         rendered=subprocess.run(['/usr/bin/pdftoppm','-gray','-r','150','-singlefile',str(root/'printed.pdf')],capture_output=True,timeout=10)
         assert rendered.returncode==0

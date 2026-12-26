@@ -76,6 +76,13 @@ def version_view(row):
     return value
 
 
+_CURRENT_CITATIONS_SQL = '''SELECT c.id AS chunk_id,c.document_id,c.start_offset,c.end_offset,
+    c.body,c.content_hash,c.locations,d.version_id,d.text_hash,v.source_id,v.number AS version,
+    v.filename,v.media_type,v.content_hash AS source_hash,s.title,s.deleted FROM c0_chunks c
+    JOIN c0_documents d ON d.id=c.document_id JOIN c0_source_versions v ON v.id=d.version_id
+    JOIN c0_sources s ON s.id=v.source_id WHERE s.space_id=:space AND s.current_version_id=v.id'''
+
+
 class OriginalStore:
     """Only generated UUID names; untrusted display filenames never become paths."""
     def __init__(self, root):
@@ -539,42 +546,62 @@ class SourceService(SpaceBound):
             return row
 
     def document(self, actor, version_id,*,include_derivatives=False):
+        from .current_content import check_retired
         if type(include_derivatives) is not bool: raise ValueError('invalid_document_options')
         columns='id,version_id,body,text_hash,locations,created_at'
         if include_derivatives: columns+=',structure,chunking_profile'
-        with self.database.engine.connect() as connection:
+        with self.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as connection:
             current=self._authorize(connection, actor)
+            version_id = _uuid(version_id)
             self._read_version(connection,current,version_id)
             row = connection.execute(text('SELECT '+columns+' FROM c0_documents WHERE space_id=:space AND version_id=:id'),
-                {'space': self._space(connection), 'id': _uuid(version_id)}).mappings().one_or_none()
+                {'space': current.space_id, 'id': version_id}).mappings().one_or_none()
             if row is None:
+                # Publication can retire the version after the visibility check.
+                check_retired(connection, current.space_id, 'source_version', version_id)
                 raise SourceNotFound()
             return content_row(row)
 
     def original(self, actor, version_id):
-        with self.database.engine.connect() as connection:
+        from .current_content import check_retired
+        with self.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as connection:
             current=self._authorize(connection, actor)
+            version_id = _uuid(version_id)
             self._read_version(connection,current,version_id)
             row = connection.execute(text('SELECT * FROM c0_source_versions WHERE space_id=:space AND id=:id'),
-                {'space': self._space(connection), 'id': _uuid(version_id)}).mappings().one_or_none()
-            if row is None or not row['original_present'] or not (row['retain_original'] or row['state'] == 'failed'):
+                {'space': current.space_id, 'id': version_id}).mappings().one_or_none()
+            if row is None:
+                check_retired(connection, current.space_id, 'source_version', version_id)
                 raise SourceNotFound()
-            return self.originals.check(row), content_row(row)
+            if not row['original_present'] or not (row['retain_original'] or row['state'] == 'failed'):
+                raise SourceNotFound()
+            try:
+                return self.originals.check(row), content_row(row)
+            except ExtractionError:
+                # Retirement may have removed the file since we read its metadata.
+                check_retired(connection, current.space_id, 'source_version', version_id)
+                raise
 
     def chunks(self, actor, document_id, *, limit=50, offset=0):
+        from .current_content import check_retired
         self._page(limit, offset)
-        with self.database.engine.connect() as connection:
+        with self.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as connection:
             current=self._authorize(connection, actor)
-            version=connection.execute(text('SELECT version_id FROM c0_documents WHERE space_id=:space AND id=:id'),
-                {'space':self._space(connection),'id':_uuid(document_id)}).scalar_one_or_none()
-            if version:self._read_version(connection,current,version)
-            else:
-                from .current_content import check_retired
-                check_retired(connection,self._space(connection),'document',_uuid(document_id))
-            return [content_row(row) for row in connection.execute(text('''SELECT id,document_id,ordinal,
+            document_id = _uuid(document_id)
+            params = {'space': current.space_id, 'id': document_id}
+            version = connection.execute(text('SELECT version_id FROM c0_documents WHERE space_id=:space AND id=:id'),
+                params).scalar_one_or_none()
+            if version is None:
+                check_retired(connection, current.space_id, 'document', document_id)
+                return []
+            self._read_version(connection, current, version)
+            rows = connection.execute(text('''SELECT id,document_id,ordinal,
                 start_offset,end_offset,body,content_hash,locations FROM c0_chunks WHERE space_id=:space AND document_id=:id
                 ORDER BY ordinal LIMIT :limit OFFSET :offset'''),
-                {'space': self._space(connection), 'id': _uuid(document_id), 'limit': limit, 'offset': offset}).mappings()]
+                {**params, 'limit': limit, 'offset': offset}).mappings().all()
+            if not rows:
+                check_retired(connection, current.space_id, 'document', document_id)
+            return [content_row(row) for row in rows]
 
     @staticmethod
     def _citations(connection, chunk_ids, *, space_id=None):
@@ -582,12 +609,8 @@ class SourceService(SpaceBound):
         if not identifiers:
             return []
         space = SpaceService.shared_id(connection) if space_id is None else space_id
-        rows = connection.execute(text('''SELECT c.id AS chunk_id,c.document_id,c.start_offset,c.end_offset,
-            c.body,c.content_hash,c.locations,d.version_id,d.text_hash,v.source_id,v.number AS version,
-            v.filename,v.media_type,v.content_hash AS source_hash,s.title,s.deleted FROM c0_chunks c
-            JOIN c0_documents d ON d.id=c.document_id JOIN c0_source_versions v ON v.id=d.version_id
-            JOIN c0_sources s ON s.id=v.source_id WHERE s.space_id=:space AND s.current_version_id=v.id
-            AND c.id=ANY(CAST(:ids AS uuid[]))'''), {'space': space, 'ids': identifiers}).mappings()
+        rows = connection.execute(text(_CURRENT_CITATIONS_SQL + ' AND c.id=ANY(CAST(:ids AS uuid[]))'),
+            {'space': space, 'ids': identifiers}).mappings()
         citations = {row['chunk_id']: content_row(row) for row in rows}
         for key in identifiers:
             if key not in citations:
@@ -778,14 +801,8 @@ def register_source_handlers(registry, database, originals, *, access=None, pdf_
         if _uuid(payload['version_id']).int==0:
             from .extraction_queue import cleanup_extractions
             cleanup_extractions(connection)
-            abandoned=connection.execute(text("""SELECT v.id FROM c0_source_versions v JOIN c0_sources s ON s.id=v.source_id
-                WHERE v.id IS DISTINCT FROM s.current_version_id AND v.created_at<now()-interval '24 hours'
-                AND NOT EXISTS(SELECT 1 FROM c0_jobs j WHERE j.id=v.job_id
-                    AND j.state IN ('queued','running') AND j.created_at>now()-interval '24 hours')
-                AND NOT EXISTS(SELECT 1 FROM c0_extraction_runs r WHERE r.version_id=v.id
-                    AND r.expires_at>clock_timestamp() AND r.state IN ('extracting','assembling','failed'))
-                ORDER BY v.created_at LIMIT 20""")).scalars().all()
-            retire_versions(connection,abandoned)
+            # Drain before retiring versions. Those new intents belong to the
+            # next sweep, after the versions' deletion has committed.
             removed=0
             pending=connection.execute(text('SELECT version_id FROM c0_original_cleanup WHERE available_at<=now() ORDER BY available_at,version_id LIMIT 100 FOR UPDATE')).scalars().all()
             for identifier in pending:
@@ -795,6 +812,14 @@ def register_source_handlers(registry, database, originals, *, access=None, pdf_
                     connection.execute(text("UPDATE c0_original_cleanup SET attempts=attempts+1,available_at=now()+interval '5 minutes' WHERE version_id=:id"),{'id':identifier})
                     continue
                 connection.execute(text('DELETE FROM c0_original_cleanup WHERE version_id=:id'),{'id':identifier});removed+=1
+            abandoned=connection.execute(text("""SELECT v.id FROM c0_source_versions v JOIN c0_sources s ON s.id=v.source_id
+                WHERE v.id IS DISTINCT FROM s.current_version_id AND v.created_at<now()-interval '24 hours'
+                AND NOT EXISTS(SELECT 1 FROM c0_jobs j WHERE j.id=v.job_id
+                    AND j.state IN ('queued','running') AND j.created_at>now()-interval '24 hours')
+                AND NOT EXISTS(SELECT 1 FROM c0_extraction_runs r WHERE r.version_id=v.id
+                    AND r.expires_at>clock_timestamp() AND r.state IN ('extracting','assembling','failed'))
+                ORDER BY v.created_at LIMIT 20""")).scalars().all()
+            retire_versions(connection,abandoned)
             return {'removed':removed}
         row = connection.execute(text('SELECT * FROM c0_source_versions WHERE id=:id FOR UPDATE'),
             {'id': _uuid(payload['version_id'])}).mappings().one_or_none()

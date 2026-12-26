@@ -98,7 +98,6 @@ class StructuredSearchService(SpaceBound):
         result['candidate_count'] += len(structured)
         if structured and evidence_hits and result['retrieval_method'] != 'text':
             result['retrieval_method'] += '+structured_text'
-        with self.database.engine.connect() as connection:
-            self._space_authorize(connection, actor)
         result['hits'] = result['hits'][:limit]
+        self.evidence.in_space(space)._validate_passages(actor, result['hits'])
         return snapshot(result)

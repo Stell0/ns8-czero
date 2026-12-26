@@ -75,7 +75,8 @@ def validate_provenance(value,profile,page):
 
 def _tsv(raw):
     if len(raw)>16*1024*1024: raise ExtractionError('resource_limit')
-    rows=csv.DictReader(io.StringIO(raw.decode('utf-8')),delimiter='\t')
+    # Tesseract emits literal word text, without CSV quoting.
+    rows=csv.DictReader(io.StringIO(raw.decode('utf-8')),delimiter='\t',quoting=csv.QUOTE_NONE)
     expected=['level','page_num','block_num','par_num','line_num','word_num','left','top','width','height','conf','text']
     if rows.fieldnames!=expected: raise ExtractionError('parser_failed')
     lines=[]; words=[]; confidences=[]; previous=None
@@ -97,24 +98,23 @@ def _tsv(raw):
     return body,round(sum(confidences)/len(confidences),4),len(confidences)
 
 
-def _parse(path,page,profile):
+def _parse(path,page,profile,directory):
     validate_profile(profile)
     if profile!=preflight(profile['language']): raise ExtractionError('ocr_unavailable')
     with _reader(path) as reader:
         if type(page) is not int or not 1<=page<=len(reader.pages): raise ExtractionError('invalid_pdf')
-    with TemporaryDirectory(prefix='c0-ocr-') as directory:
-        environment={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','OMP_THREAD_LIMIT':'1','HOME':directory,'TMPDIR':directory}
-        prefix=str(Path(directory)/'page')
-        argument, pass_fds = native_input(path)
-        rendered=subprocess.run([str(RENDERER),'-f',str(page),'-l',str(page),'-singlefile','-gray','-png',
-            '-r','150','-scale-to','2400',argument,prefix],env=environment,capture_output=True,timeout=10,pass_fds=pass_fds)
-        image=Path(prefix+'.png')
-        if rendered.returncode or not image.is_file() or image.stat().st_size>16777216: raise ExtractionError('parser_failed')
-        parsed=subprocess.run([str(ENGINE),str(image),'stdout','--tessdata-dir',str(DATA),'-l',profile['language'],'--psm','3','tsv'],
-            env=environment,capture_output=True,timeout=15)
-        if parsed.returncode: raise ExtractionError('parser_failed')
-        body,confidence,words=_tsv(parsed.stdout)
-        if profile!=preflight(profile['language']): raise ExtractionError('ocr_unavailable')
+    environment={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','OMP_THREAD_LIMIT':'1','HOME':directory,'TMPDIR':directory}
+    prefix=str(Path(directory)/'page')
+    argument, pass_fds = native_input(path)
+    rendered=subprocess.run([str(RENDERER),'-f',str(page),'-l',str(page),'-singlefile','-gray','-png',
+        '-r','150','-scale-to','2400',argument,prefix],env=environment,capture_output=True,timeout=10,pass_fds=pass_fds)
+    image=Path(prefix+'.png')
+    if rendered.returncode or not image.is_file() or image.stat().st_size>16777216: raise ExtractionError('parser_failed')
+    parsed=subprocess.run([str(ENGINE),str(image),'stdout','--tessdata-dir',str(DATA),'-l',profile['language'],'--psm','3','tsv'],
+        env=environment,capture_output=True,timeout=15)
+    if parsed.returncode: raise ExtractionError('parser_failed')
+    body,confidence,words=_tsv(parsed.stdout)
+    if profile!=preflight(profile['language']): raise ExtractionError('ocr_unavailable')
     provenance={'adapter':'local-tesseract','page':page,'language':profile['language'],'confidence':confidence,'words':words,
         'profile_sha256':hashlib.sha256(json.dumps(profile,sort_keys=True,separators=(',', ':')).encode()).hexdigest()}
     return {'text':body,'locations':[{'kind':'page','index':page,'start':0,'end':len(body)}],'provenance':provenance}
@@ -133,16 +133,20 @@ def extract_unit(path,page,profile):
     environment={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','OMP_THREAD_LIMIT':'1'}
     if 'PYTHONPATH' in os.environ: environment['PYTHONPATH']=os.environ['PYTHONPATH']
     argument, pass_fds = parser_input(path)
-    child=subprocess.Popen([sys.executable,'-m','czero_core.local_ocr',argument,str(page),json.dumps(profile)],
-        stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True,env=environment,pass_fds=pass_fds)
-    try: output,_=child.communicate(timeout=PARENT_SECONDS)
-    except subprocess.TimeoutExpired:
-        os.killpg(child.pid,signal.SIGKILL); child.communicate()
-        raise ExtractionError('parser_timeout') from None
-    finally:
-        # A failed coordinator must not leave a rasterizer/OCR process running.
-        try: os.killpg(child.pid,signal.SIGKILL)
-        except ProcessLookupError: pass
+    try:
+        with TemporaryDirectory(prefix='c0-ocr-') as directory:
+            command=[sys.executable,'-m','czero_core.local_ocr',argument,str(page),json.dumps(profile),directory]
+            with subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                    start_new_session=True,env=environment,pass_fds=pass_fds) as child:
+                try: output,_=child.communicate(timeout=PARENT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    raise ExtractionError('parser_timeout') from None
+                finally:
+                    # Terminate descendants and reap the coordinator before removing scratch.
+                    try: os.killpg(child.pid,signal.SIGKILL)
+                    except ProcessLookupError: pass
+                    child.wait()
+    except OSError: raise ExtractionError('parser_failed') from None
     if child.returncode or len(output)>16*1024*1024: raise ExtractionError('resource_limit')
     try:
         value=json.loads(output)
@@ -158,7 +162,7 @@ def main():
     import resource
     resource.setrlimit(resource.RLIMIT_AS,(512*1024*1024,512*1024*1024))
     resource.setrlimit(resource.RLIMIT_CPU,(20,21)); resource.setrlimit(resource.RLIMIT_FSIZE,(16777216,16777216))
-    try: print(json.dumps(_parse(receive_parser_input(sys.argv[1]),int(sys.argv[2]),json.loads(sys.argv[3])),ensure_ascii=False))
+    try: print(json.dumps(_parse(receive_parser_input(sys.argv[1]),int(sys.argv[2]),json.loads(sys.argv[3]),sys.argv[4]),ensure_ascii=False))
     except ExtractionError as error: print(json.dumps({'error':error.code}))
     except subprocess.TimeoutExpired: print(json.dumps({'error':'parser_timeout'}))
     except MemoryError: print(json.dumps({'error':'resource_limit'}))

@@ -6,6 +6,7 @@ import re
 from uuid import UUID
 from sqlalchemy import Uuid,bindparam,text
 from sqlalchemy.exc import SQLAlchemyError
+from .current_content import ContentSuperseded
 from .identity import PermissionDenied,Role
 from .spaces import SpaceBound
 from .sources import SourceService
@@ -189,6 +190,27 @@ class SearchService(SpaceBound):
                 {'space':self._space(connection),'query':query,'targets':[UUID(k) for k in targets],'chunks':[UUID(k) for k in chunks]}).scalars().all()
         return [self.knowledge.graph(actor,key,depth=depth,limit=16) for key in roots]
 
+    def _validate_passages(self, actor, hits):
+        with self.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as connection:
+            self._authorize(connection,actor)
+            space=self._space(connection)
+            passages=[p for hit in hits for p in [hit,*hit.get('supporting_passages',[])]]
+            source_ids=[hit['resource_id'] for hit in passages if hit['kind']=='chunk']
+            wiki_ids=[hit['resource_id'] for hit in passages if hit['kind']=='wiki_revision']
+            sources={str(row['id']):(str(row['current_version_id']),row['deleted']) for row in connection.execute(
+                text('''SELECT id,current_version_id,deleted FROM c0_sources
+                    WHERE space_id=:space AND id=ANY(CAST(:ids AS uuid[]))'''),
+                {'space':space,'ids':source_ids}).mappings()} if source_ids else {}
+            wikis={str(page_id):revision for page_id,revision in connection.execute(text('''SELECT id,revision FROM c0_wiki_pages
+                WHERE space_id=:space AND id=ANY(CAST(:ids AS uuid[]))'''),
+                {'space':space,'ids':wiki_ids})} if wiki_ids else {}
+            for hit in passages:
+                if hit['kind']=='chunk' and sources.get(str(hit['resource_id']))!=(
+                        str(hit['citation']['version_id']),hit['citation']['deleted']):
+                    raise ContentSuperseded()
+                if hit['kind']=='wiki_revision' and wikis.get(str(hit['resource_id']))!=hit['revision']:
+                    raise ContentSuperseded()
+
     def search(self,actor,query,*,limit=None,mode='auto',kind='all',graph_depth=0,rerank=None):
         query=normalize_query(query);limit=min(20,self.limits.max_limit) if limit is None else limit
         selected=self.scorer_mode if rerank is None else rerank
@@ -221,6 +243,7 @@ class SearchService(SpaceBound):
                     # Release DB connections before optional outbound I/O.
                     embedded=self.embeddings.client.embed([query]);usage['embedding']=embedded['usage']
                     with self.database.engine.connect() as connection:
+                        connection.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
                         self._authorize(connection,actor)
                         if self.embeddings.client.settings.input_format=='context-v1' and not self.embeddings._ready(connection,profile):
                             semantic=[];failures.append('embedding_index_not_ready')
@@ -237,9 +260,10 @@ class SearchService(SpaceBound):
             elif not hits:method+='+'+selected
             else:
                 candidates=hits[:self.limits.scorer_candidates]
+                score_input=[{'id':hit_key(hit),'text':scorer_text(hit)} for hit in candidates]
+                self._validate_passages(actor,candidates)
                 try:
-                    with self.database.engine.connect() as connection:self._authorize(connection,actor)
-                    scored=self.scorer.score(query,[{'id':hit_key(hit),'text':scorer_text(hit)} for hit in candidates])
+                    scored=self.scorer.score(query,score_input)
                     usage['systemone']=scored['usage'];truncated=scored['truncated_candidates'];scored_count=len(candidates)
                     truncated+=sum(bool(h.get('supporting_passages')) and scorer_text(h)!=(h['title']+'\n'+'\n'.join(
                         p['excerpt'] for p in [h,*h['supporting_passages']])) for h in candidates)
@@ -256,24 +280,7 @@ class SearchService(SpaceBound):
             except PermissionDenied:raise
             except (KnowledgeNotFound,SQLAlchemyError):failures.append('graph_unavailable')
         # Revocation during provider calls cannot return an admitted result.
-        with self.database.engine.connect() as connection:
-            self._authorize(connection,actor)
-            from .current_content import ContentSuperseded
-            space=self._space(connection)
-            passages=[p for hit in hits for p in [hit,*hit.get('supporting_passages',[])]]
-            source_ids=[hit['resource_id'] for hit in passages if hit['kind']=='chunk']
-            wiki_ids=[hit['resource_id'] for hit in passages if hit['kind']=='wiki_revision']
-            sources=dict(connection.execute(text('''SELECT id,current_version_id FROM c0_sources
-                WHERE space_id=:space AND id=ANY(CAST(:ids AS uuid[]))'''),
-                {'space':space,'ids':source_ids}).all()) if source_ids else {}
-            wikis=dict(connection.execute(text('''SELECT id,revision FROM c0_wiki_pages
-                WHERE space_id=:space AND id=ANY(CAST(:ids AS uuid[]))'''),
-                {'space':space,'ids':wiki_ids}).all()) if wiki_ids else {}
-            for hit in passages:
-                if hit['kind']=='chunk' and sources.get(hit['resource_id'])!=hit['citation']['version_id']:
-                    raise ContentSuperseded()
-                if hit['kind']=='wiki_revision' and wikis.get(hit['resource_id'])!=hit['revision']:
-                    raise ContentSuperseded()
+        self._validate_passages(actor,hits)
         return _view({'hits':hits[:limit],'retrieval_method':method,'fallback_reason':failures[0] if failures else None,
             'fallback_reasons':failures,'requested_mode':mode,'candidate_count':candidate_count,'scored_count':scored_count,
             'scorer_truncated_candidates':truncated,'provider_usage':usage,'graphs':graphs,
