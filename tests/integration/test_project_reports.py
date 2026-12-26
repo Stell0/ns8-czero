@@ -67,6 +67,59 @@ def saved_report(evidence):
     return lease,row(finalize(evidence,lease,header,wiki),'report_v1'),wiki
 
 
+def advance_saved_report_page(knowledge, owner, wiki, change):
+    body = wiki['content']['body']
+    if change == 'body':
+        body += '\n\nReplacement text for a synthetic report.'
+    updated = knowledge.update_page(owner, wiki['id'], 'Updated daily research', body,
+        metadata={**wiki['content']['metadata'], 'edit_note':'Synthetic revision'},
+        expected_revision=wiki['revision'], idempotency_key=uuid4().hex)
+    assert updated['revision'] == wiki['revision'] + 1
+    assert (updated['content']['id'] == wiki['content']['id']) == (change == 'metadata')
+    return updated
+
+
+@pytest.mark.parametrize('change', ['body', 'metadata'])
+def test_saved_main_report_pin_expires_on_wiki_advancement(evidence, change):
+    service, owner, _, knowledge, *_ = evidence
+    lease, saved, wiki = saved_report(evidence)
+    assert service.get_report(owner)['report']['data']['wiki_revision_id'] == wiki['content']['id']
+    advance_saved_report_page(knowledge, owner, wiki, change)
+    with pytest.raises(ContentSuperseded, match='^content_superseded$'):
+        service.get_report(owner, local_date=saved['data']['local_date'])
+    with pytest.raises(ContentSuperseded, match='^content_superseded$'):
+        service.observe_report_delivery(owner, lease, saved['id'], 'external_result', 'started',
+            idempotency_key='expired-report-delivery')
+
+
+@pytest.mark.parametrize('case', ['unknown', 'future_number', 'wrong_page', 'wrong_hash'])
+def test_saved_main_report_pin_distinguishes_inconsistent_identities(evidence, case):
+    import json
+    from sqlalchemy import text
+
+    service, owner, _, knowledge, *_ = evidence
+    _, saved, wiki = saved_report(evidence)
+    if case in ('wrong_page','wrong_hash'):
+        advance_saved_report_page(knowledge, owner, wiki, 'metadata')
+    field, value = {
+        'unknown':('wiki_revision_id', str(uuid4())),
+        'future_number':('wiki_revision', wiki['revision'] + 1),
+        'wrong_page':('wiki_page_id', str(uuid4())),
+        'wrong_hash':('content_hash', '0'*64),
+    }[case]
+    # Exercise readback of an inconsistent persisted report using synthetic data.
+    with service.database.engine.begin() as connection:
+        connection.execute(text("""UPDATE c0_objects SET data=data||jsonb_build_object(CAST(:field AS text),CAST(:value AS jsonb))
+            WHERE space_id=:space AND id=:report"""),
+            {'space':service._space_id, 'report':saved['id'], 'field':field, 'value':json.dumps(value)})
+    if case == 'unknown':
+        with pytest.raises(ProjectConflict):
+            service.get_report(owner, local_date=saved['data']['local_date'])
+    else:
+        with pytest.raises(ValueError, match='^report_readback_mismatch$'):
+            service.get_report(owner, local_date=saved['data']['local_date'])
+
+
 def test_report_cannot_omit_completed_results_or_accept_unrelated_wiki(evidence):
     service,owner,_,knowledge,*_=evidence
     first=completed(evidence,'capacity-review');second=completed(evidence,'software-development')

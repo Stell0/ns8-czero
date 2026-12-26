@@ -89,6 +89,9 @@ research without falsely completing its daily/weekly run.
    due in later reports. Excess bounded inventory fails explicitly.
 5. `project_report_get` / GET `/reports` reads a chosen local date or the latest
    saved report, immutable Wiki identity, paginated members and delivery states.
+   An authorized read returns `410 content_superseded` when the saved main Wiki
+   revision has retired. A Wiki edit that retains the body and its UUID but
+   advances the page revision number also expires the report pin.
 
 Reports preserve individual membership, saved history, content hash and actual
 Wiki page/revision identities. Saved appendix references remain pinned even if a

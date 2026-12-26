@@ -3,6 +3,7 @@
 from datetime import date,timedelta
 from uuid import UUID
 from sqlalchemy import text
+from .current_content import ContentSuperseded, check_retired
 from .object_schema import bounded_json,validate_record
 from .objects import page as paging
 from .project_schema import PREFIX,REPORT_MEMBER_INPUT,identifier,timestamp
@@ -159,8 +160,18 @@ class ProjectReports:
         if version is not None and version!=values['current_version']:
             values=self._find(connection,'report_history_v1',values['report_id']+':'+str(version))['data']
         if values['saved_status']!='saved' or not values['wiki_revision_id']:raise ValueError('report_not_saved')
-        wiki=self._wiki_receipts(connection,[values['wiki_revision_id']],current=False)[0]
-        if (str(wiki['page_id']),wiki['number'],wiki['content_hash'])!=(values['wiki_page_id'],values['wiki_revision'],values['content_hash']):
+        revision_id=values['wiki_revision_id']
+        try:
+            wiki=self._wiki_receipts(connection,[revision_id],current=False)[0]
+        except self.conflict:
+            check_retired(connection,self._space_id,'wiki_revision',UUID(revision_id))
+            raise
+        if (str(wiki['page_id']),wiki['content_hash'])!=(values['wiki_page_id'],values['content_hash']):
+            raise ValueError('report_readback_mismatch')
+        pinned=values['wiki_revision']
+        if wiki['number']!=pinned:
+            if type(pinned) is int and 0<pinned<wiki['number']:
+                raise ContentSuperseded()
             raise ValueError('report_readback_mismatch')
         if self._wiki_project_marker(wiki).get('report_reference')!=str(row['id']):raise ValueError('wiki_report_binding_missing')
         return values

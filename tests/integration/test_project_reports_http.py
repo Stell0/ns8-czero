@@ -1,7 +1,11 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 """Fake agent over actual signed OAuth/SDK/Core/PG; no external runner claim."""
+import asyncio
+import os
 from copy import deepcopy
 from uuid import uuid4
+
+from httpx import ASGITransport, AsyncClient
 import pytest
 from c0_projects.model import Item,sha
 from c0_projects.publish import save_snapshot,parts,sync_part
@@ -9,12 +13,84 @@ from c0_projects.reports import save_report,render
 from c0_ingest.errors import C0Error
 from test_ingestion_samples_http import sample_connection
 from test_knowledge_http import knowledge_http
-from test_mcp_http import transport
-from test_spaces_http import space_http
-from test_auth_http import application
+from test_mcp_http import RESOURCE, transport
+from test_spaces_http import create_space, space_http
+from test_auth_http import application, ORIGIN
 from test_project_ingestion_http import setup
 from test_project_evidence import finding,result_data
-from test_project_workflows import candidate
+from test_project_reports import advance_saved_report_page, finalize, prepare, publisher, report_page
+from test_project_workflows import candidate, claim, row
+
+
+@pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
+@pytest.mark.parametrize('change', ['body', 'metadata'])
+def test_saved_report_http_and_mcp_expire_the_exact_main_pin(space_http, transport, change):
+    import httpx2
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    from czero_core.identity import Role
+    from czero_core.spaces import SpaceService
+
+    async def check():
+        app, child, _, _, _, issue, owner_token, member_token = transport
+        access = app.state.auth.access
+        access.admit_readers = True
+        owner = access.resolve(app.state.auth.oidc.verify_access_token(owner_token))
+        reader_identity = app.state.auth.oidc.verify_access_token(member_token)
+        reader = access.resolve(reader_identity)
+        spaces = SpaceService(access.database, access)
+        endpoint = '/api/v1/project/reports'
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                headers={'Authorization':'Bearer '+owner_token}) as rest:
+            selected = (await create_space(rest, space_http))['id']
+            service = app.state.projects.in_space(selected)
+            service.initialize(owner, {'space_id':selected, 'project_id':selected, 'name':'Report fixture',
+                'purpose':'Exact Wiki report pin', 'scope':'Synthetic only'},
+                authorization_ref='synthetic:report', idempotency_key='initialize-report')
+            knowledge = app.state.knowledge.in_space(selected)
+            fixture = (service, owner, None, knowledge)
+            claim(service, owner)
+            lease = publisher(fixture)
+            header = prepare(fixture, lease)
+            wiki = report_page(fixture, header, '# Daily findings\n\nSynthetic report text.')
+            report = row(finalize(fixture, lease, header, wiki), 'report_v1')
+            arguments = {'space_id':selected, 'local_date':report['data']['local_date']}
+            spaces.set_grant(owner, selected, reader.user_id, Role.READER,
+                expected_revision=0, idempotency_key='grant-report-reader')
+
+            read = issue(reader_identity, {'c0:read'})
+            rest.headers['Authorization'] = 'Bearer '+read.access_token
+            async with child.router.lifespan_context(child):
+                async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=ORIGIN,
+                        headers={'Authorization':'Bearer '+read.access_token}) as wire:
+                    async def call_report():
+                        response = await rest.get(endpoint, params=arguments)
+                        results = []
+                        for mode in ('auto', 'legacy'):
+                            async with Client(streamable_http_client(RESOURCE, http_client=wire), mode=mode) as sdk:
+                                results.append(await sdk.call_tool('project_report_get', arguments))
+                        return response, results
+
+                    response, results = await call_report()
+                    assert response.status_code == 200
+                    assert response.json()['report']['data']['wiki_revision_id'] == wiki['content']['id']
+                    assert all(not result.is_error and result.structured_content == response.json() for result in results)
+                    advance_saved_report_page(knowledge, owner, wiki, change)
+                    response, results = await call_report()
+                    assert all(result.is_error for result in results)
+                    assert (response.status_code, response.json(), [result.meta['c0/error'] for result in results]) == (
+                        410, {'detail':'content_superseded'}, [{'code':'content_superseded', 'status':410}]*2)
+                    spaces.set_grant(owner, selected, reader.user_id, None,
+                        expected_revision=1, idempotency_key='remove-report-reader')
+                    renewed = issue(reader_identity, {'c0:read'})
+                    rest.headers['Authorization'] = wire.headers['Authorization'] = 'Bearer '+renewed.access_token
+                    response, results = await call_report()
+                    assert response.status_code == 403 and response.json() == {'detail':'forbidden'}
+                    assert all(result.is_error and result.meta['c0/error'] == {'code':'permission_denied', 'status':403}
+                        for result in results)
+
+    asyncio.run(check())
 
 
 def test_fake_agent_evidence_report_and_lost_response_resume_through_sdk(sample_connection,knowledge_http,tmp_path,monkeypatch):
