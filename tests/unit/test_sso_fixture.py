@@ -157,6 +157,64 @@ def test_disposable_ca_is_owned_by_rootless_module_before_mount(monkeypatch, tmp
     assert '--add-host' not in (install/'systemd/user/czero.service.d/90-test-oidc.conf').read_text()
 
 
+def test_cleanup_removes_private_files_after_interrupted_setup(monkeypatch, tmp_path):
+    module = runpy.run_path(str(ROOT / 'tests/oidc_fixture.py'))
+    state = tmp_path / 'fixture'
+    calls = []
+
+    def command(arguments):
+        calls.append(arguments[0])
+        raise RuntimeError('fixture prerequisite unavailable')
+
+    monkeypatch.setitem(module['setup'].__globals__, 'STATE', state)
+    monkeypatch.setitem(module['setup'].__globals__, 'command', command)
+    with pytest.raises(RuntimeError, match='fixture prerequisite unavailable'):
+        module['setup']({'host': 'fixture.example.test', 'password': 'synthetic-only'})
+    assert (state / 'personas.json').stat().st_mode & 0o777 == 0o600
+    assert not (state / 'resources.json').exists()
+
+    module['cleanup']()
+    module['cleanup']()
+    assert not state.exists()
+    assert calls == ['runagent']
+
+
+def test_cleanup_keeps_recorded_resources_when_removal_fails(monkeypatch, tmp_path):
+    cleanup = runpy.run_path(str(ROOT / 'tests/oidc_fixture.py'))['cleanup']
+    state = tmp_path / 'fixture'
+    state.mkdir()
+    manifest = state / 'resources.json'
+    manifest.write_text(json.dumps({'ldap': 'fixture-ldap'}))
+
+    def command(arguments):
+        calls.append(arguments)
+        if len(calls) == 1:
+            raise RuntimeError('fixture removal interrupted')
+
+    calls = []
+    monkeypatch.setitem(cleanup.__globals__, 'STATE', state)
+    monkeypatch.setitem(cleanup.__globals__, 'command', command)
+    with pytest.raises(RuntimeError, match='fixture removal interrupted'):
+        cleanup()
+    assert json.loads(manifest.read_text()) == {'ldap': 'fixture-ldap'}
+    cleanup()
+    assert calls == [['remove-module', '--no-preserve', 'fixture-ldap']] * 2
+    assert not state.exists()
+
+
+def test_oidc_fixture_cli_rejects_unknown_operation(tmp_path):
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, str(ROOT / 'tests/oidc_fixture.py'), 'synthetic-unknown'],
+        cwd=tmp_path, check=False, capture_output=True, text=True,
+    )
+    assert result.returncode != 0
+    assert result.stderr.strip() == 'Unknown disposable SSO fixture operation'
+    assert result.stdout == ''
+
+
 @pytest.mark.parametrize('output,rejected', [('GET /api/v1/me HTTP/1.1', False),
                                           ('GET /auth/callback?code=fixture&state=fixture HTTP/1.1', True)])
 def test_disposable_log_assertion_checks_both_streams(output, rejected):

@@ -78,6 +78,8 @@ compatibility, image/license/parser audits, five scan/SBOM pairs, immutable imag
 identity checks, Debian genuine-predecessor upgrade, Rocky installation and all
 eight native browser/privacy workflows. The existing interactive-Playwright and
 CPU-quota waivers are unchanged. Database skips do not establish a pass.
+Installed wheel and source probes must report every expected marker for the
+selected stage as a JSON boolean true.
 
 The always-scheduled **C0 merge gate** reclassifies the actual source/base/diff,
 checks current PR head/base/readiness and requires every selected job to finish
