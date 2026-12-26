@@ -72,6 +72,12 @@ Use the actual separately parsed shell and Robot commands in the [local workflow
 [`tools/registry-digest/go.mod`](../tools/registry-digest/go.mod). Build native
 administration UI with its immutable Yarn lock; run `corepack yarn install --immutable` and `NODE_OPTIONS=--openssl-legacy-provider corepack yarn build` from `ui` using the pinned CI Node version.
 
+Run `bash build-images.sh` from the checkout root. If set, `GITHUB_SHA` must
+match that checkout's HEAD. Each invocation builds the NS8 UI with the pinned
+Node image and packages the output from its own temporary directory. The
+checkout's `ui/node_modules` remains available to the dependency cache.
+The invocation removes its Node and module working containers on exit.
+
 Do not run tests concurrently against a shared mutable database. Use fresh uniquely named databases; retained failed evidence does not authorize changing runtime limits to make a test pass. The [evaluation guide](tool-evaluations.md) separately covers authorized model runs; normal CI requires no model credentials.
 
 ## Public contracts and safety

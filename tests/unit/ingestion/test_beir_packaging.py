@@ -26,7 +26,7 @@ def test_production_copy_rules_never_include_benchmark():
     # The NS8 module image is assembled separately by build-images.sh.
     text = (ROOT / 'build-images.sh').read_text()
     assert 'buildah add "${container}" imageroot /imageroot' in text
-    assert 'buildah add "${container}" ui/dist /ui' in text
+    assert 'buildah add "${container}" "$build_dir/output/ui" /ui' in text
     assert 'benchmarks' not in text
     for path in containerfiles:
         lines = path.read_text().replace('\\\n', ' ').splitlines()
