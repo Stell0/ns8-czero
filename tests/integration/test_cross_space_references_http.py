@@ -240,17 +240,40 @@ def test_sdk_both_scopes_security_metadata_errors_and_blind_delete(reference_htt
 
 def test_browser_mutations_keep_csrf(reference_http):
     async def check():
-        fixture, _, source, _, data=reference_http
-        app=fixture[0]
-        async with AsyncClient(transport=ASGITransport(app=app),base_url=ORIGIN) as browser:
-            state=parse_qs(urlsplit((await browser.get('/auth/login')).headers['location']).query)['state'][0]
-            await browser.get('/auth/callback',params={'state':state,'code':'unit-only-code'})
-            csrf=(await browser.get('/api/v1/me')).json()['csrf_token']
-            denied=await browser.post(PATH,params={'space_id':source},json=data)
-            assert denied.status_code==403
-            allowed=await browser.post(PATH,params={'space_id':source},json=data,
-                headers={'Origin':ORIGIN,'X-C0-CSRF':csrf})
-            assert allowed.status_code==200
+        fixture, _, source, target, data = reference_http
+        app = fixture[0]
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN) as browser:
+            login = await browser.get('/auth/login')
+            assert login.status_code == 302
+            state = parse_qs(urlsplit(login.headers['location']).query)['state'][0]
+            callback = await browser.get('/auth/callback', params={'state': state, 'code': 'unit-only-code'})
+            assert callback.status_code == 302
+            session = await browser.get('/api/v1/me')
+            assert session.status_code == 200
+            csrf = session.json()['csrf_token']
+            read_params = list_args(source, target, data)
+            write_params = {'space_id': source}
+            before = await browser.get(PATH, params=read_params)
+            assert before.status_code == 200
+            assert before.json() == {'references': [], 'next_after': None}
+
+            for case, headers in (
+                ('missing token', {'Origin': ORIGIN}),
+                ('wrong token', {'Origin': ORIGIN, 'X-C0-CSRF': 'invalid-synthetic-token'}),
+                ('wrong origin', {'Origin': 'https://untrusted.example.test', 'X-C0-CSRF': csrf}),
+            ):
+                denied = await browser.post(PATH, params=write_params, json=data, headers=headers)
+                assert denied.status_code == 403, case
+                after = await browser.get(PATH, params=read_params)
+                assert after.status_code == 200, case
+                assert after.json() == before.json(), case
+
+            allowed = await browser.post(PATH, params=write_params, json=data,
+                                         headers={'Origin': ORIGIN, 'X-C0-CSRF': csrf})
+            assert allowed.status_code == 200
+            listed = await browser.get(PATH, params=read_params)
+            assert listed.status_code == 200
+            assert [row['id'] for row in listed.json()['references']] == [allowed.json()['reference_id']]
     asyncio.run(check())
 
 
