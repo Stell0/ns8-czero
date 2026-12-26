@@ -5,6 +5,7 @@ from pathlib import Path
 import runpy
 import shutil
 from types import SimpleNamespace
+from urllib.parse import parse_qs
 import pytest
 
 from robot.libraries.BuiltIn import BuiltIn
@@ -61,6 +62,31 @@ def test_native_download_guard_checks_the_actual_five_skill_package(tmp_path, ch
             library._verify_agent_archive(path, 'c0.example.test', plugin=True)
 
 
+@pytest.mark.parametrize('plugin', [False, True], ids=['skill', 'plugin'])
+def test_native_download_guard_rejects_another_instance(tmp_path, plugin):
+    from czero_app.agent_packages import plugin_payload, skill_payload, zip_bytes
+
+    url = 'https://other.example.test/mcp'
+    payload = plugin_payload(url, 'asdk_app_disposable', 'c0-fixture') if plugin else skill_payload(url)
+    path = tmp_path / 'archive.zip'
+    path.write_bytes(zip_bytes(payload))
+    library = runpy.run_path(str(ROOT / 'tests/CzeroSso.py'))['CzeroSso']()
+    library._verify_agent_archive(path, 'other.example.test', plugin=plugin)
+    with pytest.raises(AssertionError, match='Archive is not bound to this instance'):
+        library._verify_agent_archive(path, 'c0.example.test', plugin=plugin)
+
+
+def test_native_download_guard_rejects_another_application(tmp_path):
+    from czero_app.agent_packages import plugin_payload, zip_bytes
+
+    payload = plugin_payload('https://c0.example.test/mcp', 'asdk_app_other', 'c0-fixture')
+    path = tmp_path / 'plugin.zip'
+    path.write_bytes(zip_bytes(payload))
+    library = runpy.run_path(str(ROOT / 'tests/CzeroSso.py'))['CzeroSso']()
+    with pytest.raises(AssertionError, match='Archive is not bound to the fixture application'):
+        library._verify_agent_archive(path, 'c0.example.test', plugin=True)
+
+
 @pytest.fixture
 def accessibility_measurement(monkeypatch):
     monkeypatch.setattr(BuiltIn, 'log_to_console', lambda self, *args: None)
@@ -115,23 +141,37 @@ def test_real_provider_form_decodes_html_action_and_preserves_hidden_fields():
 def test_provider_logout_relative_action_uses_provider_origin():
     Browser = runpy.run_path(str(ROOT / 'tests/oidc_probe.py'))['Browser']
     browser = Browser.__new__(Browser)
+    provider_logout = 'https://idp.czero.test/realms/test/logout'
+    confirmation_url = 'https://idp.czero.test/realms/test/logout-confirm'
     calls = []
+
     def api(path, *args):
+        calls.append(('api', path, args))
         if path == '/auth/logout':
             return 200, json.dumps({'provider_logout': True,
-                'logout_url': 'https://idp.czero.test/realms/test/logout'}).encode(), ''
+                'logout_url': provider_logout}).encode(), ''
         return 401, b'{}', ''
+
     def request(path, data=None, headers=None):
-        calls.append(path)
-        if len(calls) == 1:
+        calls.append(('request', path, (data, headers)))
+        if path == provider_logout:
             return 200, b'<form action="/realms/test/logout-confirm"><input type="hidden" name="session_code" value="fixture"></form>', path
-        if len(calls) == 2:
-            assert path == 'https://idp.czero.test/realms/test/logout-confirm'
-            assert b'session_code=fixture' in data
+        if data is not None:
             return 200, b'<html>Application</html>', 'https://czero7.test/'
         return 200, b'<form id="kc-form-login" action="/login"></form>', 'https://idp.czero.test/login'
+
     browser.api, browser.request = api, request
     browser.logout({'csrf_token': 'fixture'})
+    assert [(kind, path) for kind, path, _ in calls] == [
+        ('api', '/auth/logout'),
+        ('request', provider_logout),
+        ('request', confirmation_url),
+        ('api', '/api/v1/me'),
+        ('request', '/auth/login'),
+    ]
+    data, headers = calls[2][2]
+    assert parse_qs(data.decode('ascii')) == {'session_code': ['fixture'], 'confirmLogout': ['Logout']}
+    assert headers['Content-Type'] == 'application/x-www-form-urlencoded'
 
 
 def test_disposable_ca_is_owned_by_rootless_module_before_mount(monkeypatch, tmp_path):
