@@ -216,10 +216,11 @@ def test_sweep_admits_only_while_stop_and_budget_allow(sources, monkeypatch, bou
     if boundary == 'stop_before':
         stop.set()
     elif boundary == 'budget_before':
-        def no_claim():
+        actual_cleanup = queue.cleanup
+        def cleanup():
+            actual_cleanup()
             now[0] = 2
-            return None
-        monkeypatch.setattr(queue, 'claim', no_claim)
+        monkeypatch.setattr(queue, 'cleanup', cleanup)
     assert ExtractionWorker(queue).tick(stop=stop, budget_seconds=1) == 0
     expected = [first['id']] if boundary.endswith('between') else []
     assert attempted == expected
@@ -227,6 +228,32 @@ def test_sweep_admits_only_while_stop_and_budget_allow(sources, monkeypatch, bou
     monkeypatch.undo()
     assert ExtractionWorker(queue).tick() == 0
     assert queue.status(owner, first['id'])['state'] == queue.status(owner, second['id'])['state'] == 'ready'
+
+
+def test_worker_publishes_one_pending_run_before_claiming_and_sweeps_again_afterward(sources, monkeypatch):
+    service, owner, _, _ = sources
+    queue = ExtractionQueue(service.database, service.access, service.originals, enabled=True)
+    _, first = assembled(queue, sources, 'First pending')
+    _, second = assembled(queue, sources, 'Second pending')
+    fresh = upload(sources, b'New extraction to claim', title='New extraction to claim')
+    third = queue.enqueue(owner, fresh['id'], expected_generation=1)
+    operations = []
+    actual_publish, actual_claim = queue.publish, queue.claim
+
+    def publish(run_id):
+        operations.append(run_id)
+        return actual_publish(run_id)
+
+    def claim():
+        operations.append('claim')
+        return actual_claim()
+
+    monkeypatch.setattr(queue, 'publish', publish)
+    monkeypatch.setattr(queue, 'claim', claim)
+
+    assert ExtractionWorker(queue).tick(max_units=1) == 1
+    assert operations == [first['id'], 'claim', second['id'], third['id']]
+    assert all(queue.status(owner, run['id'])['state'] == 'ready' for run in (first, second, third))
 
 
 def test_terminal_publication_rolls_back_one_run_and_drains_later_runs(sources, monkeypatch):

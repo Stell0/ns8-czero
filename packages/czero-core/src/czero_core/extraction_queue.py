@@ -703,12 +703,14 @@ class ExtractionQueue(SpaceBound):
                 result_bytes=0,result_characters=0,revision=revision+1 WHERE id=:id"""),{'id':identifier})
             return True
 
-    def publish_pending(self, *, stop=None, deadline=None):
+    def publish_pending(self, *, stop=None, deadline=None, limit=20):
+        if type(limit) is not int or not 1<=limit<=20:
+            raise ValueError('invalid_limit')
         if not _admitting(stop, deadline):
             return
         with self.database.engine.connect() as c:
             identifiers=c.execute(text("""SELECT id FROM c0_extraction_runs WHERE state='assembling'
-                ORDER BY created_at,id LIMIT 20""")).scalars().all()
+                ORDER BY created_at,id LIMIT :limit"""), {'limit':limit}).scalars().all()
         for identifier in identifiers:
             if not _admitting(stop, deadline):
                 break
@@ -748,6 +750,9 @@ class ExtractionWorker:
         if not _admitting(stop, deadline):
             return 0
         self.queue.cleanup()
+        # Slow claims can use the entire tick. Give an older assembly one slot first.
+        if _admitting(stop, deadline):
+            self.queue.publish_pending(stop=stop, deadline=deadline, limit=1)
         processed = 0; idle=0
         with ExitStack() as working:
             working_identity = working_path = None
