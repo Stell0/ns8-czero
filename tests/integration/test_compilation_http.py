@@ -1,6 +1,7 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 import asyncio
 import json
+import os
 from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
@@ -191,4 +192,89 @@ def test_legacy_mount_sanitizes_invalid_inputs(knowledge_http):
                 params={'space_id': str(uuid4())}, json={'unrecognized': 'PRIVATE-DO-NOT-ECHO'})
             assert response.status_code == 422
             assert response.json() == {'detail': 'invalid_compilation_request'}
+    asyncio.run(check())
+
+
+@pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
+@pytest.mark.parametrize('operation', ['plans/validate', 'apply'])
+def test_exact_retired_dedup_candidate_returns_410_without_publication(tmp_path, operation):
+    from evaluation.fixture import Fixture, disposable_database
+    from czero_core.compilation_content import record_binding
+    from czero_core.compilation_plans import plan_hash
+    from test_compilation_plans import candidate
+
+    async def check():
+        async with disposable_database(os.environ['CZERO_TEST_DATABASE_URL']) as url:
+            fixture = Fixture(url, tmp_path)
+            try:
+                space = (await fixture.request('POST', '/api/v1/spaces',
+                    {'name': 'Synthetic compilation evidence','idempotency_key': 'space'}))['id']
+                foreign = (await fixture.request('POST', '/api/v1/spaces',
+                    {'name': 'Independent synthetic evidence','idempotency_key': 'foreign-space'}))['id']
+                service = fixture.app.state.compilation.in_space(space)
+                sources = (fixture.app.state.sources.in_space(space), fixture.owner, fixture.app.state.jobs.registry, [])
+                data, _ = candidate((service, fixture.owner, None, sources, None))
+                page_path = '/api/v1/wiki/pages'
+
+                async def wiki_candidate(selected, slug):
+                    page = await fixture.request('POST', page_path, {'slug': slug, 'title': 'Authored maintenance note',
+                        'body': 'The earlier policy was current.','idempotency_key': slug}, selected)
+                    return record_binding('page', page)
+
+                async def replace(selected, old):
+                    page = await fixture.request('PUT', page_path + '/' + old['id'], {'title': 'Authored maintenance note',
+                        'body': 'The current note has different content.', 'expected_revision': old['revision'],
+                        'idempotency_key': 'replace-' + old['id']}, selected)
+                    return record_binding('page', page)
+
+                def bind(binding):
+                    data['plan']['dedup_decisions'] = [{'operation_index': 0, 'candidate': binding,
+                        'comparison': 'distinct', 'rationale': 'different_concept'}]
+
+                old = await wiki_candidate(space, 'candidate')
+                bind(old)
+                valid = await fixture.http.post('/api/v1/compilation/plans/validate', params={'space_id': space}, json={'data': data})
+                assert valid.status_code == 200 and valid.json()['plan_hash'] == plan_hash(data['plan'])
+                live = await replace(space, old)
+                other = await wiki_candidate(space, 'different-page')
+                foreign_old = await wiki_candidate(foreign, 'foreign-candidate')
+                await replace(foreign, foreign_old)
+                assert old['content_id'] != live['content_id']
+
+                denied = {'Authorization': 'Bearer ' + fixture.native['reader']}
+                assert (await fixture.http.get('/api/v1/me', headers=denied)).status_code == 403
+                accounts = await fixture.request('GET', '/api/v1/access/accounts')
+                member = next(account for account in accounts['accounts'] if account['username'] == 'reader')
+                await fixture.request('PUT', '/api/v1/access/accounts/' + member['id'], {'role': 'editor'})
+                admitted = await fixture.http.get('/api/v1/me', headers=denied)
+                assert admitted.status_code == 200 and admitted.json()['role'] == 'editor'
+
+                async def submit(binding, headers=None):
+                    bind(binding)
+                    payload = {'data': data}
+                    if operation == 'apply':
+                        digest = plan_hash(data['plan'])
+                        payload = {'data': {**data, 'plan_hash': digest,
+                            'approval': {'plan_hash': digest, 'reference': 'synthetic:review'}},
+                            'idempotency_key': uuid4().hex}
+                    return await fixture.http.post('/api/v1/compilation/' + operation,
+                        params={'space_id': space}, headers=headers, json=payload)
+
+                before = fixture.snapshot()
+                controls = [
+                    ({**live, 'record_hash': '0'*64}, None, 409, 'compilation_conflict'),
+                    ({**live, 'content_id': None, 'content_hash': None}, None, 409, 'compilation_conflict'),
+                    ({**old, 'id': other['id']}, None, 409, 'compilation_conflict'),
+                    ({**old, 'revision': live['revision']}, None, 409, 'compilation_conflict'),
+                    ({**old, 'content_hash': live['content_hash']}, None, 409, 'compilation_conflict'),
+                    (foreign_old, None, 404, 'compilation_not_found'),
+                    (old, denied, 403, 'forbidden'),
+                    (old, None, 410, 'content_superseded'),
+                ]
+                for binding, headers, status, detail in controls:
+                    result = await submit(binding, headers)
+                    assert fixture.snapshot() == before
+                    assert (result.status_code, result.json()) == (status, {'detail': detail})
+            finally:
+                await fixture.close()
     asyncio.run(check())

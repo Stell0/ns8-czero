@@ -24,10 +24,13 @@ def tombstone(connection, *, space, kind, identifier, resource, generation, dige
         {'space':space,'kind':kind,'id':identifier,'resource':resource,'generation':generation,'hash':digest})
 
 
-def check_retired(connection, space, kind, identifier):
-    # Call only after current selected-space authorization. No global ID probe.
-    if connection.execute(text('SELECT 1 FROM c0_content_tombstones WHERE space_id=:space AND kind=:kind AND id=:id'),
-            {'space':space,'kind':kind,'id':identifier}).scalar_one_or_none():
+def check_retired(connection, space, kind, identifier, *, binding=None):
+    # Call only after selected-space authorization. A binding includes the
+    # retained resource ID, generation and content hash.
+    retired = connection.execute(text('''SELECT resource_id, generation, content_hash
+        FROM c0_content_tombstones WHERE space_id=:space AND kind=:kind AND id=:id'''),
+        {'space':space,'kind':kind,'id':identifier}).one_or_none()
+    if retired is not None and (binding is None or tuple(retired) == binding):
         raise ContentSuperseded()
 
 

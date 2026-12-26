@@ -156,6 +156,9 @@ class CompilationPlans:
         review = False
         for decision in decisions:
             candidate = decision['candidate']
+            if candidate['kind'] == 'page' and candidate['content_id'] is not None:
+                check_retired(connection, self._space_id, 'wiki_revision', _uuid(candidate['content_id']),
+                    binding=(_uuid(candidate['id']), candidate['revision'], candidate['content_hash']))
             actual = record_binding(candidate['kind'], self._read_record(connection, candidate['kind'], candidate['id']))
             if actual != candidate or candidate['kind'] not in ('page','entity'):
                 raise self.conflict()
