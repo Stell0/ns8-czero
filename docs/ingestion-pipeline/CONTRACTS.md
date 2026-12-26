@@ -176,6 +176,11 @@ No provider is called. Manual retry uses an expected run revision and idempotenc
 key, starts a fresh three-attempt budget only on failed units and retains lifetime
 attempt/fencing counters. It cannot replay successful units. Concurrent mutation
 or expired/ambiguous authority fails closed rather than resetting state.
+Retry admits only the failed units and uses the configured queue depth and
+selected-space limits. If full, the API reports `extraction_queue_full` with
+HTTP 503 and the native command reports the same code. The same key can be
+retried when space opens. A retry that discovers stale staging commits the
+invalidation and clears private staged results before returning a conflict.
 
 ## Publication, retirement and recovery
 
@@ -201,6 +206,11 @@ After publication, retire old bodies/chunks/vectors and invalidate evidence thro
 existing services. A → B → A has fresh exact identities; expired exact reads return
 authorized `content_superseded` (410). Unchanged identity reuse is limited to the
 existing proven current-content rules. Authored Wiki/claims remain and become stale.
+
+Stop signals and the tick deadline defer new assemblies to a later tick.
+An assembly already started can finish its atomic publication. Terminal
+supersession rolls back that run's publication and clears its staged results
+while later independent runs remain eligible.
 
 Staging expires no later than 24 hours after run creation, without extension on
 retry. Cleanup cancels/fences first, then removes result bodies and retired run

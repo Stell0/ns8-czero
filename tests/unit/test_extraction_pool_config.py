@@ -57,6 +57,13 @@ def test_native_source_worker_forwards_extraction_configuration():
     assert '--env-file=./environment' not in start
 
 
+def test_native_web_service_forwards_queue_capacity_for_retry():
+    unit = (ROOT / 'imageroot/systemd/user/czero.service').read_text()
+    start = unit.split('ExecStart=', 1)[1].split('ExecStop=', 1)[0]
+    forwarded = {arg.removeprefix('--env=') for arg in start.split() if arg.startswith('--env=CZERO_EXTRACTION_')}
+    assert config.VARIABLES['max_queued_units'] in forwarded
+
+
 def test_new_native_infrastructure_is_registered():
     manifest=json.loads((ROOT/'c0-upstream.json').read_text())
     entries={row['path']:row for row in manifest['files']}

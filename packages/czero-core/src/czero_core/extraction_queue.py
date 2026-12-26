@@ -13,7 +13,7 @@ from uuid import UUID, uuid4, uuid5
 
 from sqlalchemy import text
 
-from .current_content import check_retired, content_lock
+from .current_content import ContentSuperseded, check_retired, content_lock
 from .extraction import MAX_PDF_PAGES, Extracted, ExtractionError, MAX_LOCATIONS, extract_isolated, valid_text, chunks
 from .pdf_units import inventory_isolated, extract_page_isolated, validate_page, assemble_pdf
 from .document_units import (DOCX,inventory_isolated as document_inventory,
@@ -219,7 +219,7 @@ class ExtractionQueue(SpaceBound):
             else:
                 profile=_profile('markdown-block-v1' if original['media_type']=='text/markdown' else 'text-block-v1',spec=spec)
         profile['chunking']=self.chunking_profile
-        with self.database.engine.begin() as c:
+        with self.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as c, c.begin():
             content_lock(c); hold_authority(c)
             current = None if automatic else self._space_authorize(c, actor, Role.EDITOR)
             check_retired(c,space,'source_version',UUID(str(version_id)))
@@ -238,17 +238,10 @@ class ExtractionQueue(SpaceBound):
                 {'id':v['id'],'generation':expected_generation}).mappings().one_or_none()
             if existing:
                 return self._summary(existing, c.execute(text('SELECT clock_timestamp()')).scalar_one())
-            counts=c.execute(text("""SELECT count(*) AS total,
-                count(*) FILTER(WHERE u.space_id=:space) AS selected FROM c0_extraction_units u
-                JOIN c0_extraction_runs r ON r.id=u.run_id
-                WHERE r.state IN ('extracting','assembling','failed') AND r.expires_at>clock_timestamp()
-                AND u.state IN ('queued','leased','retry_wait')"""),{'space':current.space_id}).mappings().one()
             count=len(_locators(profile))
             if automatic and count > self.max_queued_units:
                 raise ValueError('extraction_manifest_exceeds_queue_limit')
-            space_limit = max(200, self.max_queued_units // 2)
-            if counts['total'] + count > self.max_queued_units or (counts['selected'] and counts['selected'] + count > space_limit):
-                raise ValueError('extraction_queue_full')
+            self._check_admission(c, current.space_id, count)
             now = c.execute(text('SELECT clock_timestamp()')).scalar_one()
             expiry = now+timedelta(hours=24)
             if not v['original_present']:
@@ -275,6 +268,17 @@ class ExtractionQueue(SpaceBound):
                   'ordinal':unit['ordinal'],'locator':json.dumps(unit['locator']),
                   'hash':_fingerprint(manifest_hash,profile,unit['ordinal'],unit['locator'])} for unit in manifest['units']])
             return self._summary(row)
+
+    def _check_admission(self, c, space_id, count):
+        """Check net new units while holding the content lock."""
+        counts = c.execute(text("""SELECT count(*) AS total,
+            count(*) FILTER(WHERE u.space_id=:space) AS selected FROM c0_extraction_units u
+            JOIN c0_extraction_runs r ON r.id=u.run_id
+            WHERE r.state IN ('extracting','assembling','failed') AND r.expires_at>clock_timestamp()
+            AND u.state IN ('queued','leased','retry_wait')"""), {'space':space_id}).mappings().one()
+        space_limit = max(200, self.max_queued_units // 2)
+        if counts['total'] + count > self.max_queued_units or (counts['selected'] and counts['selected'] + count > space_limit):
+            raise ValueError('extraction_queue_full')
 
     @staticmethod
     def _summary(row, now=None):
@@ -551,7 +555,6 @@ class ExtractionQueue(SpaceBound):
 
     def retry_failed(self,actor,run_id,*,expected_revision,idempotency_key):
         from .receipts import _KEY
-        from .current_content import ContentSuperseded
         if not isinstance(actor,Actor): raise PermissionDenied()
         # This authorizes an operator action, not a new durable handoff. _live
         # still checks the original submitting account and selected space.
@@ -574,7 +577,7 @@ class ExtractionQueue(SpaceBound):
         if needs_original:
             if original is None: raise SourceNotFound()
             self.originals.check(original)
-        with self.database.engine.begin() as c:
+        with self.database.engine.connect().execution_options(isolation_level='READ COMMITTED') as c, c.begin():
             content_lock(c); hold_authority(c)
             current=self._space_authorize(c,actor,Role.EDITOR)
             run=c.execute(text('SELECT * FROM c0_extraction_runs WHERE space_id=:space AND id=:id FOR UPDATE'),
@@ -591,20 +594,24 @@ class ExtractionQueue(SpaceBound):
                 if receipt['fingerprint']!=fingerprint: raise SourceConflict()
                 return receipt['result']
             if run['state']!='failed' or run['revision']!=expected_revision: raise SourceConflict()
-            if self._live(c,run,now) is False: raise SourceConflict()
-            changed=c.execute(text("""UPDATE c0_extraction_units SET state='queued',attempts=0,
-                lease_token=NULL,lease_deadline=NULL,available_at=clock_timestamp(),error_code=NULL,
-                started_at=NULL,finished_at=NULL WHERE run_id=:id AND state='failed' RETURNING id"""),
-                {'id':identifier}).scalars().all()
-            if not changed: raise SourceConflict()
-            row=c.execute(text("""UPDATE c0_extraction_runs SET state='extracting',error_code=NULL,
-                revision=revision+1 WHERE id=:id RETURNING revision"""),{'id':identifier}).scalar_one()
-            result={'id':str(identifier),'revision':row,'retried_units':len(changed)}
-            c.execute(text('''INSERT INTO c0_knowledge_receipts(space_id,actor_id,key,fingerprint,result)
-                VALUES(:space,:actor,:key,:fingerprint,CAST(:result AS jsonb))'''),
-                {'space':current.space_id,'actor':current.user_id,'key':receipt_key,
-                 'fingerprint':fingerprint,'result':json.dumps(result)})
-            return result
+            if self._live(c,run,now) is not False:
+                count = c.execute(text("SELECT count(*) FROM c0_extraction_units WHERE run_id=:id AND state='failed'"),
+                                  {'id':identifier}).scalar_one()
+                if not count: raise SourceConflict()
+                self._check_admission(c, current.space_id, count)
+                c.execute(text("""UPDATE c0_extraction_units SET state='queued',attempts=0,
+                    lease_token=NULL,lease_deadline=NULL,available_at=clock_timestamp(),error_code=NULL,
+                    started_at=NULL,finished_at=NULL WHERE run_id=:id AND state='failed'"""), {'id':identifier})
+                revision=c.execute(text("""UPDATE c0_extraction_runs SET state='extracting',error_code=NULL,
+                    revision=revision+1 WHERE id=:id RETURNING revision"""),{'id':identifier}).scalar_one()
+                result={'id':str(identifier),'revision':revision,'retried_units':count}
+                c.execute(text('''INSERT INTO c0_knowledge_receipts(space_id,actor_id,key,fingerprint,result)
+                    VALUES(:space,:actor,:key,:fingerprint,CAST(:result AS jsonb))'''),
+                    {'space':current.space_id,'actor':current.user_id,'key':receipt_key,
+                     'fingerprint':fingerprint,'result':json.dumps(result)})
+                return result
+        # A failed liveness check has already invalidated the staged work.
+        raise SourceConflict()
 
     def publish(self,run_id):
         """Assemble without a connection, then atomically publish a fenced snapshot."""
@@ -679,7 +686,16 @@ class ExtractionQueue(SpaceBound):
                     {'id':identifier,'code':error or 'manifest_mismatch'})
                 return False
             version=c.execute(text('SELECT * FROM c0_source_versions WHERE id=:id FOR UPDATE'),{'id':current['version_id']}).mappings().one()
-            published=_publish_extracted(c,version,evidence,segments,JobService(self.database,registry),reuse_identical=False,structure=structure,chunking_profile=chunking,access=self.access)
+            try:
+                with c.begin_nested():
+                    published = _publish_extracted(c, version, evidence, segments, JobService(self.database,registry),
+                        reuse_identical=False, structure=structure, chunking_profile=chunking, access=self.access)
+            except ContentSuperseded:
+                # Roll back publication while retaining the outer transaction's run and content locks.
+                _erase(c, [identifier])
+                c.execute(text("""UPDATE c0_extraction_runs SET state='superseded',error_code='content_superseded',
+                    revision=revision+1,result_bytes=0,result_characters=0 WHERE id=:id"""), {'id':identifier})
+                return False
             if published.get('state')=='cancelled':return False
             c.execute(text("""UPDATE c0_extraction_units SET state='published',body=NULL,locations=NULL,provenance=NULL,
                 lease_deadline=NULL WHERE run_id=:id"""),{'id':identifier})
@@ -687,11 +703,16 @@ class ExtractionQueue(SpaceBound):
                 result_bytes=0,result_characters=0,revision=revision+1 WHERE id=:id"""),{'id':identifier})
             return True
 
-    def publish_pending(self):
+    def publish_pending(self, *, stop=None, deadline=None):
+        if not _admitting(stop, deadline):
+            return
         with self.database.engine.connect() as c:
             identifiers=c.execute(text("""SELECT id FROM c0_extraction_runs WHERE state='assembling'
                 ORDER BY created_at,id LIMIT 20""")).scalars().all()
-        for identifier in identifiers: self.publish(identifier)
+        for identifier in identifiers:
+            if not _admitting(stop, deadline):
+                break
+            self.publish(identifier)
 
     def cleanup(self, *, limit=20):
         with self.database.engine.begin() as c:
@@ -709,6 +730,10 @@ class ExtractionQueue(SpaceBound):
             return dict(row)
 
 
+def _admitting(stop, deadline):
+    return (stop is None or not stop.is_set()) and (deadline is None or time.monotonic() < deadline)
+
+
 class ExtractionWorker:
     """Bounded one-shot runner. Claim, parse and result commit are separate phases."""
     def __init__(self, queue):
@@ -719,11 +744,14 @@ class ExtractionWorker:
             raise ValueError('invalid_worker_limit')
         if not self.queue.enabled:
             return 0
+        deadline = time.monotonic() + budget_seconds
+        if not _admitting(stop, deadline):
+            return 0
         self.queue.cleanup()
-        started = time.monotonic(); processed = 0; idle=0
+        processed = 0; idle=0
         with ExitStack() as working:
             working_identity = working_path = None
-            while processed<max_units and time.monotonic()-started<budget_seconds and not (stop is not None and stop.is_set()):
+            while processed < max_units and _admitting(stop, deadline):
                 claim = self.queue.claim()
                 if claim is None:
                     idle+=1
@@ -767,7 +795,8 @@ class ExtractionWorker:
                 except ExtractionError as error:
                     self.queue.fail(claim,error.code)
                 processed += 1
-        self.queue.publish_pending()
+        if _admitting(stop, deadline):
+            self.queue.publish_pending(stop=stop, deadline=deadline)
         return processed
 
 

@@ -12,6 +12,10 @@ from czero_core.database import Database
 from czero_core.sources import OriginalStore
 
 
+def configured_queue_limit():
+    return int(os.getenv('CZERO_EXTRACTION_MAX_QUEUED_UNITS', '2000'))
+
+
 def configured_queue(database, access, originals):
     from czero_core.extraction_queue import ExtractionQueue
     flag = os.getenv('CZERO_EXTRACTION_UNITS', '0')
@@ -32,7 +36,7 @@ def configured_queue(database, access, originals):
     return ExtractionQueue(database,access,originals,enabled=True,instance_workers=workers,
         document_workers=int(os.getenv('CZERO_EXTRACTION_DOCUMENT_WORKERS','2')),
         space_workers=int(os.getenv('CZERO_EXTRACTION_SPACE_WORKERS','2')),
-        max_queued_units=int(os.getenv('CZERO_EXTRACTION_MAX_QUEUED_UNITS','2000')),
+        max_queued_units=configured_queue_limit(),
         max_staging_bytes=int(os.getenv('CZERO_EXTRACTION_MAX_STAGING_BYTES','33554432')),
         ocr_language=os.getenv('CZERO_EXTRACTION_OCR_LANGUAGE','eng') if ocr=='1' else None,cache_enabled=cache=='1', **options)
 
