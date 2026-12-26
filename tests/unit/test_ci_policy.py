@@ -1,9 +1,14 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 """Development feedback must never masquerade as exact-source acceptance."""
 from copy import deepcopy
+import json
+import os
 from pathlib import Path
 import runpy
+import shlex
+import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -168,15 +173,17 @@ def test_completed_job_log_reader_allows_then_strips_terminal_escapes(monkeypatc
 @pytest.mark.parametrize('later_path,publication_state,reason', [
     ('README.md', 'not_published', None),
     ('README.md', 'wrong_latest', None),
+    ('README.md', 'wrong_latest_digest', None),
     ('README.md', 'published', 'main_aliases_advanced'),
     ('README.md', 'interrupted', 'main_aliases_advanced'),
+    ('registry', 'not_published', None),
+    ('registry', 'published', 'main_aliases_advanced'),
+    ('registry_and_runtime', 'not_published', 'main_runtime_advanced'),
     ('app.py', 'published', 'main_runtime_advanced'),
     ('app.py', 'not_published', 'main_runtime_advanced'),
 ])
 def test_main_publication_cannot_replace_a_newer_source(tmp_path, monkeypatch, later_path, publication_state, reason):
     """Exercise the actual publication command with a real ancestor/diff graph."""
-    import json
-    import sys
     root = Path(__file__).parents[2]
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(root/'scripts'))
@@ -186,19 +193,38 @@ def test_main_publication_cannot_replace_a_newer_source(tmp_path, monkeypatch, l
     def git(*args):
         return actual_output(['git', *args], text=True).strip()
     git('init', '-q')
-    (tmp_path/'app.py').write_text('baseline\n');git('add', '.')
+    (tmp_path/'app.py').write_text('baseline\n')
+    registry_change = later_path in {'registry', 'registry_and_runtime'}
+    if registry_change:
+        (tmp_path/'README.md').write_text('baseline docs\n')
+    git('add', '.')
     git('-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','-qm','baseline')
     base = git('rev-parse','HEAD')
-    (tmp_path/'app.py').write_text('accepted runtime\n');git('add','.')
+    (tmp_path/'app.py').write_text('accepted runtime\n')
+    if registry_change:
+        manifest = tmp_path/'c0-upstream.json'
+        upstream = {'format': 1, 'upstream': 'https://example.org/repo.git', 'revision': base,
+                    'files': [{'path': 'README.md', 'mode': '100644', 'sha256': 'a' * 64}]}
+        manifest.write_text(json.dumps(upstream))
+    git('add', '.')
     git('-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','-qm','accepted')
     source = git('rev-parse','HEAD')
-    (tmp_path/later_path).write_text('later change\n');git('add','.')
+    if registry_change:
+        upstream['files'].append({'path': '.github/pull_request_template.md',
+                                  'mode': None, 'sha256': None})
+        manifest.write_text(json.dumps(upstream))
+        if later_path == 'registry_and_runtime':
+            (tmp_path/'app.py').write_text('later runtime\n')
+    else:
+        (tmp_path/later_path).write_text('later change\n')
+    git('add', '.')
     git('-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','-qm','later')
     current = git('rev-parse','HEAD')
     p = policy()
     registry = {}
     revisions = {}
     copies = []
+    inspections = []
 
     def select_candidate(candidate_base, revision, digit):
         selected = p['classify'](p['git_changes'](candidate_base, revision, pr=False))
@@ -217,10 +243,13 @@ def test_main_publication_cannot_replace_a_newer_source(tmp_path, monkeypatch, l
             tags = [alias for alias in ('main', 'latest') if f'{args[-1]}:{alias}' in registry]
             return json.dumps({'Tags': tags})
         if args[:2] == ['skopeo', 'inspect']:
+            inspections.append(args[-1])
             digest = registry[args[-1]]
             revision = revisions[digest]
             if publication_state == 'wrong_latest' and args[-1].endswith(':latest'):
                 revision = current
+            if publication_state == 'wrong_latest_digest' and args[-1].endswith(':latest'):
+                digest = 'sha256:' + 'f' * 64
             return json.dumps({'Digest': digest, 'Labels': {'org.opencontainers.image.revision': revision}})
         return actual_output(args, **kwargs)
     interrupt_later = publication_state == 'interrupted'
@@ -257,14 +286,14 @@ def test_main_publication_cannot_replace_a_newer_source(tmp_path, monkeypatch, l
         assert publication['canonical_aliases_verified'] is False
         assert not copies
         assert registry == previous
-    elif publication_state == 'wrong_latest':
+    elif publication_state in {'wrong_latest', 'wrong_latest_digest'}:
         with pytest.raises(SystemExit, match='latest already points to a different image'):
             runpy.run_path(str(root/'scripts/promote-ci-images.py'))
         assert not Path('main-publication.json').exists()
         return
     else:
         runpy.run_path(str(root/'scripts/promote-ci-images.py'))
-        assert len(copies) == 6
+        assert len(copies) == 6 and inspections == [command[-1] for command in copies]
         assert json.loads(Path('main-publication.json').read_text())['publication_ref_commit'] == current
     if publication_state == 'published' or reason is None:
         digit = 'd' if publication_state == 'published' else 'c'
@@ -588,6 +617,131 @@ def test_event_selection_binds_risk_and_forces_manual_and_release_native(tmp_pat
 def test_main_testing_release_eligibility(repo, event, ref, paths, expected):
     decide = policy()['testing_release_on_push']
     assert decide(repo, event, ref, {'paths': paths, 'kind': 'runtime'}) is expected
+
+
+@pytest.mark.parametrize('event,payload,mode', [
+    ('push', {'before': '0' * 40}, 'full'),
+    ('push', {}, None),
+    ('push', {'before': 'invalid'}, None),
+    ('push', {'before': None}, None),
+    ('workflow_dispatch', {}, 'full'),
+])
+def test_selector_handles_push_provenance_and_manual_dispatch(tmp_path, event, payload, mode):
+    root = Path(__file__).parents[2]
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(tmp_path), *args], text=True).strip()
+    git('init', '-q')
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.test')
+    git('config', 'commit.gpgsign', 'false')
+    (tmp_path/'runtime.py').write_text('print(1)\n')
+    git('add', 'runtime.py')
+    git('commit', '-qm', 'runtime')
+    parent = git('rev-parse', 'HEAD')
+    (tmp_path/'README.md').write_text('Documentation\n')
+    git('add', 'README.md')
+    git('commit', '-qm', 'documentation')
+    event_file = tmp_path/'event.json'
+    event_file.write_text(json.dumps(payload))
+    output = tmp_path/'output'
+    result = subprocess.run([sys.executable, str(root/'scripts/select-ci.py')], cwd=tmp_path,
+        env=dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_EVENT_PATH=str(event_file),
+                 GITHUB_SHA=git('rev-parse', 'HEAD'), GITHUB_REPOSITORY='example/czero',
+                 GITHUB_REF='refs/heads/main', GITHUB_OUTPUT=str(output)),
+        capture_output=True, text=True)
+    if mode is None:
+        assert result.returncode != 0 and 'Invalid push before SHA' in result.stderr
+        assert not output.exists() and not (tmp_path/'ci-selection.json').exists()
+        return
+    assert result.returncode == 0, result.stderr
+    selection = json.loads((tmp_path/'ci-selection.json').read_text())
+    assert selection['mode'] == mode
+    if event == 'push':
+        assert selection['base'] == policy()['EMPTY_TREE']
+        assert selection['kind'] == 'runtime'
+        assert selection['paths'] == ['README.md', 'runtime.py']
+    else:
+        assert selection['base'] == parent
+        assert selection['kind'] == 'docs'
+        assert selection['paths'] == ['README.md']
+
+
+@pytest.mark.parametrize('old,new', [
+    ('app/frontend/src/style.css', 'README.md'),
+    ('README.md', 'app/frontend/src/style.css'),
+    ('ui/src/assets/theme.scss', 'tests/ui/theme.cjs'),
+    ('tests/ui/theme.cjs', 'ui/src/assets/theme.scss'),
+    ('ui/src/assets/theme.scss', 'app/frontend/src/style.css'),
+])
+def test_presentation_renames_require_native_from_committed_diff(tmp_path, old, new):
+    root = Path(__file__).parents[2]
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(tmp_path), *args], text=True).strip()
+    git('init', '-q')
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.test')
+    git('config', 'commit.gpgsign', 'false')
+    (tmp_path/old).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path/old).write_text('body { color: black; }\n')
+    git('add', old)
+    git('commit', '-qm', 'baseline')
+    base = git('rev-parse', 'HEAD')
+    (tmp_path/new).parent.mkdir(parents=True, exist_ok=True)
+    git('mv', old, new)
+    git('commit', '-qm', 'rename')
+    output = tmp_path/'selection.json'
+    subprocess.run([sys.executable, str(root/'scripts/ci_policy.py'), '--event', 'pull_request',
+                    '--base', base, '--head', git('rev-parse', 'HEAD'), '--output', str(output)],
+                   cwd=tmp_path, check=True, capture_output=True, text=True)
+    selection = json.loads(output.read_text())
+    assert selection['changes'] == [change(new, 'R100', old)]
+    assert selection['native_required'] and selection['mode'] == 'full'
+
+
+@pytest.mark.parametrize('tool,vector_present,packages_current,expected', [
+    (None, True, True, 0),
+    ('gcc', True, True, 1),
+    ('make', True, True, 1),
+    ('gosu', True, True, 1),
+    (None, False, True, 1),
+    (None, True, False, 1),
+])
+def test_database_image_workflow_checks_runtime_inventory(tmp_path, tool, vector_present,
+                                                         packages_current, expected):
+    import yaml
+
+    root = Path(__file__).parents[2]
+    workflow = yaml.safe_load((root/'.github/workflows/publish-images.yml').read_text())
+    steps = workflow['jobs']['publish-images']['steps']
+    step = next(s for s in steps if s.get('name') == 'Validate database runtime contents')
+    args = shlex.split(step['run'])
+    assert args[-2] == '-ec'
+    (tmp_path/'cut').symlink_to(shutil.which('cut'))
+
+    def executable(name, body):
+        stub = tmp_path/name
+        stub.write_text('#!/bin/sh\n' + body + '\n')
+        stub.chmod(0o700)
+
+    executable('id', 'printf "1000\\n"')
+    executable('dpkg-query', 'printf "%s\\t77\\n" "$2"')
+    executable('dpkg', 'exit 0' if packages_current else 'exit 1')
+    if tool:
+        executable(tool, 'exit 0')
+    filesystem = f"""
+test() {{
+    case "$*" in
+        "-f /usr/lib/postgresql/17/lib/vector.so") return {0 if vector_present else 1} ;;
+        "! -e /usr/lib/postgresql/17/lib/pgxs") return 0 ;;
+        *) command test "$@" ;;
+    esac
+}}
+"""
+    result = subprocess.run(['/bin/sh', '-ec', filesystem + args[-1]],
+                            env={'PATH': str(tmp_path)}, capture_output=True, text=True)
+    assert result.returncode == expected, result.stdout + result.stderr
+    if tool:
+        assert tool in result.stderr
 
 
 @pytest.mark.parametrize('path,body,required', [

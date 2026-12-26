@@ -89,9 +89,12 @@ jobs:
             test "$(id -u)" -gt 0
             test -f /usr/lib/postgresql/17/lib/vector.so
             test ! -e /usr/lib/postgresql/17/lib/pgxs
-            ! command -v gcc
-            ! command -v make
-            ! command -v gosu
+            for tool in gcc make gosu; do
+              if command -v "$tool" >/dev/null 2>&1; then
+                printf "Unexpected database runtime executable: %s\n" "$tool" >&2
+                exit 1
+              fi
+            done
             dpkg --compare-versions "$(dpkg-query -W libpcre2-8-0 | cut -f2)" ge 10.42-1+deb12u2
             for package in libperl5.36 perl perl-base perl-modules-5.36; do
               dpkg --compare-versions "$(dpkg-query -W "$package" | cut -f2)" ge 5.36.0-7+deb12u4

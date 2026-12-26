@@ -221,3 +221,106 @@ def test_release_entry_point_requires_owned_tag_and_promotes_before_release(publ
             'newer_reservation': ['images', 'release'],
             'newer_release': [],
         }[scenario]
+
+
+@pytest.mark.parametrize('publisher_before', ['creation', 'missing', 'previous_commit'])
+def test_new_main_push_keeps_its_diff_base_through_testing_publication(tmp_path, monkeypatch, publisher_before):
+    import json
+    import subprocess
+    import sys
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
+    from ci_policy import EMPTY_TREE, required_jobs
+
+    def git(*args):
+        return subprocess.check_output(['git', *args], text=True).strip()
+
+    git('init', '-q', '--initial-branch=main')
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.test')
+    git('config', 'commit.gpgsign', 'false')
+    Path('runtime.py').write_text('pass\n')
+    git('add', 'runtime.py')
+    git('commit', '-qm', 'runtime')
+    previous_commit = git('rev-parse', 'HEAD')
+    Path('README.md').write_text('Documentation\n')
+    git('add', 'README.md')
+    git('commit', '-qm', 'documentation')
+    source = git('rev-parse', 'HEAD')
+
+    repository, ref = 'Stell0/ns8-czero', 'refs/heads/main'
+    event_path = Path('event.json')
+    event = {'before': '0' * 40, 'after': source, 'ref': ref}
+    event_path.write_text(json.dumps(event))
+    for key, value in {
+        'GITHUB_REPOSITORY': repository, 'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': ref,
+        'GITHUB_EVENT_PATH': str(event_path), 'GITHUB_SHA': source, 'GITHUB_OUTPUT': 'output',
+        'GITHUB_RUN_ID': '12', 'GITHUB_RUN_ATTEMPT': '1',
+        'CI_NEEDS': json.dumps({job: {'result': 'success'} for job in required_jobs('runtime', 'full')}),
+    }.items():
+        monkeypatch.setenv(key, value)
+    runpy.run_path(str(ROOT / 'scripts/select-ci.py'), run_name='__main__')
+
+    build = f'ci-{source}-12-1'
+    refs = [f'ghcr.io/stell0/{name}:{build}' for name in ('czero', 'czero-app', 'czero-postgres')]
+    images = [{'reference': image, 'revision': source, 'digest': 'sha256:' + 'a' * 64} for image in refs]
+    images[0]['siblings'] = refs[1:]
+    Path('candidate-images.json').write_text(json.dumps({'source': source, 'tag': build, 'images': images}))
+    Path('native-acceptance.json').write_text(json.dumps({'source': source, 'accepted': True}))
+    runpy.run_path(str(ROOT / 'scripts/ci-gate.py'), run_name='__main__')
+    proof = json.loads(Path('ci-proof.json').read_text())
+    assert proof['base'] == EMPTY_TREE and proof['mode'] == 'full' and proof['testing_release'] is True
+
+    if publisher_before == 'missing':
+        event.pop('before')
+    elif publisher_before == 'previous_commit':
+        event['before'] = previous_commit
+    event_path.write_text(json.dumps(event))
+
+    tag = '0.1.0-testing.1'
+    tag_object = 'd' * 40
+    calls = []
+    actual_run = subprocess.run
+
+    def run(args, **kwargs):
+        command = list(args)
+        if command[0] == 'git' and command[1] in {'rev-parse', 'diff', 'hash-object'}:
+            return actual_run(args, **kwargs)
+        assert publisher_before == 'creation', command
+        if command == ['git', 'ls-remote', '--tags', 'origin']:
+            remote = f'{source}\trefs/tags/{tag}\n' if 'reserve' in calls else ''
+            return subprocess.CompletedProcess(args, 0, stdout=remote)
+        if command[:4] == ['gh', 'api', '--method', 'POST']:
+            if command[4] == f'repos/{repository}/git/tags':
+                assert f'object={source}' in command
+                calls.append('annotate')
+                return subprocess.CompletedProcess(args, 0, stdout=tag_object)
+            assert command[4] == f'repos/{repository}/git/refs'
+            assert f'ref=refs/tags/{tag}' in command and f'sha={tag_object}' in command
+            calls.append('reserve')
+        elif command == ['gh', 'api', f'repos/{repository}/releases/tags/{tag}']:
+            return subprocess.CompletedProcess(args, 1, stderr='HTTP 404')
+        elif command == ['gh', 'api', f'repos/{repository}/git/ref/tags/{tag}']:
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps({
+                'object': {'type': 'tag', 'sha': tag_object}}))
+        elif command == ['gh', 'api', f'repos/{repository}/git/tags/{tag_object}']:
+            message = 'C0 automatic testing release from Actions run 12 attempt 1'
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps({'message': message}))
+        elif command == [sys.executable, 'scripts/promote-ci-images.py']:
+            assert kwargs['env']['C0_RELEASE_TAG'] == tag
+            calls.append('images')
+        else:
+            assert command[:4] == ['gh', 'release', 'create', tag] and source in command
+            calls.append('release')
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    publisher_path = str(ROOT / 'scripts/publish-testing-release.py')
+    if publisher_before == 'creation':
+        runpy.run_path(publisher_path, run_name='__main__')
+        assert calls == ['annotate', 'reserve', 'images', 'release']
+    else:
+        with pytest.raises(SystemExit, match='Testing publication requires this accepted main push'):
+            runpy.run_path(publisher_path, run_name='__main__')
+        assert calls == []

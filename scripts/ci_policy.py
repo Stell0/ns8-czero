@@ -77,6 +77,13 @@ def ui_test_path(path):
         path.startswith('tests/e2e/test_') and Path(path).suffix == '.py'))
 
 
+def push_diff_base(before):
+    """Return the Git diff base for a push, or None for an invalid SHA."""
+    if not isinstance(before, str) or not SHA.fullmatch(before):
+        return None
+    return EMPTY_TREE if before == '0' * 40 else before
+
+
 def git_changes(base, head, *, cwd='.', pr=True):
     if not SHA.fullmatch(base) or not SHA.fullmatch(head):
         raise ValueError('invalid_diff_source')
@@ -206,8 +213,10 @@ def classify(changes, *, documentation_registry=False):
     presentation = feedback == 'ui' and all(
         path in DOCS or presentation_path(path) or ui_test_path(path) for path in paths)
     presentation = presentation and all(
-        c['path'] in DOCS or ui_test_path(c['path']) or
-        (c['status'] == 'M' and c['old_mode'] == c['mode'] == '100644') for c in changes)
+        ((c['path'] in DOCS or ui_test_path(c['path'])) and
+            not presentation_path(c['old_path'])) or
+        (c['status'] == 'M' and c['old_path'] == c['path'] and
+            c['old_mode'] == c['mode'] == '100644') for c in changes)
     native_required = feedback != 'docs' and not presentation
     return {'kind': 'docs' if feedback == 'docs' else 'runtime', 'feedback': feedback,
             'paths': paths, 'changes': changes, 'diff_hash': digest,
