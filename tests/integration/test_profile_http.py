@@ -183,14 +183,26 @@ def test_independent_database_assigns_distinct_identity_for_same_native_account(
             connection.execute(text('DROP DATABASE '+name))
 
 
-@pytest.mark.parametrize('tamper', [False, True])
+@pytest.mark.parametrize('evidence, error', [
+    ('complete', None),
+    ('absent', 'Cannot read predecessor profile identity baseline'),
+    ('invalid-json', 'Cannot read predecessor profile identity baseline'),
+    ('missing-owner', 'Predecessor profile identity baseline is incomplete'),
+    ('missing-member', 'Predecessor profile identity baseline is incomplete'),
+    ('changed-owner', 'Genuine predecessor profile identity changed'),
+    ('changed-member', 'Genuine predecessor profile identity changed'),
+    ('renamed-member-with-changed-id', 'Genuine predecessor profile identity changed'),
+])
 @pytest.mark.parametrize('reader_admission', [False, True])
-def test_exact_predecessor_profile_fixture_uses_old_me_then_verified_new_profile(application, monkeypatch, tmp_path, tamper, reader_admission):
+def test_exact_predecessor_profile_fixture_uses_old_me_then_verified_new_profile(
+        application, monkeypatch, tmp_path, capsys, evidence, error, reader_admission):
+    import runpy
     import sys
     from pathlib import Path
     from fastapi.testclient import TestClient
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    import profile_fixture, oidc_probe
+    import oidc_fixture, oidc_probe, profile_fixture
+    monkeypatch.setattr(oidc_fixture,'STATE',tmp_path)
     monkeypatch.setattr(profile_fixture,'STATE',tmp_path)
     (tmp_path/'personas.json').write_text(json.dumps({'host':'c0.example.test','password':'fixture-only'}))
     app,owner_token,member_token,*_=application
@@ -199,6 +211,8 @@ def test_exact_predecessor_profile_fixture_uses_old_me_then_verified_new_profile
     verifier=app.state.auth.oidc.verify_access_token
     def native_names(raw):
         identity=verifier(raw)
+        if evidence=='renamed-member-with-changed-id' and phase[0]=='verify' and identity.username=='member':
+            return replace(identity,username='c0-renamed-member')
         return replace(identity,username='c0'+identity.username)
     monkeypatch.setattr(app.state.auth.oidc,'verify_access_token',native_names)
     class Browser:
@@ -224,12 +238,37 @@ def test_exact_predecessor_profile_fixture_uses_old_me_then_verified_new_profile
     assert saved.stat().st_mode & 0o777==0o600
     values=json.loads(saved.read_text());assert values['c0owner']!=values['c0member']
     phase[0]='verify'
-    if tamper:
-        saved.write_text(json.dumps({**values,'c0owner':str(uuid4())}))
-        with pytest.raises(AssertionError,match='Genuine predecessor profile identity changed'):
-            profile_fixture.predecessor('verify')
+    if evidence=='absent':
+        saved.unlink()
+        generic=Browser('https://c0.example.test')
+        account=generic.login('c0owner','fixture-only')
+        try:
+            assert profile_fixture.verify_profile(generic,account)['id']==values['c0owner']
+        finally:
+            generic.logout(account)
+    elif evidence=='invalid-json':
+        saved.write_text('fixture invalid JSON')
+    elif evidence=='missing-owner':
+        saved.write_text(json.dumps({'c0member':values['c0member']}))
+    elif evidence=='missing-member':
+        saved.write_text(json.dumps({'c0owner':values['c0owner']}))
+    elif evidence in ('changed-owner','changed-member','renamed-member-with-changed-id'):
+        persona='c0owner' if evidence=='changed-owner' else 'c0member'
+        saved.write_text(json.dumps({**values,persona:str(uuid4())}))
+    args=['profile_fixture.py','verify']
+    if reader_admission:
+        args.append('--reader-admission')
+    monkeypatch.setattr(sys,'argv',args)
+    if error is not None:
+        with pytest.raises(SystemExit) as failure:
+            runpy.run_module('profile_fixture',run_name='__main__')
+        assert failure.value.code==1
+        output=capsys.readouterr()
+        assert output.err==error+'\n' and output.out==''
     else:
-        profile_fixture.predecessor('verify')
+        runpy.run_module('profile_fixture',run_name='__main__')
+        output=capsys.readouterr()
+        assert output.out=='Disposable genuine predecessor profile identity checks passed\n' and output.err==''
         assert sum(path=='/api/v1/profile' for _,path in calls)==2
         async def rejected():
             async with AsyncClient(transport=ASGITransport(app=app),base_url=ORIGIN,
