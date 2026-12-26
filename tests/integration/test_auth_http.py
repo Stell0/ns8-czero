@@ -1,6 +1,7 @@
 # Copyright (C) 2026 C0 contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 import asyncio
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -279,11 +280,23 @@ def test_expired_cookie_session_is_rejected(application):
         app, _, _, _, database, issuer = application
         async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN) as client:
             started = await client.get("/auth/login")
+            assert started.status_code == 302
             state = parse_qs(urlsplit(started.headers["location"]).query)["state"][0]
-            await client.get("/auth/callback", params={"state": state, "code": "unit-only-code"})
+            completed = await client.get("/auth/callback", params={"state": state, "code": "unit-only-code"})
+            assert completed.status_code == 302
+            authenticated = await client.get("/api/v1/me")
+            assert authenticated.status_code == 200
+            assert authenticated.json()["username"] == "owner"
+            token_hash = sha256(client.cookies["c0_session"].encode("ascii")).hexdigest()
             with database.engine.begin() as connection:
-                connection.execute(text("UPDATE c0_sessions SET expires_at = now() - interval '1 second' WHERE issuer = :issuer"), {"issuer": issuer})
-            assert (await client.get("/api/v1/me")).status_code == 401
+                expired = connection.execute(text("""
+                    UPDATE c0_sessions SET expires_at = now() - interval '1 second'
+                    WHERE issuer = :issuer AND token_hash = :token_hash
+                """), {"issuer": issuer, "token_hash": token_hash})
+                assert expired.rowcount == 1
+            rejected = await client.get("/api/v1/me")
+            assert rejected.status_code == 401
+            assert rejected.json() == {"detail": "invalid_session"}
     asyncio.run(check())
 
 
