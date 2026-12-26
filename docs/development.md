@@ -418,6 +418,9 @@ run `Publish C0 Core` manually from the repaired workflow with its existing
 `core-v<version>` tag. The workflow resolves that tag to the actual checkout,
 rechecks exact-source full/native acceptance and version metadata, builds with
 the tagged source timestamp, and refuses to replace different published bytes.
+An incomplete draft can resume after the publisher compares each present
+distribution or checksum file with the verified build. The publisher uploads
+only missing assets and verifies the complete download before publishing.
 The workflow commit and the released Core commit can differ; the tag never moves.
 
 
