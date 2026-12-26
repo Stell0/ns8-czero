@@ -124,6 +124,30 @@ def test_disabled_defaults_and_reads_do_not_initialize(compiler):
         CompilationService(service.database, service.access).policy(owner)
 
 
+def test_reobserved_dependencies_follow_the_new_proposal_profile(compiler):
+    service, owner, _, _, pages = compiler
+    first_policy = enable(compiler)
+    bindings, _ = support(compiler)
+    page = create_page(pages)
+    target = {'kind':'page', 'id':page['id'], 'revision':page['revision'],
+        'content_id':page['content']['id'], 'content_hash':page['content']['content_hash']}
+    first = propose(compiler, bindings, target=target)['task']
+    before = service.list_dependencies(owner, target_id=page['id'])['dependencies']
+    assert len(before) == 2 and all(edge['task_id'] == first['id'] for edge in before)
+    assert all(edge['profile_id'] == first_policy['data']['profile_id'] for edge in before)
+
+    enable(compiler, profile_id='sourced-knowledge-v1')
+    second = propose(compiler, bindings, target=target)['task']
+    assert second['id'] != first['id']
+    after = service.list_dependencies(owner, target_id=page['id'])['dependencies']
+    assert [edge['id'] for edge in after] == [edge['id'] for edge in before]
+    for edge in after:
+        assert edge['profile_id'] == second['profile_id']
+        assert edge['profile_version'] == second['profile_version']
+        assert edge['task_id'] == second['id']
+        assert edge['state'] == 'observed' and edge['identities_current']
+
+
 def test_dedup_dependency_and_current_target_invalidation(compiler):
     service, owner, _, _, wiki_fixture = compiler
     enable(compiler)

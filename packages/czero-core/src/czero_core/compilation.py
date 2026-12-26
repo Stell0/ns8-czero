@@ -374,7 +374,8 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
                         target_revision=EXCLUDED.target_revision,target_content_id=EXCLUDED.target_content_id,
                         target_hash=EXCLUDED.target_hash,source_revision=EXCLUDED.source_revision,
                         metadata_hash=EXCLUDED.metadata_hash,parts_hash=EXCLUDED.parts_hash,text_hash=EXCLUDED.text_hash,
-                        profile_version=EXCLUDED.profile_version,task_id=EXCLUDED.task_id,state='observed',updated_at=EXCLUDED.updated_at
+                        profile_id=EXCLUDED.profile_id,profile_version=EXCLUDED.profile_version,
+                        task_id=EXCLUDED.task_id,state='observed',updated_at=EXCLUDED.updated_at
                     WHERE c0_compilation_dependencies.managed_target_hash IS NULL
                       AND c0_compilation_dependencies.state='observed'
                       AND NOT EXISTS(SELECT 1 FROM c0_compilation_events e

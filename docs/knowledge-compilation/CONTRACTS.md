@@ -10,10 +10,10 @@ Refinements require reviewed contract/version updates. See [PLAN](PLAN.md) for o
 
 Every operation requires an explicit selected space, including Shared. Persisted
 membership, current protected grant, delegated scope and API-key space/revision
-binding remain authoritative. Read-only operations require Reader and `c0:read`;
-compilation mutations require Editor and `c0:write`; policy changes require Admin
-and `c0:admin`, with existing first-party browser CSRF where applicable. Write
-never implies Read. Disabled/missing policies permit status reads, not proposals,
+binding remain authoritative. Reader operations require `c0:read`. Editor
+operations, including plan validation, require both `c0:write` and `c0:read`.
+Policy changes require Admin and `c0:admin`. First-party browser calls retain
+their existing CSRF checks. Disabled/missing policies permit status reads, not proposals,
 run reservation or automatic publication. Feedback additionally requires its own
 flag and retrieval origin validation. Explicit read-only user instructions win.
 
@@ -302,6 +302,11 @@ than page budget. Their canonical child proposals use the unchanged M2 engine.
 context, no unresolved findings and independently verified current children may
 advance successful source coverage. Exact stale dependencies stay stale until
 actual M2 revalidation. Discovery/assessment acknowledgement is not compilation.
+A replacement generation can use the outstanding-task slot of the assessment it
+supersedes. Completion rechecks the current 20-target cap, including verified
+child outputs. Overflow holds the assessment with `target_overflow` and leaves
+source coverage partial. A finish checkpoint that discovers the overflow records
+a partial run.
 
 Additional MCP operations: compilation_discovery_get (read-only GET /discovery),
 compilation_discover (POST /discover), compilation_assessment_complete (POST
@@ -355,8 +360,12 @@ instead of leased task identity. Only a pending ordinary-space weekly selection
 qualifies; current original/page identities, actor/fence, shared document/page/model
 budgets and unresolved-call exclusion remain authoritative. Returned semantic
 usage can prove that exact selected review, never a child task's inference or
-publication. Existing task inputs and all SQL schema remain compatible. Older
-capabilities omit the alternative and the host reports pending/blocked review.
+publication. Reviews with current originals use the same day and week document
+caps even without a model call. The same page and exact evidence reuse a support
+reservation within the same budget windows, including after a lease handoff.
+A budget deferral preserves the pending selection and its cursor. Renew the run
+before charging support to a new window. Existing task inputs and SQL schema remain
+compatible. Older capabilities omit the alternative and the host reports pending/blocked review.
 
 
 ## M6 additive measurement contract

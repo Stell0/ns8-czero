@@ -149,7 +149,8 @@ async def maintenance_step(call, space_id, claim, analyze, *, reserved_tokens, i
     task=next((t for t in tasks if t['purpose']=='source_assessment'),None)
     if not task:
         return discovered  # Existing publication/recovery work takes precedence.
-    if discovered['run']['data']['calls']:
+    if any(c['state'] not in ('returned','failed') or c['task_id']==task['id']
+            for c in discovered['run']['data']['calls'].values()):
         return {**discovered,'outcome':'reconcile_before_inference'}
     request_id=str(uuid4())
     current=discovered

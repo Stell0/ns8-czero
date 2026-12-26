@@ -149,7 +149,7 @@ def install(app, database, auth, read_context, write_context):
         return invoke(space_id, 'source_bindings', context.actor, **data.model_dump())
 
     @app.post('/api/v1/compilation/proposals', response_model=dict)
-    @operation('compilation_propose', 'Editor: queue a bounded source-backed improvement under enabled policy; deduplicates stable targets and exact inputs. No raw queries, answers or prompts. Contradictions remain held. Does not compile or publish.', Role.EDITOR, dict, read_only=False, space_field='space_id')
+    @operation('compilation_propose', 'Editor: queue a bounded source-backed improvement under enabled policy; deduplicates stable targets and exact inputs. No raw queries, answers or prompts. Contradictions remain held. Does not compile or publish.', Role.EDITOR, dict, read_only=False, space_field='space_id', additional_scopes=('c0:read',))
     def propose(data: Proposal, space_id: UUID, context: RequestAccess = Depends(write_context)):
         return invoke(space_id, 'propose', context.actor, **data.model_dump())
 
@@ -166,12 +166,12 @@ def install(app, database, auth, read_context, write_context):
         return invoke(space_id, 'get_task', context.actor, task_id=task_id)
 
     @app.post('/api/v1/compilation/runs/claim', response_model=dict)
-    @operation('compilation_run_claim', 'Editor: claim/renew/recover one bounded logical run under enabled policy, retaining actor/owner/fence, budgets and retry history. No model execution. Keep actual returned revisions; stale replay is denied.', Role.EDITOR, dict, read_only=False, space_field='space_id')
+    @operation('compilation_run_claim', 'Editor: claim/renew/recover one bounded logical run under enabled policy, retaining actor/owner/fence, budgets and retry history. No model execution. Keep actual returned revisions; stale replay is denied.', Role.EDITOR, dict, read_only=False, space_field='space_id', additional_scopes=('c0:read',))
     def claim(data: RunClaim, space_id: UUID, context: RequestAccess = Depends(write_context)):
         return invoke(space_id, 'claim_run', context.actor, **data.model_dump())
 
     @app.post('/api/v1/compilation/runs/checkpoint', response_model=dict)
-    @operation('compilation_run_checkpoint', 'Editor: record a fixed metadata-only task/model-budget/run observation at live fence and expected revisions. Reserve before external calls; reconcile uncertainty. Cannot publish or mark M2 verification.', Role.EDITOR, dict, read_only=False, space_field='space_id')
+    @operation('compilation_run_checkpoint', 'Editor: record a fixed metadata-only task/model-budget/run observation at live fence and expected revisions. Reserve before external calls; reconcile uncertainty. Cannot publish or mark M2 verification.', Role.EDITOR, dict, read_only=False, space_field='space_id', additional_scopes=('c0:read',))
     def checkpoint(data: RunCheckpoint, space_id: UUID, context: RequestAccess = Depends(write_context)):
         return invoke(space_id, 'checkpoint', context.actor, **data.model_dump())
 
@@ -198,17 +198,17 @@ def install(app, database, auth, read_context, write_context):
         return invoke(space_id, 'target_bindings', context.actor, **data.model_dump())
 
     @app.post('/api/v1/compilation/plans/validate', response_model=dict)
-    @operation('compilation_plan_validate', 'Editor: dry-run one closed source-backed plan under enabled policy and a live fence. Persists no content or progress. Returns plan hash and review eligibility; does not prove semantic truth or grant publication authority.', Role.EDITOR, dict, space_field='space_id', required_scope='c0:write')
+    @operation('compilation_plan_validate', 'Editor: dry-run one closed source-backed plan under enabled policy and a live fence. Persists no content or progress. Returns plan hash and review eligibility; does not prove semantic truth or grant publication authority.', Role.EDITOR, dict, space_field='space_id', required_scope='c0:write', additional_scopes=('c0:read',))
     def plan_validate(data: PlanValidate, space_id: UUID, context: RequestAccess = Depends(write_context)):
         return invoke(space_id, 'validate_plan', context.actor, **data.model_dump())
 
     @app.post('/api/v1/compilation/apply', response_model=dict)
-    @operation('compilation_apply', 'Editor: atomically publish a validated exact plan and source dependencies under current policy, revisions and fence. Queue-only, authored edits and uncertain/contrary plans require exact-plan approval. Returns applied_pending_verify, never verified truth. Preserve replay key after uncertain response.', Role.EDITOR, dict, read_only=False, space_field='space_id')
+    @operation('compilation_apply', 'Editor: atomically publish a validated exact plan and source dependencies under current policy, revisions and fence. Queue-only, authored edits and uncertain/contrary plans require exact-plan approval. Returns applied_pending_verify, never verified truth. Preserve replay key after uncertain response.', Role.EDITOR, dict, read_only=False, space_field='space_id', additional_scopes=('c0:read',))
     def plan_apply(data: PlanApply, space_id: UUID, context: RequestAccess = Depends(write_context)):
         return invoke(space_id, 'apply_plan', context.actor, **data.model_dump())
 
     @app.post('/api/v1/compilation/verify', response_model=dict)
-    @operation('compilation_verify', 'Editor: record fresh target/annotation/original readback matching an actual applied outcome at the live fence. Completes matching work only; does not promote verification status or establish complete corpus coverage. Reconcile edits, expired citations and lost fences.', Role.EDITOR, dict, read_only=False, space_field='space_id')
+    @operation('compilation_verify', 'Editor: record fresh target/annotation/original readback matching an actual applied outcome at the live fence. Completes matching work only; does not promote verification status or establish complete corpus coverage. Reconcile edits, expired citations and lost fences.', Role.EDITOR, dict, read_only=False, space_field='space_id', additional_scopes=('c0:read',))
     def plan_verify(data: PlanVerify, space_id: UUID, context: RequestAccess = Depends(write_context)):
         return invoke(space_id, 'verify_plan', context.actor, **data.model_dump())
 
@@ -221,21 +221,21 @@ def install(app, database, auth, read_context, write_context):
         return invoke(space_id, 'discovery', context.actor)
 
     @app.post('/api/v1/compilation/discover', response_model=dict)
-    @operation('compilation_discover', 'Editor: advance bounded current-publication inventory and exact disappearance reconciliation under a live compiler fence. Queue source assessments, invalidate stale dependencies and reserve bounded work; no inference or publication. Configured daily/weekly projects require their existing host-task lease.', Role.EDITOR, dict, read_only=False, space_field='space_id')
+    @operation('compilation_discover', 'Editor: advance bounded current-publication inventory and exact disappearance reconciliation under a live compiler fence. Queue source assessments, invalidate stale dependencies and reserve bounded work; no inference or publication. Configured daily/weekly projects require their existing host-task lease.', Role.EDITOR, dict, read_only=False, space_field='space_id', additional_scopes=('c0:read',))
     def discover(data: MaintenanceDiscover, space_id: UUID, context: RequestAccess = Depends(write_context)):
         return invoke(space_id, 'discover', context.actor, **data.model_dump())
 
     @app.post('/api/v1/compilation/assess', response_model=dict)
-    @operation('compilation_assessment_complete', 'Editor: acknowledge a bounded external assessment of current whole originals, canonical child proposal identities and fixed unresolved findings. Pending, partial or unverified children never count as compiled. Cannot publish.', Role.EDITOR, dict, read_only=False, space_field='space_id')
+    @operation('compilation_assessment_complete', 'Editor: acknowledge a bounded external assessment of current whole originals, canonical child proposal identities and fixed unresolved findings. Pending, partial or unverified children never count as compiled. Cannot publish.', Role.EDITOR, dict, read_only=False, space_field='space_id', additional_scopes=('c0:read',))
     def assess(data: MaintenanceAssess, space_id: UUID, context: RequestAccess = Depends(write_context)):
         return invoke(space_id, 'assess', context.actor, **data.model_dump())
 
     @app.post('/api/v1/compilation/semantic/select', response_model=dict)
-    @operation('compilation_semantic_select', 'Editor: select a bounded rotating/risk-prioritized Wiki batch in an ordinary space under weekly fence and shared page budgets. Configured projects use project_semantic_select instead. No model execution or Wiki changes.', Role.EDITOR, dict, read_only=False, space_field='space_id')
+    @operation('compilation_semantic_select', 'Editor: select a bounded rotating/risk-prioritized Wiki batch in an ordinary space under weekly fence and shared page budgets. Configured projects use project_semantic_select instead. No model execution or Wiki changes.', Role.EDITOR, dict, read_only=False, space_field='space_id', additional_scopes=('c0:read',))
     def semantic_select(data: MaintenanceSemanticSelect, space_id: UUID, context: RequestAccess = Depends(write_context)):
         return invoke(space_id, 'semantic_select', context.actor, **data.model_dump())
 
     @app.post('/api/v1/compilation/semantic/review', response_model=dict)
-    @operation('compilation_semantic_review', 'Editor: save actual current Wiki/original-evidence review and verified child identities. Partial reviews retain the rotation cursor; complete selected batch never means complete corpus coverage. Projects use their existing semantic review.', Role.EDITOR, dict, read_only=False, space_field='space_id')
+    @operation('compilation_semantic_review', 'Editor: save actual current Wiki/original-evidence review and verified child identities. Partial reviews retain the rotation cursor; complete selected batch never means complete corpus coverage. Projects use their existing semantic review.', Role.EDITOR, dict, read_only=False, space_field='space_id', additional_scopes=('c0:read',))
     def semantic_review(data: MaintenanceSemanticReview, space_id: UUID, context: RequestAccess = Depends(write_context)):
         return invoke(space_id, 'semantic_review', context.actor, **data.model_dump())

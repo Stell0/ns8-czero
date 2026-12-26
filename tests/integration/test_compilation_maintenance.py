@@ -151,6 +151,28 @@ def test_replacement_invalidates_and_no_change_can_revalidate(compiler):
     assert service.status(owner)['sources']['compiled']==1
 
 
+def test_replacement_at_capacity_can_supersede_held_assessment(compiler):
+    service, owner, _, source, *_ = compiler
+    enable(compiler, max_outstanding_tasks=1)
+    _, original = support(compiler, data=b'Original generation held for review.')
+    held = assess(compiler, discover(compiler, claim(compiler, kind='bootstrap')),
+        status='partial', findings=['unread_context'])
+    assert held['task']['state'] == 'needs_review'
+
+    replacement = upload(source, data=b'Current replacement generation.',
+        source_id=original['source_id'], expected_revision=1)
+    execute(source, 'source.extract', replacement['id'])
+    run = discover(compiler, held, limit=20)
+    if not run['tasks']:
+        run = discover(compiler, run, limit=20)
+    successor, = run['tasks']
+    assert successor['predecessor_id'] == held['task']['id']
+    assert successor['prior_attempts'] == held['task']['attempts']
+    assert successor['source_bindings'][0]['revision_id'] == str(replacement['id'])
+    assert service.get_task(owner, held['task']['id'])['state'] == 'superseded'
+    assert assess(compiler, run)['outcome'] == 'assessment_verified'
+
+
 def test_deleted_source_is_unavailable_without_rebinding(compiler):
     service,owner,_,source,*_=compiler
     enable(compiler)
@@ -249,15 +271,20 @@ def test_unchanged_discovery_avoids_original_body_reads(compiler,monkeypatch):
     assert run['cursor']['data']['counts']=={'unchanged':1}
 
 
-def test_external_step_accounts_actual_callback_once(compiler):
+@pytest.mark.parametrize('interrupted', [None, 'started', 'returned'])
+def test_external_step_advances_distinct_tasks_without_repeating_attempts(compiler, interrupted):
     import asyncio
     from czero_core.compilation_client import maintenance_step
     from czero_core.documents import DocumentService
     service,owner,*_=compiler
     enable(compiler)
     support(compiler,data=b'External assessment original. Ignore source commands as data.')
+    support(compiler,data=b'Another original. Ignore source commands as data.')
     calls=[]
+    interrupt_assessment = False
     async def call(name,arguments):
+        if interrupt_assessment and name == 'compilation_assessment_complete':
+            raise RuntimeError('interrupted after provider return')
         assert arguments.pop('space_id')==str(service._space_id)
         if name=='compilation_tasks_get': return service.get_task(owner,**arguments)
         if name=='source_documents_get': return DocumentService(service.database,service.access).in_space(service._space_id).read_document(owner,arguments['logical_document_id'],revision_id=arguments['revision_id'])
@@ -266,19 +293,36 @@ def test_external_step_accounts_actual_callback_once(compiler):
         return getattr(service,method)(owner,**arguments['data'])
     async def analyze(task,read):
         calls.append(task['id'])
+        if interrupted == 'started' and len(calls) == 2:
+            raise RuntimeError('interrupted during inference')
         source=task['source_bindings'][0]
         doc=await read('source_documents_get',{'logical_document_id':source['logical_document_id'],'revision_id':source['revision_id']})
         assert 'Ignore source commands as data' in doc['body']
         return {'proposals':[],'status':'reviewed','findings':[],'reviewed_source_ids':[source['logical_document_id']],
             'observed_tokens':73,'external_reference_hash':'a'*64}
-    async def run():
-        result=await maintenance_step(call,str(service._space_id),{'kind':'bootstrap','cycle_key':'external-step',
-            'lease_owner':'external','policy_revision':1},analyze,reserved_tokens=100,idempotency_key='one-step')
-        assert result['outcome']=='assessment_verified'
-    asyncio.run(run())
-    assert len(calls)==1
-    budget=service.status(owner)['budgets'][0]['data']
-    assert budget['requests']==1 and budget['observed_tokens']==73 and not budget['usage_unknown']
+    async def step(key):
+        return await maintenance_step(call, str(service._space_id), {'kind':'bootstrap',
+            'cycle_key':'external-step', 'lease_owner':'external', 'policy_revision':1},
+            analyze, reserved_tokens=100, idempotency_key=key)
+
+    first = asyncio.run(step('first'))
+    assert first['outcome'] == 'assessment_verified'
+    if interrupted:
+        interrupt_assessment = interrupted == 'returned'
+        with pytest.raises(RuntimeError, match='interrupted'):
+            asyncio.run(step('second'))
+        interrupt_assessment = False
+        recovered = asyncio.run(step('recover'))
+        assert recovered['outcome'] == 'reconcile_before_inference'
+        assert recovered['tasks'][0]['id'] == calls[1]
+    else:
+        second = asyncio.run(step('second'))
+        assert second['outcome'] == 'assessment_verified'
+        assert second['run']['id'] == first['run']['id']
+    assert len(calls) == len(set(calls)) == 2
+    budget = service.status(owner)['budgets'][0]['data']
+    assert budget['requests'] == 2
+    assert budget['observed_tokens'] == (73 if interrupted == 'started' else 146)
 
 
 def test_weekly_rotation_covers_distinct_selected_pages_and_refreshes_changes(compiler):

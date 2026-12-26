@@ -156,6 +156,30 @@ class CompilationRuns:
         return (len(documents) <= min(budget['data']['caps']['documents'], policy[prefix + 'documents'])
             and len(targets) <= min(budget['data']['caps']['pages'], policy[prefix + 'pages']))
 
+    def _semantic_support_deferral(self, connection, run, page_id, bindings):
+        support = {'purpose':'knowledge', 'target_key':'page:'+page_id, 'source_bindings':bindings}
+        budgets = [self._budget(connection, identifier) for identifier in (run['day_budget_id'], run['week_budget_id'])
+            if identifier is not None]
+        now = self.clock()
+        exhausted = [budget['window_end'] for budget in budgets if budget['window_end']<=now
+            or not self._reservation_fits(connection,budget,support,run['data']['policy'])]
+        if exhausted:
+            return {'outcome':'deferred_budget', 'run':snapshot(run),
+                'next_eligible_at':snapshot(max(now, *exhausted)), 'retryable':True}
+        return None
+
+    def _reserve_semantic_support(self, connection, actor, run, page_id, bindings, operation):
+        # Reuse the exact support debit for reviews and model calls in the same budget windows.
+        identity = digest(['semantic_support',str(run['id']),page_id,digest(bindings),
+            str(run['day_budget_id']),str(run['week_budget_id'])])
+        recorded = connection.execute(text('''SELECT 1 FROM c0_compilation_events WHERE space_id=:space
+            AND run_id=:run AND kind='semantic_reserve' AND request_key=:key LIMIT 1'''),
+            {'space':self._space_id,'run':run['id'],'key':identity}).scalar_one_or_none()
+        if not recorded:
+            self._event(connection,actor,identity,identity,operation,'reserved',run=run,kind='semantic_reserve',
+                metrics={'document_ids':[source['logical_document_id'] for source in bindings],
+                    'target_keys':['page:'+page_id]})
+
     def _settle_exhausted_tasks(self, connection, space_cap, run_cap, manifest, now, inactive_run):
         # Expired reservations with provider work or committed publications are recovered separately.
         scope, params = _task_scope(manifest)
@@ -621,13 +645,9 @@ class CompilationRuns:
                     return {'outcome': 'deferred_budget', 'run': snapshot(run), 'task': snapshot(task),
                         'next_eligible_at': None, 'retryable': False}
                 if semantic:
-                    support = {'purpose':'knowledge', 'target_key':'page:'+data['semantic_page_id'],
-                        'source_bindings':data['source_bindings']}
-                    budgets = [self._budget(connection, identifier) for identifier in (run['day_budget_id'], run['week_budget_id']) if identifier is not None]
-                    exhausted = [budget for budget in budgets if not self._reservation_fits(connection,budget,support,run['data']['policy'])]
-                    if exhausted:
-                        return {'outcome':'deferred_budget', 'run':snapshot(run),
-                            'next_eligible_at':snapshot(max(self.clock(), *(budget['window_end'] for budget in exhausted))), 'retryable':True}
+                    deferred = self._semantic_support_deferral(connection,run,data['semantic_page_id'],data['source_bindings'])
+                    if deferred:
+                        return deferred
                 allowance = self._charge_model(connection, run, data['reserved_tokens'])
                 if allowance is not True:
                     return {'outcome': 'deferred_budget', 'run': snapshot(run),
@@ -639,14 +659,7 @@ class CompilationRuns:
                     'week_budget_id': str(run['week_budget_id']) if run['week_budget_id'] else None}
                 if semantic:
                     calls[data['request_id']]['semantic'] = semantic
-                    # Source debits share the selected page reservation and survive lease/window changes.
-                    support_key = digest(['semantic_support',str(run['id']),data['semantic_page_id'],semantic['source_hash'],
-                        str(run['day_budget_id']),str(run['week_budget_id'])])
-                    if not connection.execute(text('SELECT 1 FROM c0_compilation_events WHERE space_id=:space AND actor_id=:actor AND request_key=:key'),
-                            {'space':self._space_id,'actor':current.user_id,'key':support_key}).scalar_one_or_none():
-                        self._event(connection,current,support_key,support_key,'reserve_model','reserved',run=run,kind='semantic_reserve',
-                            metrics={'document_ids':[source['logical_document_id'] for source in data['source_bindings']],
-                                'target_keys':[support['target_key']]})
+                    self._reserve_semantic_support(connection,current,run,data['semantic_page_id'],data['source_bindings'],'reserve_model')
                 unique = digest([idempotency_key, 'call'])
                 self._event(connection, current, unique, unique, 'reserve_model', 'reserved', run=run, task=task,
                     kind='model_reserve', call_id=_uuid(data['request_id']), metrics={'reserved_tokens': data['reserved_tokens']})
@@ -713,10 +726,16 @@ class CompilationRuns:
             elif action == 'partial' and run['data'].get('project_reconciliation_lease'):
                 run['state'] = 'partial'
             elif terminal_state is not None:
+                incomplete_assessments = []
                 for identifier in run['data']['task_ids']:
                     assessed=self._task(connection,identifier)
-                    if assessed['state']=='assessed' and not self._complete_assessment(connection,assessed) and action=='finish':
-                        raise self.conflict()
+                    if assessed['state']=='assessed' and not self._complete_assessment(connection,assessed):
+                        incomplete_assessments.append(assessed)
+                if action=='finish' and incomplete_assessments:
+                    if any(task['error_code']=='target_overflow' for task in incomplete_assessments):
+                        run['state']='partial'
+                        return {'outcome':'partial','run':snapshot(self._save_run(connection,run))}
+                    raise self.conflict()
                 unfinished = connection.execute(text("""SELECT count(*) FROM c0_compilation_tasks t WHERE t.space_id=:space AND t.id=ANY(CAST(:ids AS uuid[]))
                     AND t.state NOT IN ('no_change','succeeded','assessed') AND NOT(t.state='superseded'
                       AND t.purpose='source_assessment' AND EXISTS(SELECT 1 FROM c0_compilation_sources cs

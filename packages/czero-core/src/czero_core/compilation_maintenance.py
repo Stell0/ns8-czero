@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
-from .compilation_schema import checked, digest
+from .compilation_schema import ACTIVE, checked, digest
 from .compilation_maintenance_schema import DISCOVER, ASSESS, SEMANTIC_SELECT, SEMANTIC_REVIEW
 from .current_content import ContentSuperseded
 from .documents import DocumentService
@@ -176,6 +176,16 @@ class CompilationMaintenance:
         self._sources(connection,task['source_bindings'])
         binding = task['source_bindings'][0]
         dependencies = self._dependency_inputs(connection,binding['logical_document_id'])
+        if len(dependencies)>20:  # The 21st row signals overflow even when a verified child owns it.
+            task['assessment'].pop('completed_input_hash', None)
+            task['assessment']['findings']=['target_overflow']
+            task.update(state='needs_review',error_code='target_overflow')
+            connection.execute(text('''UPDATE c0_compilation_tasks SET state='needs_review',error_code='target_overflow',
+                assessment=CAST(:data AS jsonb),revision=revision+1,updated_at=:now WHERE space_id=:space AND id=:id'''),
+                {'space':self._space_id,'id':task['id'],'data':_json(task['assessment']),'now':self.clock()})
+            connection.execute(text("UPDATE c0_compilation_sources SET state='partial' WHERE space_id=:space AND assessment_task_id=:id"),
+                {'space':self._space_id,'id':task['id']})
+            return False
         if any(not d['identities_current'] for d in dependencies):
             return False
         # New/edited targets outside the acknowledged child publications require another review.
@@ -234,8 +244,10 @@ class CompilationMaintenance:
                     return head,False
             elif same and (head['state']=='needs_review' or head['assessment']['input_hash']==fingerprint):
                 return head,False
-        active = connection.execute(text("SELECT count(*) FROM c0_compilation_tasks WHERE space_id=:space AND state IN ('queued','leased','planned','needs_review','deferred','uncertain','applied_pending_verify')"), {'space':self._space_id}).scalar_one()
-        if active>=config['max_outstanding_tasks']:
+        active = connection.execute(text('SELECT count(*) FROM c0_compilation_tasks WHERE space_id=:space AND state=ANY(:states)'),
+            {'space':self._space_id,'states':list(ACTIVE)}).scalar_one()
+        replaced = int(head is not None and head['state'] in ACTIVE)
+        if active-replaced>=config['max_outstanding_tasks']:
             return None,False
         if head:
             connection.execute(text("UPDATE c0_compilation_tasks SET state='superseded',revision=revision+1,updated_at=:now WHERE space_id=:space AND id=:id"),
@@ -444,7 +456,7 @@ class CompilationMaintenance:
                 revision=revision+1,updated_at=:now WHERE space_id=:space AND id=:id'''),
                 {'space':self._space_id,'id':task['id'],'data':_json(task['assessment']),'now':self.clock()})
             complete=self._complete_assessment(connection,task)
-            if not complete:
+            if not complete and task['state']!='needs_review':
                 advancing=bool(data['status']=='partial' and merged!=task['assessment'].get('starting_ranges',[])
                     and set(data['findings'])<={'unread_context'})
                 if not advancing and (data['status']!='reviewed' or data['findings'] or not child_ids):
@@ -557,6 +569,11 @@ class CompilationMaintenance:
                     raise self.conflict()
                 if child['state'] not in ('succeeded','no_change') and data['status']=='reviewed': raise self.conflict()
                 self._support_task(connection,child)
+            if data['source_bindings']:
+                deferred = self._semantic_support_deferral(connection,run,data['page_id'],data['source_bindings'])
+                if deferred:
+                    return {**deferred,'selection':selection}
+                self._reserve_semantic_support(connection,current,run,data['page_id'],data['source_bindings'],'semantic_review')
             selection['reviews'][data['page_id']]={'status':data['status'],
                 'observed':{'kind':'page','id':data['page_id'],'revision':data['revision'],'content_id':data['content_id'],'content_hash':data['content_hash']},
                 'source_hash':digest(data['source_bindings']),

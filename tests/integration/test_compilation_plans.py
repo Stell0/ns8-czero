@@ -437,6 +437,49 @@ def test_exact_plan_review_of_authored_update_and_unchanged_managed_rerun(compil
     assert propose(compiler, task['source_bindings'], target={k:v for k,v in record_binding('page', page).items() if k != 'record_hash'})['outcome'] == 'succeeded'
 
 
+def test_all_compiler_editor_operations_require_both_delegated_scopes(compiler):
+    from czero_core.api_keys import ApiKeyService
+    from czero_core.operations import ScopeDenied
+
+    service, owner, *_ = compiler
+    request, _ = candidate(compiler)
+    applied = apply(compiler, request)
+    page = next(record for record in applied['records'] if record['kind'] == 'page')
+    bindings = request['plan']['source_bindings']
+    policy_revision = request['plan']['policy_revision']
+    fence = {'lease':request['lease'], 'expected_revision':applied['run']['revision']}
+    task = {'task_id':applied['task']['id'], 'expected_task_revision':applied['task']['revision']}
+    mutations = {
+        service.propose:{'policy_revision':policy_revision, 'origin':'manual', 'reason':'missing_concept',
+            'topic_key':'authority-check', 'source_bindings':bindings},
+        service.claim_run:{'policy_revision':policy_revision, 'kind':'manual',
+            'cycle_key':'inventory', 'lease_owner':'worker'},
+        service.checkpoint:{**fence, 'action':'finish'},
+        service.apply_plan:{**request, 'plan_hash':applied['plan_hash']},
+        service.verify_plan:{**fence, **task, 'policy_revision':policy_revision,
+            'plan_hash':applied['plan_hash'], 'observations':applied['records'], 'source_bindings':bindings},
+        service.discover:{**fence, 'limit':1},
+        service.assess:{**fence, **task, 'reviewed_source_ids':[bindings[0]['logical_document_id']],
+            'status':'reviewed', 'child_task_ids':[], 'findings':[]},
+        service.semantic_select:fence,
+        service.semantic_review:{**fence, 'page_id':page['id'], 'revision':page['revision'],
+            'content_id':page['content_id'], 'content_hash':page['content_hash'], 'source_bindings':bindings,
+            'usage_reservation_id':None, 'status':'reviewed', 'child_task_ids':[]},
+    }
+    keys = ApiKeyService(service.access, client_id='compiler-scopes', client_secret='synthetic',
+        resource='https://example.test/mcp')
+    for granted, missing in (('c0:read','c0:write'), ('c0:write','c0:read')):
+        key = keys.create(owner, name='Compiler scope check', scopes={granted}, space_ids=[str(service._space_id)])
+        actor = keys.verify(key['key'], resource=keys.resource).actor
+        for operation, data in mutations.items():
+            with pytest.raises(ScopeDenied) as denied:
+                operation(actor, data, idempotency_key=uuid4().hex)
+            assert denied.value.scope == missing, operation.__name__
+        with pytest.raises(ScopeDenied) as denied:
+            service.validate_plan(actor, request)
+        assert denied.value.scope == missing
+
+
 def test_apply_is_denied_after_policy_change_and_role_or_scope_loss(compiler):
     from czero_core.api_keys import ApiKeyService
     from czero_core.operations import ScopeDenied
@@ -802,6 +845,70 @@ def test_proposals_preserve_managed_support_then_publication_replaces_only_coord
     with service.database.engine.connect() as c:
         assert c.execute(text('SELECT state FROM c0_compilation_sources WHERE space_id=:space AND logical_document_id=:id'),
             {'space':service._space_id,'id':old_support}).scalar_one()=='partial'
+
+
+@pytest.mark.parametrize(('previous_targets','completion'), [(19,'verify'), (20,'verify'), (20,'assess'), (20,'finish')])
+def test_assessment_rechecks_current_target_limit_after_verifying_child(compiler, previous_targets, completion):
+    from czero_core.compilation_client import navigation_plan
+    from test_compilation_maintenance import assess, discover
+
+    service, owner, _, source, _ = compiler
+    enable(compiler, daily_pages=30)
+    bindings, _ = support(compiler, data=b'One original supporting multiple navigation topics.')
+    citation = source[0].citation(owner, bindings[0]['chunks'][0]['chunk_id'])
+
+    def apply_child(cycle, number):
+        child = propose(compiler, bindings, topic_key=f'fanout-{number}')['task']
+        run = claim(compiler, cycle_key=cycle, task_limit=2)
+        task = next(t for t in run['tasks'] if t['id'] == child['id'])
+        plan = navigation_plan(service._space_id, task, f'Navigation topic {number}',
+            'Consult the current original.', [(citation, citation['body'])],
+            reviewed_source_ids=[bindings[0]['logical_document_id']])
+        request = {'lease':run['lease'], 'expected_revision':run['run']['revision'], 'plan':plan}
+        return request, apply(compiler, request)
+
+    for number in range(previous_targets):
+        request, applied = apply_child('existing-targets', number)
+        verified = verify(compiler, request, applied)
+        assert verified['outcome'] == 'succeeded' and not verified['deferred']
+    checkpoint(compiler, {**verified, 'lease':request['lease']}, 'finish')
+
+    cycle = 'assessment-with-new-target'
+    run = discover(compiler, claim(compiler, cycle_key=cycle))
+    parent = next(t for t in run['tasks'] if t['purpose'] == 'source_assessment')
+    assert len(parent['assessment']['dependencies']) == previous_targets
+    if completion == 'finish':
+        earlier = assess(compiler, run, task=parent)
+        assert earlier['outcome'] == 'assessment_verified'
+        assert earlier['task']['assessment']['completed_input_hash']
+    request, applied = apply_child(cycle, previous_targets)
+    child_ids = [applied['task']['id']]
+    if completion == 'verify':
+        pending = assess(compiler, {**applied, 'lease':request['lease']}, task=parent, child_task_ids=child_ids)
+        assert pending['outcome'] == 'assessment_partial'
+        verified = verify(compiler, request, applied, expected_revision=pending['run']['revision'])
+    else:
+        verified = verify(compiler, request, applied)
+        active = {**verified, 'lease':request['lease']}
+        if completion == 'assess':
+            assessed = assess(compiler, active, task=parent, child_task_ids=child_ids)
+            assert assessed['outcome'] == 'assessment_partial'
+        else:
+            assert checkpoint(compiler, active, 'finish')['outcome'] == 'partial'
+            child_ids = []
+    assert verified['outcome'] == 'succeeded'
+    parent = service.get_task(owner, parent['id'])
+    assert parent['assessment']['child_task_ids'] == child_ids
+    if previous_targets == 20:
+        assert parent['state'] == 'needs_review'
+        assert parent['error_code'] == 'target_overflow'
+        assert parent['assessment']['findings'] == ['target_overflow']
+        assert 'completed_input_hash' not in parent['assessment']
+        assert service.status(owner)['sources']['compiled'] == 0
+    else:
+        assert parent['state'] == 'assessed'
+        assert parent['assessment']['completed_input_hash']
+        assert service.status(owner)['sources']['compiled'] == 1
 
 
 def test_changed_generation_resolves_retained_create_topic_to_current_page(compiler):

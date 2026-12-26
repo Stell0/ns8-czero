@@ -1,14 +1,18 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 import asyncio
+import json
 from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
 import httpx2
+import pytest
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy import text
 
 from czero_core.compilation_schema import defaults
+from czero_core.identity import PermissionDenied, Role
+from czero_core.operations import ScopeDenied
 from test_auth_http import application, ORIGIN
 from test_knowledge_http import knowledge_http
 from test_mcp_http import transport
@@ -76,6 +80,102 @@ def test_rest_and_both_mcp_modes_use_core_policy_and_fixed_errors(knowledge_http
         with database.engine.begin() as c:
             c.execute(text('DELETE FROM c0_compilation_events'))
             c.execute(text('DELETE FROM c0_compilation_policies'))
+
+
+def run_claim_payload():
+    return {'data': {'kind':'manual', 'cycle_key':'test', 'lease_owner':'runner', 'policy_revision':1},
+        'idempotency_key':uuid4().hex}
+
+
+def test_compilation_editor_catalog_matches_core_read_and_write_scopes(transport):
+    app, child, _, _, _, issue, owner_token, _ = transport
+    identity = app.state.auth.oidc.verify_access_token(owner_token)
+    write = issue(identity, {'c0:write'}).access_token
+    both = issue(identity, {'c0:write', 'c0:read'}).access_token
+    name = 'compilation_run_claim'
+    path = '/api/v1/compilation/runs/claim'
+
+    async def check():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN) as rest:
+            owner = {'Authorization':'Bearer '+owner_token}
+            space = (await rest.get('/api/v1/spaces', headers=owner)).json()['spaces'][0]['id']
+            openapi = (await rest.get('/openapi.json')).json()
+            definitions = [op['x-c0-operation'] for routes in openapi['paths'].values()
+                for op in routes.values() if 'x-c0-operation' in op]
+            editors = {op['name'] for op in definitions
+                if op['name'].startswith('compilation_') and op['minimum_role'] == Role.EDITOR.value}
+            assert name in editors
+            for token in (write, both):
+                headers = {'Authorization':'Bearer '+token}
+                result = await rest.get('/agents/capabilities.json', headers=headers)
+                eligible = {entry['name'] for entry in result.json()['operations']}
+                assert eligible & editors == (editors if token == both else set())
+                denied = await rest.post(path, params={'space_id':space}, json=run_claim_payload(), headers=headers)
+                assert denied.status_code == 403
+                assert denied.json()['detail'] == ('compilation_disabled' if token == both else 'forbidden')
+
+        async with child.router.lifespan_context(child):
+            async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=ORIGIN,
+                    headers={'Authorization':'Bearer '+write}) as wire:
+                async with Client(streamable_http_client(ORIGIN+'/mcp', http_client=wire)) as mcp:
+                    eligible = json.loads((await mcp.read_resource('c0://capabilities')).contents[0].text)
+                    assert not ({entry['name'] for entry in eligible['operations']} & editors)
+                    registered = {t.name:t for t in (await mcp.list_tools()).tools}
+                    for editor in editors:
+                        assert registered[editor].meta['securitySchemes'] == [
+                            {'type':'oauth2', 'scopes':['c0:write', 'c0:read']}]
+                    denied = await mcp.call_tool(name, {'space_id':space, 'data':run_claim_payload()})
+                    assert denied.is_error and denied.content[0].text == 'insufficient_scope'
+                    assert 'scope="c0:read"' in denied.meta['mcp/www_authenticate'][0]
+        assert all(op['required_scopes'] == ['c0:write', 'c0:read'] for op in definitions if op['name'] in editors)
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize('missing_scope', [False, True])
+def test_compilation_late_transaction_denials_keep_transport_semantics(transport, monkeypatch, missing_scope):
+    app, child, _, _, pair, _, owner_token, _ = transport
+    service = type(app.state.compilation)
+    authorize = service._authorize
+
+    def deny(self, connection, actor, minimum=Role.READER):
+        current = authorize(self, connection, actor, minimum)
+        if minimum == Role.EDITOR:
+            if missing_scope:
+                raise ScopeDenied('c0:read')
+            raise PermissionDenied()
+        return current
+
+    async def check():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN) as rest:
+            headers = {'Authorization':'Bearer '+owner_token}
+            space = (await rest.get('/api/v1/spaces', headers=headers)).json()['spaces'][0]['id']
+            actor = app.state.auth.access.resolve(app.state.auth.oidc.verify_access_token(owner_token))
+            key = app.state.api_keys.create(actor, name='Late compilation denial',
+                scopes={'c0:write', 'c0:read'}, space_ids=[space], lifetime_days=1)
+            monkeypatch.setattr(service, '_authorize', deny)
+            for credential in (pair.access_token, key['key']):
+                denied = await rest.post('/api/v1/compilation/runs/claim', params={'space_id':space},
+                    headers={'Authorization':'Bearer '+credential}, json=run_claim_payload())
+                assert denied.status_code == 403 and denied.json()['detail'] == 'forbidden'
+                assert 'www-authenticate' not in denied.headers
+
+        async with child.router.lifespan_context(child):
+            for credential in (pair.access_token, key['key']):
+                async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=ORIGIN,
+                        headers={'Authorization':'Bearer '+credential}) as wire:
+                    async with Client(streamable_http_client(ORIGIN+'/mcp', http_client=wire)) as mcp:
+                        denied = await mcp.call_tool('compilation_run_claim',
+                            {'space_id':space, 'data':run_claim_payload()})
+                        assert denied.is_error
+                        assert denied.content[0].text == ('insufficient_scope' if missing_scope else 'permission_denied')
+                        challenge = (denied.meta or {}).get('mcp/www_authenticate')
+                        if missing_scope and credential == pair.access_token:
+                            assert 'scope="c0:read"' in challenge[0]
+                        else:
+                            assert challenge is None
+
+    asyncio.run(check())
 
 
 def test_legacy_mount_sanitizes_invalid_inputs(knowledge_http):
