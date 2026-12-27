@@ -551,6 +551,8 @@
     "object": "Object",
     "filterField": "Filter field",
     "filterValue": "Exact value (booleans: true or false)",
+    "invalidInteger": "Enter a whole number from -9007199254740991 to 9007199254740991.",
+    "invalidNumber": "Enter a finite decimal number. Whole numbers must be from -9007199254740991 to 9007199254740991.",
     "all": "All records",
     "tag": "Tag",
     "apply": "Apply filters",

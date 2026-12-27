@@ -14,6 +14,7 @@ import {
   NeTableBody,
   NeTableRow,
   NeTableCell,
+  focusElement,
 } from '@nethesis/vue-components'
 import { request } from '../api/client'
 import { useResource } from '../api/queries'
@@ -54,6 +55,50 @@ const visible = ref<string[]>([])
 const filterField = ref(''),
   filterValue = ref(''),
   filterTag = ref('')
+const filterInput = ref<{ focus: () => void } | null>(null)
+const filterError = ref('')
+const decimalInteger = /^[+-]?\d+$/
+const jsonNumber = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/
+const numericPredicate =
+  /^\s*\{\s*"(?:[^"\\]|\\.)*"\s*:\s*([\d.eE+-]+)\s*\}\s*$/
+function editableNumber(value: number) {
+  return (
+    Number.isFinite(value) &&
+    (!Number.isInteger(value) || Number.isSafeInteger(value))
+  )
+}
+const appliedFilter = computed(() => {
+  const where = route.query.where
+  if (typeof where !== 'string') return null
+  let predicate: unknown
+  try {
+    predicate = JSON.parse(where)
+  } catch {
+    return null
+  }
+  if (!predicate || typeof predicate !== 'object' || Array.isArray(predicate))
+    return null
+  const entries = Object.entries(predicate as Record<string, unknown>)
+  if (entries.length !== 1) return null
+  const [[field, value]] = entries
+  const schema = fields.value.find(([key]) => key === field)?.[1]
+  if (!schema || !scalar(schema)) return null
+  if (typeof value !== (schema.type === 'integer' ? 'number' : schema.type))
+    return null
+  if (typeof value === 'number') {
+    // Display the validated URL token rather than the rounded parsed value.
+    const token = where.match(numericPredicate)?.[1]
+    if (
+      !editableNumber(value) ||
+      !token ||
+      (schema.type === 'integer' && !decimalInteger.test(token))
+    )
+      return null
+    return { field, value: token }
+  }
+  if (typeof value === 'string' && /[\r\n]/.test(value)) return null
+  return { field, value: String(value) }
+})
 watch(
   [type, () => route.query.space_id, () => definition.data.value],
   () => {
@@ -61,41 +106,70 @@ watch(
     visible.value = (scalars.length ? scalars : fields.value)
       .slice(0, 6)
       .map(([key]) => key)
-    filterField.value = ''
-    filterValue.value = ''
-    filterTag.value = ''
   },
   { immediate: true },
 )
-const filterError = ref(false)
+watch(
+  [
+    type,
+    () => route.query.space_id,
+    () => appliedFilter.value?.field,
+    () => appliedFilter.value?.value,
+    () => route.query.where,
+    () => route.query.tag,
+  ],
+  () => {
+    filterField.value = appliedFilter.value?.field ?? ''
+    filterValue.value = appliedFilter.value?.value ?? ''
+    filterTag.value = typeof route.query.tag === 'string' ? route.query.tag : ''
+    filterError.value = ''
+  },
+  { immediate: true },
+)
+function showFilterError(key: string) {
+  filterError.value = key
+  focusElement(filterInput)
+}
 function applyFilter() {
-  const schema = definition.data.value?.schema.properties?.[filterField.value]
-  let value: unknown = filterValue.value
-  if (schema?.type === 'integer' || schema?.type === 'number') {
-    value = Number(filterValue.value)
-    if (
-      !filterValue.value.trim() ||
-      !Number.isFinite(value) ||
-      (schema.type === 'integer' && !Number.isInteger(value))
-    ) {
-      filterError.value = true
+  const samePredicate =
+    filterField.value === (appliedFilter.value?.field ?? '') &&
+    (!filterField.value || filterValue.value === appliedFilter.value?.value)
+  const schema = samePredicate
+    ? undefined
+    : fields.value.find(([key]) => key === filterField.value)?.[1]
+  let value = JSON.stringify(filterValue.value)
+  if (schema?.type === 'integer') {
+    const entered = filterValue.value.trim()
+    const integer = Number(entered)
+    if (!decimalInteger.test(entered) || !Number.isSafeInteger(integer)) {
+      showFilterError('tables.invalidInteger')
       return
     }
+    value = JSON.stringify(integer)
+  } else if (schema?.type === 'number') {
+    const entered = filterValue.value.trim()
+    if (!jsonNumber.test(entered) || !editableNumber(Number(entered))) {
+      showFilterError('tables.invalidNumber')
+      return
+    }
+    value = entered
   } else if (schema?.type === 'boolean') {
     if (!['true', 'false'].includes(filterValue.value)) {
-      filterError.value = true
+      showFilterError('errors.invalid')
       return
     }
-    value = filterValue.value === 'true'
+    value = filterValue.value
   }
-  filterError.value = false
+  filterError.value = ''
   void router.push({
     query: {
       ...route.query,
       offset: 0,
-      where: schema
-        ? JSON.stringify({ [filterField.value]: value })
-        : undefined,
+      where: samePredicate
+        ? route.query.where
+        : schema
+          ? `{${JSON.stringify(filterField.value)}:${value}}`
+          : undefined,
       tag: filterTag.value || undefined,
     },
   })
@@ -104,7 +178,7 @@ function resetFilters() {
   filterField.value = ''
   filterValue.value = ''
   filterTag.value = ''
-  filterError.value = false
+  filterError.value = ''
   void router.push({
     query: { ...route.query, where: undefined, tag: undefined, offset: 0 },
   })
@@ -243,9 +317,10 @@ function column(key: string, checked: boolean) {
               :optional-label="t('common.optional')"
             />
             <NeTextInput
+              ref="filterInput"
               v-model="filterValue"
               :label="t('tables.filterValue')"
-              :invalid-message="filterError ? t('errors.invalid') : ''"
+              :invalid-message="filterError ? t(filterError) : ''"
             />
             <NeTextInput v-model="filterTag" :label="t('tables.tag')" />
             <NeButton type="submit" kind="secondary">{{

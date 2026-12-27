@@ -551,6 +551,8 @@
     "object": "Oggetto",
     "filterField": "Campo filtro",
     "filterValue": "Valore esatto (booleani: true o false)",
+    "invalidInteger": "Inserisci un numero intero da -9007199254740991 a 9007199254740991.",
+    "invalidNumber": "Inserisci un numero decimale finito. I numeri interi devono essere compresi tra -9007199254740991 e 9007199254740991.",
     "all": "Tutti i record",
     "tag": "Tag",
     "apply": "Applica filtri",

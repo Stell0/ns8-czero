@@ -18,7 +18,11 @@ Missing, null, empty strings, false and zero remain distinct. Text is never HTML
 Payload dates, encoded JSON strings and foreign keys are not inferred.
 
 Filters use existing exact structured predicates and tags. A filter value is parsed
-according to the selected scalar schema field. Filtering and sorting run on the
+according to the selected scalar schema field. The integer editor accepts decimal
+whole numbers from −9007199254740991 to 9007199254740991. Changing only a tag
+keeps the existing predicate, including predicates from saved URLs that the
+single-field editor cannot represent. Decimal edits use JSON number syntax
+and retain the entered digits in the request. Filtering and sorting run on the
 server over all matching records before paging. Page size is 50, with Previous/Next;
 no mandatory full collection counts or browser-wide dataset download are introduced.
 The collection directory also pages independently. Query state follows browser
