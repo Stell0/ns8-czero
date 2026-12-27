@@ -44,7 +44,6 @@ export default {
   themeConfig: {
     navbar: {
       title: 'C0 Documentation',
-  favicon: origin + homepage + 'ice.svg',
       items: [
         {href: origin + homepage, label: 'C0 home', position: 'left'},
         {href: repository, label: 'GitHub', position: 'right'},
