@@ -189,8 +189,8 @@
       <div class="copy">
         <p class="kicker">Ricerca programmata</p>
         <h2 id="title-5">La tua conoscenza<br>cresce mentre dormi.</h2>
-        <p class="story"><span class="wide">CZero raccoglie le fonti. Programma un agente per seguire<br> i concorrenti, aggiornare la Wiki e scrivere report.</span><span class="compact">CZero raccoglie le fonti. Programma un agente per aggiornare la Wiki e scrivere report.</span></p>
-        <p class="tech">Fonti <span>/</span> LLM Wiki <span>/</span> Report</p>
+        <p class="story"><span class="wide">Scegli cosa approfondire e con che frequenza.<br> Il tuo agente aggiorna la LLM Wiki e prepara i report.</span><span class="compact">Programma il tuo agente per fare ricerche, aggiornare la Wiki e scrivere report.</span></p>
+        <p class="tech">Import automatico <span>/</span> LLM Wiki <span>/</span> Report</p>
         <div class="actions">
           <a class="cta" href="#ricerca">Segui una settimana di ricerca<svg aria-hidden="true" class="i-arrow"><use href="#arrow"/></svg></a>
         </div>
@@ -216,26 +216,26 @@
     </section>
     <section id="ai" data-scene="agents" data-other="agents" aria-labelledby="title-6" data-name="Hosting degli agenti">
       <div class="copy">
-        <p class="kicker">Dal prototipo alla produzione</p>
-        <h2 id="title-6">L’agente funziona.<br>E in produzione?</h2>
-        <p class="story"><span class="wide">Ospita il tuo agente in un container su CZero. Il team può<br> accedere, fare domande e verificare ogni esecuzione.</span><span class="compact">Su CZero il team può accedere all’agente e vedere cosa ha fatto.</span></p>
+        <p class="kicker">Ospita il tuo agente su CZero</p>
+        <h2 id="title-6">Dal prototipo<br>alla produzione.</h2>
+        <p class="story"><span class="wide">Metti il tuo agente in un container.<br> CZero gestisce autenticazione, backup e monitoraggio.</span><span class="compact">CZero gestisce accessi, backup e monitoraggio.</span></p>
         <p class="tech"><b>Container <span>/</span> <br>Log</b><span class="divider"> / </span><b>Backup <span>/</span> <br>Monitoraggio</b></p>
-        <p class="agents">Agenti ospitati su CZero</p>
+        <p class="agents">Controlli sullo stato del servizio</p>
         <div class="actions">
           <a class="cta" href="#hosting">Scopri l’hosting<svg aria-hidden="true" class="i-arrow"><use href="#arrow"/></svg></a>
         </div>
       </div>
       <article id="hosting" aria-labelledby="title-hosting">
         <p class="kicker" id="caption-hosting">Esempio · Report di assistenza</p>
-        <h3 id="title-hosting">L’agente funziona. Il team può usarlo?</h3>
-        <p>Ogni mattina uno script esamina le richieste di assistenza. Ora i colleghi vogliono fare domande sui risultati e vedere quando è finita l’ultima esecuzione.</p>
+        <h3 id="title-hosting">Da uno script a un servizio per il team</h3>
+        <p>Ogni mattina il tuo agente esamina le richieste di assistenza. Ora il team conta sui suoi report. Chi può leggerli? Come ti accorgi se il processo si blocca? Puoi recuperare i report del mese scorso?</p>
         <dl class="facts">
-          <dt>Dai accesso al team</dt>
-          <dd>Metti in un container l’agente e la sua interfaccia web. Collegalo a CZero con accesso allo spazio di assistenza. I colleghi accedono per leggere i report e fare domande.</dd>
-          <dt>Controlla cosa è successo</dt>
-          <dd>Mostra nell’app l’ultima esecuzione e le fonti. Se manca un report, controlla i log del servizio e il pannello di monitoraggio.</dd>
-          <dt>Prepara il ripristino</dt>
-          <dd>Salva i dati persistenti nel volume dell’app. Configura i backup e prova il ripristino prima che il team inizi a usarla.</dd>
+          <dt>Decidi chi può accedere</dt>
+          <dd>Distribuisci su CZero un container con l’agente e la sua interfaccia web. Usa gli account e i permessi di CZero per dare accesso al team di assistenza.</dd>
+          <dt>Se manca un report</dt>
+          <dd>Controlla lo stato del servizio nel pannello di monitoraggio e consulta i log per capire dove si è fermato.</dd>
+          <dt>Recupera i report</dt>
+          <dd>Salva i report nel volume persistente dell’app. Pianifica i backup del servizio e prova il ripristino.</dd>
         </dl>
         <details>
           <summary>Che cosa devo preparare?</summary>
@@ -250,7 +250,7 @@
       <div class="copy">
         <p class="kicker">Per chi sviluppa</p>
         <h2 id="title-7">Non partire da zero.<br>Parti da CZero.</h2>
-        <p class="story"><span class="wide">Il prototipo gira sul tuo portatile. Con un fork di CZero<br> hai già interfaccia web, utenti, permessi e RAG.</span><span class="compact">Dal portatile al team. Con un fork di CZero hai già interfaccia web, accessi e RAG.</span></p>
+        <p class="story"><span class="wide">L’infrastruttura è già pronta per la produzione.<br> Puoi dedicarti al vibe coding della tua app.</span><span class="compact">Fai vibe coding su una base già pronta per la produzione.</span></p>
         <div class="clone">
           <code>git clone <span>https://github.com/<wbr>Stell0/ns8-czero.git</span></code>
           <button type="button" aria-label="Copia il comando Git" title="Copia il comando Git" data-copied="Copiato" data-select="Comando selezionato. Usa Copia." hidden><svg aria-hidden="true" class="i-copy"><use href="#copy"/></svg><svg aria-hidden="true" class="i-check"><use href="#check"/></svg></button>
@@ -263,13 +263,16 @@
       </div>
       <article id="app" aria-labelledby="title-app">
         <p class="kicker" id="caption-app">Sviluppo · Esempio</p>
-        <h3 id="title-app">Dal portatile a un team di utenti</h3>
-        <p>Con un assistente di programmazione hai creato un prototipo che trasforma gli appunti in verbali di collaudo. Ora dodici tecnici devono accedere, condividere i manuali e tenere separati i dati dei clienti.</p>
+        <h3 id="title-app">Da quale funzione inizieresti?</h3>
+        <p>Dodici tecnici hanno bisogno di un’app per i collaudi. Fai un fork di CZero e affida il primo compito al tuo assistente di programmazione.</p>
+        <p class="exchange">“Trasforma gli appunti in un verbale di collaudo. Confronta le misure con il manuale del macchinario e segnala i valori fuori tolleranza.”</p>
         <dl class="facts">
-          <dt>Fai un fork dell’applicazione</dt>
-          <dd>Parti da interfaccia web, autenticazione, permessi e Agentic RAG. Aggiungi la scheda di collaudo e le regole per i verbali. Scegli nomi dedicati per l’app e per le immagini container.</dd>
-          <dt>Prepara la produzione</dt>
-          <dd>Usa le skill di sviluppo, <code>AGENTS.md</code> e i test automatici del repository. Configura server, monitoraggio e backup, poi verifica gli accessi e prova il ripristino.</dd>
+          <dt>Cosa trovi nel fork</dt>
+          <dd>Hai già interfaccia web, autenticazione, permessi e Agentic RAG. Usa gli spazi per separare i dati dei clienti e dare all’agente accesso ai manuali condivisi.</dd>
+          <dt>Cosa sviluppi</dt>
+          <dd>Disegna la scheda di collaudo e verifica come si comporta l’agente quando manca una misura. Usa <code>AGENTS.md</code> e i test automatici del repository come guida.</dd>
+          <dt>Prima del lancio</dt>
+          <dd>Configura server, monitoraggio e backup. Verifica gli accessi ai dati dei clienti e prova a ripristinare un verbale.</dd>
           <dt>Ti serve solo il Core Python?</dt>
           <dd>Prova l’esempio indipendente per riusare la gestione dei dati e dei permessi nella tua applicazione.</dd>
         </dl>

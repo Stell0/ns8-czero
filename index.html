@@ -200,8 +200,8 @@
       <div class="copy">
         <p class="kicker">Scheduled research</p>
         <h2 id="title-5">Your knowledge grows<br>while you sleep.</h2>
-        <p class="story"><span class="wide">CZero collects sources automatically. Schedule your agent<br> to track competitors, update the Wiki and write reports.</span><span class="compact">CZero collects sources. Schedule an agent to update your Wiki and write reports.</span></p>
-        <p class="tech">Sources <span>/</span> LLM Wiki <span>/</span> Reports</p>
+        <p class="story"><span class="wide">Choose what to research and how often. Your agent<br> adds its findings to your LLM Wiki and writes reports.</span><span class="compact">Schedule your agent to research a topic, update your Wiki and write reports.</span></p>
+        <p class="tech">Automatic imports <span>/</span> LLM Wiki <span>/</span> Reports</p>
         <div class="actions">
           <a class="cta" href="#research">Follow a week of research<svg aria-hidden="true" class="i-arrow"><use href="#arrow"/></svg></a>
         </div>
@@ -227,26 +227,26 @@
     </section>
     <section id="agents" data-scene="agents" data-other="ai" aria-labelledby="title-6" data-name="Agent hosting">
       <div class="copy">
-        <p class="kicker">From prototype to production</p>
-        <h2 id="title-6">Building agents is fun.<br>Production takes more.</h2>
-        <p class="story"><span class="wide">Run your agent in a container on CZero. Let your team<br> sign in, ask questions and review each run.</span><span class="compact">Host your agent on CZero. Let your team sign in and review each run.</span></p>
+        <p class="kicker">Host your agent on CZero</p>
+        <h2 id="title-6">From prototype<br>to production.</h2>
+        <p class="story"><span class="wide">Deploy your agent in a container.<br> CZero handles authentication, backups and monitoring.</span><span class="compact">CZero handles sign-in, backups and monitoring.</span></p>
         <p class="tech"><b>Containers <span>/</span> <br>Logs</b><span class="divider"> / </span><b>Backups <span>/</span> <br>Monitoring</b></p>
-        <p class="agents">Agents hosted on CZero</p>
+        <p class="agents">Service health checks</p>
         <div class="actions">
           <a class="cta" href="#hosting">Explore hosting<svg aria-hidden="true" class="i-arrow"><use href="#arrow"/></svg></a>
         </div>
       </div>
       <article id="hosting" aria-labelledby="title-hosting">
         <p class="kicker" id="caption-hosting">Example · Support reports</p>
-        <h3 id="title-hosting">Your agent works. Can the team use it?</h3>
-        <p>Every morning, a scheduled script reviews support requests. It works well enough that the team wants to ask follow-up questions and see when the last run finished.</p>
+        <h3 id="title-hosting">From a scheduled script to a service</h3>
+        <p>Your agent reviews support requests every morning. Now the team relies on its reports. Who can open them? How will you know if a run fails? Can you recover last month’s reports?</p>
         <dl class="facts">
-          <dt>Give the team a way in</dt>
-          <dd>Package the agent and its web interface in a container. Connect it to CZero with access to the support space. Team members sign in to review reports and ask questions.</dd>
-          <dt>See what happened</dt>
-          <dd>Show the last run and its sources in the app. Use service logs and a monitoring dashboard to investigate a missed report.</dd>
-          <dt>Plan for recovery</dt>
-          <dd>Keep persistent data in the app’s volume. Configure backups and test a restore before the team relies on it.</dd>
+          <dt>Control access</dt>
+          <dd>Deploy the agent and its web interface in a container on CZero. Use CZero’s existing accounts and permissions to give the support team access.</dd>
+          <dt>Catch a missed report</dt>
+          <dd>Use the monitoring dashboard to check the service and its logs to see why the run failed.</dd>
+          <dt>Recover past reports</dt>
+          <dd>Store reports in the app’s persistent volume. Schedule backups for the service and test a restore.</dd>
         </dl>
         <details>
           <summary>What do I bring?</summary>
@@ -261,7 +261,7 @@
       <div class="copy">
         <p class="kicker">For developers</p>
         <h2 id="title-7">Don’t start from zero.<br>Start from CZero.</h2>
-        <p class="story"><span class="wide">Your prototype runs on your laptop. Fork CZero for<br> a web UI, user accounts, permissions and RAG.</span><span class="compact">Take your app beyond your laptop. Fork CZero for a web UI, sign-in and RAG.</span></p>
+        <p class="story"><span class="wide">Fork CZero for production-ready infrastructure.<br> Focus on vibe coding your app.</span><span class="compact">Vibe code your app on CZero’s production-ready infrastructure.</span></p>
         <div class="clone">
           <code>git clone <span>https://github.com/<wbr>Stell0/ns8-czero.git</span></code>
           <button type="button" aria-label="Copy Git command" title="Copy Git command" data-copied="Copied" data-select="Command selected. Choose Copy." hidden><svg aria-hidden="true" class="i-copy"><use href="#copy"/></svg><svg aria-hidden="true" class="i-check"><use href="#check"/></svg></button>
@@ -274,13 +274,16 @@
       </div>
       <article id="app" aria-labelledby="title-app">
         <p class="kicker" id="caption-app">Development · Example</p>
-        <h3 id="title-app">From a laptop to a team of users</h3>
-        <p>With a coding assistant, you built a prototype that turns field notes into inspection reports. Now twelve technicians need to sign in, share manuals and keep each customer’s records separate.</p>
+        <h3 id="title-app">What would you build first?</h3>
+        <p>Twelve technicians need an inspection app. Fork CZero and give your coding assistant its first task.</p>
+        <p class="exchange">“Turn field notes into an inspection report. Check each measurement against the equipment manual and flag anything outside the allowed range.”</p>
         <dl class="facts">
-          <dt>Fork the application</dt>
-          <dd>Start with the web interface, authentication, permissions and Agentic RAG. Add your inspection form and reporting rules. Give the app and its container images their own names.</dd>
-          <dt>Prepare for production</dt>
-          <dd>Use the development skills, <code>AGENTS.md</code> and automated tests in the repository. Set up your server, monitoring and backups, then test access and recovery.</dd>
+          <dt>What you inherit</dt>
+          <dd>Your fork already has a web interface, sign-in, permissions and Agentic RAG. Use spaces to separate customer records and let the agent search shared manuals.</dd>
+          <dt>What you build</dt>
+          <dd>Design the inspection form and check how the agent handles a missing measurement. Use the repository’s <code>AGENTS.md</code> and automated tests to guide development.</dd>
+          <dt>Before you launch</dt>
+          <dd>Configure your server, monitoring and backups. Test customer access and restore a sample report.</dd>
           <dt>Just need the Python Core?</dt>
           <dd>Try the standalone example to reuse storage and permissions in your own application.</dd>
         </dl>
