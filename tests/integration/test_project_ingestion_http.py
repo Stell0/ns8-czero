@@ -27,12 +27,13 @@ from test_auth_http import application, ORIGIN
 pytestmark=pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'),reason='isolated PostgreSQL required')
 
 
-def setup(config):
+def setup(config, definition=None):
     client=C0(config,bootstrap=True);client.select_space(config['space_id'])
     manifest={'project_id':config['space_id'],'space_id':config['space_id'],'name':'Synthetic ingestion project',
         'purpose':'Test original evidence','scope':'Fabricated documents only'}
     client.call('project_initialize',data={'manifest':manifest,'authorization_ref':'synthetic setup','idempotency_key':'setup'})
-    definition=source_config({'id':'documents','adapter':'local_files','root':'inputs'})
+    if definition is None:
+        definition=source_config({'id':'documents','adapter':'local_files','root':'inputs'})
     bootstrap(client,{'sources':[definition]},'synthetic explicit source approval')
     assert approved(client,definition)['data']['definition_hash']==sha(definition)
     return client,definition
@@ -394,6 +395,73 @@ def test_large_source_shrink_has_exact_current_snapshot_and_retained_old_parts(s
             'part_receipt_ids':[row['receipt_id'] for row in initial],'expected_revision':second['revision'],'idempotency_key':'wrong-old-parts'}
         with pytest.raises(C0Error):client.call('project_source_snapshot_set',data=bad)
     finally:client.close()
+
+
+@pytest.mark.parametrize('unreadable', [False, True], ids=['complete-inventory', 'unreadable-file'])
+def test_cli_wikiplant_export_resumes_verified_inventory(sample_connection, transport, tmp_path, monkeypatch, unreadable):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from c0_projects import cli
+
+    config, _ = sample_connection
+    definition = source_config({'id': 'legacy', 'adapter': 'wikiplant_export', 'root': 'export', 'max_items': 1})
+    client, definition = setup(config, definition)
+    try:
+        # Leave time for the first retry to elapse without sleeping or changing the CLI.
+        clock = datetime.now(timezone.utc) - timedelta(minutes=2)
+        monkeypatch.setattr(transport[0].state.projects, 'clock', lambda: clock)
+        job = tmp_path / 'job'
+        job.mkdir(mode=0o700)
+        (job / 'config').mkdir(mode=0o700)
+        (job / '.env').write_text('C0_FIXTURE=synthetic\n')
+        (job / '.env').chmod(0o600)
+        export = job / 'export'
+        (export / 'data').mkdir(parents=True)
+        (export / 'INSTANCE.json').write_text(json.dumps({'instance_id': 'synthetic-legacy'}))
+        originals = {'first.md': 'First original', 'second.md': 'Second original'}
+        for name, body in originals.items():
+            (export / 'data' / name).write_text(body)
+        if unreadable:
+            (export / 'data' / 'blocked.md').write_bytes(b'')
+        path = job / 'config' / 'project.json'
+        path.write_text(json.dumps({'schema_version': 1, 'server_url': config['url'],
+                                    'project_space_id': config['space_id'], 'sources': [definition]}))
+        monkeypatch.setattr(cli, 'connection_settings', lambda _: config)
+        args = SimpleNamespace(group='sources', operation='sync', config=path, job=job,
+                               dry_run=False, apply=True, authorization_ref=None)
+
+        first, code = cli.run(args)
+        assert code == 2 and first['status'] == 'PARTIAL' and first['verified'] == 1
+        partial, = client.call('project_records_list', kind='connector_sync_v1')['objects']
+        progress = json.loads(partial['data']['progress_cursor'])
+        assert progress['offset'] == (2 if unreadable else 1) and progress['complete'] is False
+        assert partial['data']['last_success_at'] == '' and partial['data']['remote_cursor'] == ''
+        retry_at = datetime.fromisoformat(partial['data']['retry_after'])
+        assert clock < retry_at < datetime.now(timezone.utc)
+        clock = retry_at + timedelta(seconds=1)
+
+        resumed, code = cli.run(args)
+        assert resumed['verified'] == 1
+        assert resumed['resource_refs'][0]['version_id'] != first['resource_refs'][0]['version_id']
+        status, = client.call('project_records_list', kind='connector_sync_v1')['objects']
+        coverage = status['data']
+        if unreadable:
+            assert code == 2 and resumed['status'] == 'PARTIAL'
+            assert coverage['status'] == 'partial' and coverage['last_error'] == 'local_file_unavailable'
+            assert not coverage['last_success_at'] and not coverage['remote_cursor'] and coverage['retry_after']
+            cursor = json.loads(coverage['progress_cursor'])
+            assert cursor['offset'] == 0 and cursor['complete'] is False
+        else:
+            assert code == 0 and resumed['status'] == 'SAVED'
+            assert coverage['status'] == 'complete' and coverage['last_success_at'] and not coverage['retry_after']
+            assert coverage['remote_cursor'] == coverage['progress_cursor']
+            assert json.loads(coverage['remote_cursor']) == {**progress, 'offset': 2, 'complete': True}
+        snapshots = client.call('project_records_list', kind='source_snapshot_v1')['objects']
+        assert {row['data']['external_id']: row['data']['content_hash'] for row in snapshots} == {
+            'synthetic-legacy:data/' + name: sha(body.encode()) for name, body in originals.items()
+        }
+    finally:
+        client.close()
 
 
 def test_private_cli_dry_run_resume_status_and_verify_use_actual_c0(sample_connection,knowledge_http,tmp_path,monkeypatch):

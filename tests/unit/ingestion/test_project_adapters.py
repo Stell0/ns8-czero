@@ -87,6 +87,84 @@ def test_offline_wikiplant_stable_identity(tmp_path):
     assert batch.items[0].provenance['legacy_instance_id']=='synthetic-legacy'
 
 
+@pytest.mark.parametrize('change', ['stable', 'new-path', 'new-instance'])
+def test_wikiplant_export_resumes_verified_inventory(tmp_path, change):
+    root = tmp_path / 'export'
+    data = root / 'data'
+    data.mkdir(parents=True)
+    (root / 'INSTANCE.json').write_text(json.dumps({'instance_id': 'synthetic-legacy'}))
+    for name in ('b.md', 'c.md'):
+        (data / name).write_text('Synthetic document ' + name)
+    selected = config('wikiplant_export', root='export', max_items=1)
+
+    first = collect(selected, root=tmp_path)
+    assert [item.external_id for item in first.items] == ['synthetic-legacy:data/b.md']
+    assert first.status == 'partial' and first.errors == ['source_item_limit']
+    assert first.cursor['offset'] == 1 and first.cursor['complete'] is False
+    if change == 'new-path':
+        (data / 'a.md').write_text('New synthetic inventory item')
+    if change == 'new-instance':
+        (root / 'INSTANCE.json').write_text(json.dumps({'instance_id': 'replacement-legacy'}))
+
+    resumed = collect(selected, root=tmp_path, cursor=first.cursor)
+    if change != 'stable':
+        expected = 'synthetic-legacy:data/a.md' if change == 'new-path' else 'replacement-legacy:data/b.md'
+        assert [item.external_id for item in resumed.items] == [expected]
+        assert resumed.cursor['inventory_hash'] != first.cursor['inventory_hash']
+        assert resumed.status == 'partial' and resumed.cursor['offset'] == 1
+    else:
+        assert [item.external_id for item in resumed.items] == ['synthetic-legacy:data/c.md']
+        assert resumed.cursor == {**first.cursor, 'offset': 2, 'complete': True}
+        assert resumed.status == 'complete' and resumed.errors == []
+
+
+@pytest.mark.parametrize(
+    ('failed_name', 'failed_body', 'reason', 'limit'),
+    [
+        ('a.md', b'', 'local_file_unavailable', 'source_item_limit'),
+        ('a.xyz', b'Unsupported file', 'unsupported_local_media', 'source_item_limit'),
+        ('a.md', b'', 'local_file_unavailable', 'source_batch_limit'),
+    ],
+    ids=['unavailable-item-limit', 'unsupported-item-limit', 'unavailable-byte-limit'],
+)
+def test_wikiplant_resumed_inventory_stays_partial_after_file_error(tmp_path, failed_name, failed_body, reason, limit):
+    root = tmp_path / 'export'
+    data = root / 'data'
+    data.mkdir(parents=True)
+    (root / 'INSTANCE.json').write_text(json.dumps({'instance_id': 'synthetic-legacy'}))
+    failed = data / failed_name
+    failed.write_bytes(failed_body)
+    byte_limit = limit == 'source_batch_limit'
+    first_page = ['b.md', 'c.md', 'cc.md', 'ccc.md'] if byte_limit else ['b.md']
+    content = b'b' * (8 * 1024 * 1024) if byte_limit else b'b'
+    for name in first_page:
+        (data / name).write_bytes(content)
+    (data / 'z.md').write_bytes(b'z')
+    selected = config('wikiplant_export', root='export', max_items=5 if byte_limit else 1)
+
+    first = collect(selected, root=tmp_path)
+    assert first.status == 'partial' and first.errors == [reason, limit]
+    assert [item.title for item in first.items] == ['data/' + name for name in first_page]
+    assert first.cursor['offset'] == len(first_page) + 1 and first.cursor['complete'] is False
+    second = collect(selected, root=tmp_path, cursor=first.cursor)
+    assert [item.external_id for item in second.items] == ['synthetic-legacy:data/z.md']
+    assert second.status == 'partial' and second.errors == [reason]
+    assert second.cursor['offset'] == 0 and second.cursor['complete'] is False
+
+    failed.unlink()
+    (data / 'a.md').write_bytes(b'Recovered file')
+    recovered_titles = []
+    cursor = second.cursor
+    for _ in range(3):
+        recovered = collect(selected, root=tmp_path, cursor=cursor)
+        recovered_titles.extend(item.title for item in recovered.items)
+        cursor = recovered.cursor
+        if recovered.status == 'complete':
+            break
+    assert recovered.status == 'complete' and recovered.errors == []
+    assert recovered_titles == ['data/' + name for name in ['a.md', *first_page, 'z.md']]
+
+
 def test_large_unicode_text_has_complete_hashable_parts_and_byte_offsets():
     body=('A paragraph with Unicode café 🤖.\n\n'*20000).encode()
     item=Item('synthetic','stable','Large original',body)

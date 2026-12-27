@@ -43,7 +43,7 @@ def safe_read(root, relative, maximum):
         raise C0Error('local_file_too_large')
 
 
-def local_files(config, *, root, cursor=None, **_):
+def local_files(config, *, root, cursor=None, inventory_namespace=None, **_):
     configured=Path(config['root']); base=(root/configured if not configured.is_absolute() else configured)
     if base.is_symlink() or not base.is_dir():
         raise C0Error('invalid_local_root')
@@ -73,29 +73,43 @@ def local_files(config, *, root, cursor=None, **_):
                 candidates.add(relative)
     inventory=sorted(candidates)
     from .model import sha
-    identity=sha(inventory)
+    identity=sha(inventory if inventory_namespace is None else [inventory_namespace,inventory])
     position=cursor.get('offset',0) if cursor and cursor.get('inventory_hash')==identity and not cursor.get('complete') else 0
     if type(position) is not int or not 0<=position<=len(inventory):raise C0Error('invalid_local_cursor')
     batch.cursor={'inventory_hash':identity,'offset':position,'complete':False}
+
+    def file_failed(reason):
+        batch.partial(reason)
+        batch.cursor.setdefault('pending_file_error',reason)
+
+    # A resumed page can skip files that failed in an earlier page.
+    if position and 'pending_file_error' in cursor:
+        reason=cursor['pending_file_error']
+        if reason not in ('private_file_excluded','unsupported_local_media','local_file_unavailable'):
+            raise C0Error('invalid_local_cursor')
+        file_failed(reason)
+
     for index,relative in enumerate(inventory):
         if index<position:continue
         batch.cursor['offset']=index
         if Path(relative).name in PRIVATE or Path(relative).name.startswith('.'):
-            batch.partial('private_file_excluded');continue
+            file_failed('private_file_excluded');continue
         if len(batch.items)>=config['max_items']: return batch.partial('source_item_limit')
         suffix=Path(relative).suffix.lower(); media={**TEXT,**BINARY}.get(suffix)
-        if not media: batch.partial('unsupported_local_media'); continue
+        if not media: file_failed('unsupported_local_media'); continue
         try:
             body=safe_read(base,relative,config['max_bytes'])
             if media in TEXT.values(): body.decode('utf-8')
             if not body: raise C0Error('empty_source')
         except (OSError,UnicodeError,C0Error):
-            batch.partial('local_file_unavailable'); continue
+            file_failed('local_file_unavailable'); continue
         batch.add(Item(config['id'],relative,relative,body,media,
             provenance={'relative_path':relative,'source_type':'local_file'}))
         batch.cursor['offset']=index+1
     batch.cursor['complete']=batch.status=='complete'
-    if batch.errors and batch.errors!=['source_item_limit']:batch.cursor['offset']=0
+    if batch.errors and batch.errors!=['source_item_limit']:
+        batch.cursor['offset']=0
+        batch.cursor.pop('pending_file_error',None)
     return batch
 
 
@@ -426,7 +440,7 @@ def c0_space(config, *, source_client, cursor=None, **_):
     return batch
 
 
-def wikiplant_export(config, *, root, **kwargs):
+def wikiplant_export(config, *, root, cursor=None, **_):
     base=Path(config['root']);base=(root/base if not base.is_absolute() else base)
     identity=safe_read(base,'INSTANCE.json',65536)
     try:
@@ -435,7 +449,7 @@ def wikiplant_export(config, *, root, **kwargs):
     except (ValueError,TypeError): raise C0Error('invalid_wikiplant_export_identity') from None
     selected={**config,'paths':config.get('paths') or ['data'],'include':config['include'] or ['*']}
     try:
-        batch=local_files(selected,root=root)
+        batch=local_files(selected,root=root,cursor=cursor,inventory_namespace=legacy)
     except BatchLimit as error:
         batch=error.batch
     batch.items=[Item(item.connector_id,legacy+':'+item.external_id,item.title,item.content,item.media_type,
