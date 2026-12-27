@@ -4,7 +4,9 @@ import asyncio
 import json
 import os
 import secrets
+from threading import get_ident
 from urllib.parse import parse_qs, urlencode, urlsplit
+from uuid import uuid4
 
 from oauth_browser import OAuthBrowser
 from httpx import ASGITransport
@@ -65,7 +67,12 @@ def test_new_reader_gets_signin_visible_approval_then_explicit_consent_and_real_
                 assert profile['role'] == 'reader' and not profile['is_owner']
                 assert (await user.get('/oauth/connect')).status_code == 200
                 assert (await user.post('/oauth/connect/request', json={})).status_code == 403
-                request = await user.post('/oauth/connect/request', json={}, headers=headers(profile))
+                with monkeypatch.context() as during_consent:
+                    def unexpected_profile(_):
+                        pytest.fail('A direct consent handoff must not read the review profile')
+
+                    during_consent.setattr(registry.access, 'profile', unexpected_profile)
+                    request = await user.post('/oauth/connect/request', json={}, headers=headers(profile))
                 assert request.status_code == 200 and urlsplit(request.json()['next']).path == '/oauth/consent'
                 assert harness.requests
                 assert (await user.get('/api/v1/oauth/connection-requests')).status_code == 403
@@ -88,6 +95,110 @@ def test_new_reader_gets_signin_visible_approval_then_explicit_consent_and_real_
                 pair = result.json()
                 assert (await admin.get('/api/v1/profile', headers={'Authorization': 'Bearer ' + pair['access_token']})).json()['id'] == profile['id']
                 assert (await user.post('/oauth/connect/continue', json={'scopes': ['c0:read']}, headers=headers(profile))).status_code == 410
+    asyncio.run(check())
+
+
+def test_full_registry_preserves_new_read_handoff_and_existing_client(cimd_http, monkeypatch, certificates):
+    async def check():
+        app, owner, registry = cimd_http
+        registry.access.admit_readers = True
+        engine = registry.access.database.engine
+        pending_url = URL.replace('client.json', 'pending-reader.json')
+        issuer = registry.access.issuer
+        installed = []
+
+        def registry_rows():
+            with engine.connect() as connection:
+                return (
+                    connection.execute(text('SELECT to_jsonb(c) FROM c0_oauth_clients c ORDER BY c.id')).scalars().all(),
+                    connection.execute(text('SELECT to_jsonb(c) FROM c0_cimd_clients c ORDER BY c.client_id')).scalars().all(),
+                )
+
+        def handoff():
+            with engine.connect() as connection:
+                return connection.execute(text('''SELECT account_id, expires_at, review_requested
+                    FROM c0_client_onboarding WHERE issuer=:issuer AND metadata_url=:url'''),
+                    {'issuer': issuer, 'url': pending_url}).one()
+
+        try:
+            async with Harness(monkeypatch, certificates) as harness:
+                app.state.cimd.fetcher = harness.fetcher
+                async with browser(app) as admin, browser(app) as existing, OAuthBrowser(
+                        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url=ORIGIN) as reader:
+                    admin.headers['Authorization'] = 'Bearer ' + owner
+                    await approve(admin)
+                    with engine.begin() as connection:
+                        count = connection.execute(text('SELECT count(*) FROM c0_oauth_clients')).scalar_one()
+                        installed = [uuid4() for _ in range(64 - count)]
+                        connection.execute(text('''INSERT INTO c0_oauth_clients(id,name,descriptor_hash,redirect_uris,scopes)
+                            VALUES (:id,'Capacity fixture',:hash,CAST(:uris AS jsonb),'["c0:read"]'::jsonb)'''),
+                            [{'id': identifier, 'hash': identifier.hex, 'uris': json.dumps([CALLBACK])}
+                             for identifier in installed])
+
+                    known = await existing.get('/oauth/authorize', params=parameters()[0])
+                    assert known.status_code == 302 and urlsplit(known.headers['location']).path == '/oauth/consent'
+                    await signin(existing, code='unit-only-forbidden-code', target='/oauth/consent')
+                    known_consent = await existing.get('/oauth/consent/request')
+                    assert known_consent.status_code == 200 and known_consent.json()['client_id'] == URL
+
+                    started = await reader.get('/oauth/authorize', params=parameters(client_id=pending_url)[0])
+                    assert started.status_code == 302 and urlsplit(started.headers['location']).path == '/oauth/connect'
+                    profile = await signin(reader, code='unit-only-forbidden-code', target='/oauth/connect')
+                    flow = reader.flow
+                    before = registry_rows()
+                    before_handoff = handoff()
+                    assert len(before[0]) == 64
+                    full = await reader.post('/oauth/connect/request', json={}, headers=headers(profile))
+                    assert full.status_code == 409
+                    assert full.json() == {'detail': 'oauth_client_limit'}
+                    assert full.headers['cache-control'] == 'no-store'
+                    assert full.headers['referrer-policy'] == 'no-referrer'
+                    assert registry_rows() == before
+                    pending = handoff()
+                    assert str(pending.account_id) == profile['id']
+                    assert pending.expires_at == before_handoff.expires_at and not pending.review_requested
+
+                    with engine.begin() as connection:
+                        connection.execute(text('DELETE FROM c0_oauth_clients WHERE id=:id'), {'id': installed[-1]})
+                    assert len(registry_rows()[0]) == 63
+                    available = await reader.post('/oauth/connect/request', json={}, headers=headers(profile))
+                    assert available.status_code == 200
+                    assert available.json() == {'next': f'/oauth/consent?flow={flow}'}
+                    consent = await reader.get('/oauth/consent/request')
+                    assert consent.status_code == 200 and consent.json()['client_id'] == pending_url
+                    assert consent.json()['eligible_scopes'] == ['c0:read']
+                    assert len(registry_rows()[0]) == 64
+        finally:
+            if installed:
+                with engine.begin() as connection:
+                    connection.execute(text('DELETE FROM c0_oauth_clients WHERE id=:id'),
+                                       [{'id': identifier} for identifier in installed])
+    asyncio.run(check())
+
+
+def test_onboarding_review_reads_profile_off_event_loop(cimd_http, monkeypatch):
+    async def check():
+        app, _, registry = cimd_http
+        async with browser(app) as user:
+            started = await user.get('/oauth/authorize', params=parameters(scope='c0:write')[0])
+            assert started.status_code == 302 and urlsplit(started.headers['location']).path == '/oauth/connect'
+            signed_in = await signin(user, target='/oauth/connect')
+            calls = []
+            read_profile = registry.access.profile
+
+            def observed_profile(actor):
+                calls.append(get_ident())
+                return read_profile(actor)
+
+            monkeypatch.setattr(registry.access, 'profile', observed_profile)
+            response = await user.post('/oauth/connect/request', json={}, headers=headers(signed_in))
+            assert response.status_code == 200
+            data = response.json()
+            assert data['review_requested'] is True
+            assert data['profile']['id'] == signed_in['id']
+            assert data['profile']['username'] == signed_in['username']
+            assert data['csrf_token'] == signed_in['csrf_token']
+            assert len(calls) == 1 and calls[0] != get_ident()
     asyncio.run(check())
 
 

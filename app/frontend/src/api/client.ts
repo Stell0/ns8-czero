@@ -155,6 +155,8 @@ export function errorKey(error: unknown) {
       ['connection_request_unavailable', 'invalid_consent'].includes(error.code)
     )
       return 'consent.unavailable'
+    if (error.status === 409 && error.code === 'oauth_client_limit')
+      return 'consent.clientLimit'
     if (error.code === 'key_permissions') return 'account.keyPermissions'
     if (error.status === 410) return 'errors.superseded'
     if (error.status === 409) return 'errors.conflict'

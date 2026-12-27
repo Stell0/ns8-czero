@@ -106,8 +106,15 @@ def install_onboarding_routes(app, service, cimd, auth, read_context, write_cont
             # Fetch only after first-party sign-in and CSRF-bound account admission.
             fetched = await cimd.fetcher.fetch(view['metadata_url'], cache=True)
             session = await to_thread.run_sync(partial(browser_session, request))
-            await to_thread.run_sync(partial(service.register_reader, session, *tokens,
-                fetched.metadata, cache_seconds=fetched.remaining))
+            try:
+                await to_thread.run_sync(partial(service.register_reader, session, *tokens,
+                    fetched.metadata, cache_seconds=fetched.remaining))
+            except ValueError as error:
+                if error.args != ('oauth_client_limit',):
+                    raise
+                raise HTTPException(409, 'oauth_client_limit', headers={
+                    'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+                }) from None
             view = await to_thread.run_sync(partial(service.view, session, *tokens))
         eligible = set(view['eligible_scopes'])
         scopes = eligible & set(view['allowed_scopes'])
@@ -119,8 +126,9 @@ def install_onboarding_routes(app, service, cimd, auth, read_context, write_cont
             return next_response(request, consent)
         if not scopes and not view['review_requested']:
             view = await to_thread.run_sync(partial(service.submit, session, *tokens))
+        profile = await to_thread.run_sync(partial(auth.access.profile, session.actor))
         return JSONResponse(jsonable_encoder({
-            **view, 'profile': auth.access.profile(session.actor), 'csrf_token': session.csrf_token}),
+            **view, 'profile': profile, 'csrf_token': session.csrf_token}),
             headers={'Cache-Control': 'no-store'})
 
     @app.post('/oauth/connect/review', include_in_schema=False)

@@ -47,6 +47,13 @@ the verified name, origin, callback and permissions. New Write and Manage
 permissions are not selected automatically. Existing approved permissions are
 preserved by this request shortcut.
 
+The registry can hold 64 applications. At capacity, a new self-service Read
+registration receives HTTP `409` with `oauth_client_limit`. The browser asks
+the user to contact an administrator. The connection request remains valid
+until its original expiry, so the user can retry if capacity becomes available.
+Existing registered applications can continue connecting within their approved
+permissions.
+
 Application approval applies to that exact application for every user. Updating
 an existing approval disconnects its existing connections; review that warning
 before saving. A security-relevant metadata change can stop old connections as soon as it is observed during review, following the existing application-approval policy. Approval never changes the requester's role or a connection's
