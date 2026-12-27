@@ -352,6 +352,9 @@
     "relations": "Relazioni",
     "annotations": "Annotazioni",
     "type": "Tipo di record",
+    "typeLoadError": "Impossibile recuperare i tipi di record",
+    "noTypes": "Nessun tipo di record configurato",
+    "noTypesHelp": "I record compaiono qui dopo la configurazione di un tipo di record.",
     "predicate": "Predicato",
     "entity": "Entità",
     "references": "Risorse collegate"

@@ -352,6 +352,9 @@
     "relations": "Relationships",
     "annotations": "Annotations",
     "type": "Record type",
+    "typeLoadError": "Cannot retrieve record types",
+    "noTypes": "No record types configured",
+    "noTypesHelp": "Records appear here after a record type is configured.",
     "predicate": "Predicate",
     "entity": "Entity",
     "references": "Linked resources"

@@ -2,10 +2,11 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { NeListbox, NeButton } from '@nethesis/vue-components'
+import { NeListbox, NeButton, NeEmptyState } from '@nethesis/vue-components'
 import { request } from '../api/client'
 import { useResource } from '../api/queries'
 import ResourceState from '../components/ResourceState.vue'
+import ErrorNotice from '../components/ErrorNotice.vue'
 import AnnotationPanel from '../components/AnnotationPanel.vue'
 const route = useRoute(),
   router = useRouter(),
@@ -48,6 +49,9 @@ const types = useResource(
 const selectedType = computed(() =>
   String(route.query.type || types.data.value?.types[0]?.name || ''),
 )
+const needsRecordType = computed(
+  () => kind.value === 'records' && !selectedType.value,
+)
 function selectType(value: unknown) {
   if (String(value) === selectedType.value) return
   void router.push({
@@ -67,7 +71,7 @@ const list = useResource(
     )
     return result[endpoint.value]
   },
-  () => !id.value && (kind.value !== 'records' || !!selectedType.value),
+  () => !id.value && !needsRecordType.value,
 )
 const detail = useResource(
   () => `${kind.value}:${id.value}`,
@@ -140,7 +144,7 @@ function referencePath(kind: string, id: string) {
       >
     </nav>
     <NeListbox
-      v-if="kind === 'records' && !id"
+      v-if="kind === 'records' && !id && types.data.value?.types.length"
       :model-value="selectedType"
       :label="t('explore.type')"
       :options="
@@ -153,8 +157,22 @@ function referencePath(kind: string, id: string) {
       :optional-label="t('common.optional')"
       @update:model-value="selectType"
     />
+    <template v-if="!id && needsRecordType">
+      <ErrorNotice
+        v-if="types.error.value"
+        :error="types.error.value"
+        title-key="explore.typeLoadError"
+      />
+      <NeEmptyState
+        v-else-if="types.data.value?.types.length === 0"
+        class="bg-white dark:bg-gray-950"
+        :title="t('explore.noTypes')"
+        :description="t('explore.noTypesHelp')"
+      />
+      <ResourceState v-else :loading="types.isPending.value" />
+    </template>
     <ResourceState
-      v-if="!id"
+      v-else-if="!id"
       :error="list.error.value"
       :loading="list.isPending.value"
       :empty="list.data.value?.length === 0"
