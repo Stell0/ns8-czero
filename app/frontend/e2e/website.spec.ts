@@ -790,3 +790,80 @@ test('ambiguous exact evidence selectors never fetch current content', async ({
   await expect(page.getByRole('article')).toHaveCount(0)
   expect(bodies).toEqual([])
 })
+
+for (const [invalid, label] of [
+  ['&revision=', 'empty'],
+  ['&revision', 'bare'],
+])
+  for (const startCurrent of [true, false])
+    test(`wiki exact selector updates the mounted reader: ${label}, starts ${startCurrent ? 'current' : 'invalid'}`, async ({
+      page,
+    }) => {
+      await api(page)
+      const reads: (string | null)[] = []
+      let documentRequests = 0
+      page.on('request', (request) => {
+        if (request.resourceType() === 'document') documentRequests++
+      })
+      await page.route(`**/api/v1/wiki/pages/${article}?**`, (route) => {
+        const revision = new URL(route.request().url()).searchParams.get(
+          'revision',
+        )
+        reads.push(revision)
+        return route.fulfill({
+          json: {
+            ...fixturePage,
+            content: {
+              number: 1,
+              title: fixturePage.title,
+              body:
+                revision === '1'
+                  ? 'Explicit revision body.'
+                  : 'Current article body.',
+            },
+          },
+        })
+      })
+
+      const root = `/wiki/${article}?space_id=${shared}`
+      const select = (query: string) =>
+        page.evaluate((path) => {
+          history.pushState({}, '', path)
+          dispatchEvent(new PopStateEvent('popstate'))
+        }, root + query)
+      const body = page.getByRole('article')
+      const error = page.getByRole('alert')
+      const checkCurrent = async () => {
+        await expect(body).toContainText('Current article body.')
+        await expect(error).toHaveCount(0)
+      }
+      const checkInvalid = async () => {
+        await expect(error).toContainText(
+          'Check the entered values and try again.',
+        )
+        await expect(body).toHaveCount(0)
+      }
+
+      await page.goto(root + (startCurrent ? '' : invalid))
+      if (startCurrent) {
+        await checkCurrent()
+        const before = [...reads]
+        await select(invalid)
+        await checkInvalid()
+        expect(reads).toEqual(before)
+      } else {
+        await checkInvalid()
+        expect(reads).toEqual([])
+      }
+      await select('')
+      await checkCurrent()
+      await select('&revision=1')
+      await expect(body).toContainText('Explicit revision body.')
+      await expect(error).toHaveCount(0)
+      expect(reads).toContain(null)
+      expect(reads).toContain('1')
+      expect(
+        reads.every((revision) => revision === null || revision === '1'),
+      ).toBe(true)
+      expect(documentRequests).toBe(1)
+    })

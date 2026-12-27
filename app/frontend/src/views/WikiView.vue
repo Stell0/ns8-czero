@@ -21,7 +21,9 @@ const list = useResource(
   () => !id.value,
 )
 const page = useResource(
-  () => `page:${id.value}:${route.query.revision || ''}`,
+  // Only an omitted revision selects current content.
+  () =>
+    `page:${JSON.stringify({ id: id.value, revision: route.query.revision })}`,
   () => {
     const revision = route.query.revision
     if (revision !== undefined && (typeof revision !== 'string' || !revision))
