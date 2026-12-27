@@ -43,7 +43,7 @@
   <link rel="preload" href="./assets/Inter-HBKRBDJX.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/SpaceGrotesk-J5CZEYD2.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/DMMono-QVEFYCNX.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="./assets/style-AID2HWSV.css">
+  <link rel="stylesheet" href="./assets/style-PRMB35XV.css">
   
   <script type="module" blocking="render" src="./assets/main-CDHX5WNJ.js"></script>
 </head>
@@ -88,11 +88,12 @@
       </div>
       <article id="quote" aria-labelledby="title-quote">
         <p class="kicker" id="caption-quote">Local demo · Fictional data</p>
-        <h3 id="title-quote">Does that include Saturday?</h3>
-        <p>“Why did we choose B for Studio Riva’s phone system?” Giulia asks her assistant to check the decision recorded on 8 May against the quotes it can read in CZero.</p>
+        <h3 id="title-quote">How do you check an answer?</h3>
+        <p>When your assistant cites a document in CZero, you can open the passage it used. Check which claims the text supports and which questions it leaves open.</p>
+        <p class="exchange"><strong>Giulia asks her assistant</strong> “On 8 May, we chose B for Studio Riva’s phone system. Why?”</p>
         <p><strong>A quoted €2,400</strong> for equipment and installation. B wrote “<strong>€2,550</strong>, including installation on Saturday 13 June.”</p>
         <fieldset class="experiment">
-          <legend>Open one of A’s two quotes</legend>
+          <legend>Does that include Saturday? Compare A’s two quotes.</legend>
           <label><input type="radio" name="versione" value="prima" aria-describedby="first-quote" checked> 6 May</label>
           <label><input type="radio" name="versione" value="seconda" aria-describedby="second-quote"> 11 May</label>
           <div>
@@ -123,8 +124,9 @@
       </div>
       <article id="notes" aria-labelledby="title-notes">
         <p class="kicker" id="caption-notes">Local demo · Fictional data</p>
-        <h3 id="title-notes">Sara’s away. The problem is back.</h3>
-        <p>The warehouse printer skips a label after every barcode. Last month Sara fixed the same problem at another site. She asked ChatGPT to save her test results in the team’s CZero space.</p>
+        <h3 id="title-notes">One fix, two assistants</h3>
+        <p>When the fix stays in your chat, a colleague may have to repeat every test. Ask your assistant to save the results in your team’s CZero space. Anyone with access can find them with their own assistant.</p>
+        <p>The warehouse printer skips a label after every barcode. Sara’s away, but she solved the same problem last month and asked ChatGPT to save her test report.</p>
         <p class="exchange"><strong>Luca asks Claude</strong> “What fixed the skipped labels last time? What should I check first?”</p>
         <div class="experiment">
           <label><input type="checkbox" id="consenso" aria-controls="risposta" aria-describedby="risposta"> Let Claude read the team’s notes</label>
@@ -148,9 +150,10 @@
         </div>
       </div>
       <article id="spaces" aria-labelledby="title-spaces">
-        <p class="kicker" id="caption-spaces">Example · Restricted spaces</p>
-        <h3 id="title-spaces">Who can see the agreed price?</h3>
-        <p>A customer asks for a replacement printer. Three agents help with the request. Each has access to a different space in CZero.</p>
+        <p class="kicker" id="caption-spaces">Access control</p>
+        <h3 id="title-spaces">What can each agent read?</h3>
+        <p>Host CZero on your own servers. Group documents into spaces and decide which people and agents can read or update each one. Anyone who can read a space can read everything in it.</p>
+        <p>Imagine a customer asks for a replacement printer. Three agents handle the request. <strong>Which one can see the agreed price?</strong></p>
         <dl class="facts">
           <dt>Customer assistant</dt>
           <dd>Reads the published returns policy and FAQs. It can explain how to request a replacement.</dd>
@@ -161,7 +164,7 @@
         </dl>
         <details>
           <summary>How do permissions work?</summary>
-          <p>Anyone who can read a space can read all its contents. Keep contracts separate from public information. Access depends on the user’s role, the space and the permissions granted to the connection. Administrators can access every space.</p>
+          <p>Keep contracts in a separate space. Access depends on the user’s role, the space and the permissions granted to the connection. Administrators can access every space.</p>
           <p>When you use an external assistant, passages it retrieves may reach the model provider.</p>
         </details>
         <a class="source" href="https://github.com/Stell0/ns8-czero/blob/main/docs/workspace-access.md" target="_blank" rel="noopener noreferrer">Space permissions<svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (opens in a new tab)</span></a>
@@ -178,9 +181,10 @@
         </div>
       </div>
       <article id="architecture" aria-labelledby="title-architecture">
-        <p class="kicker" id="caption-architecture">Agentic RAG · Example</p>
-        <h3 id="title-architecture">Does the warranty cover this repair?</h3>
-        <p>A support agent and a repair app both need answers from the same manuals and warranty terms. Connect both to CZero instead of building a separate retrieval system for each.</p>
+        <p class="kicker" id="caption-architecture">Agentic RAG</p>
+        <h3 id="title-architecture">One search system for all your apps and agents</h3>
+        <p>Building a separate RAG system for every app means solving the same problems over and over. Connect your apps and agents to CZero via MCP or REST. CZero checks permissions, searches your documents and returns passages to cite.</p>
+        <p>Your agent uses what it finds to decide what to look up next. Here’s how it answers “Does the warranty cover this repair?”</p>
         <ol class="timeline">
           <li><strong>Find the right model</strong><span>The agent searches for the serial number in the spaces it can read. A link in the Knowledge Graph connects the model to its warranty.</span></li>
           <li><strong>Check the conditions</strong><span>The agent follows a reference from the LLM Wiki to the warranty document and reads the exclusions.</span></li>
@@ -207,9 +211,10 @@
         </div>
       </div>
       <article id="research" aria-labelledby="title-research">
-        <p class="kicker" id="caption-research">Simulation · Competitor research</p>
-        <h3 id="title-research">What changed while you were away?</h3>
-        <p class="exchange"><strong>Daily task · 6 am</strong> “Check our competitors’ pricing and release notes. Record changes in the LLM Wiki with sources. Every Friday, summarise the week.”</p>
+        <p class="kicker" id="caption-research">Scheduled research</p>
+        <h3 id="title-research">How does your Wiki stay up to date?</h3>
+        <p>Choose the sources CZero imports automatically. Schedule your agent to check what’s new, compare it with past findings and update your LLM Wiki with citations. Read the report or ask your assistant a follow-up question.</p>
+        <p class="exchange"><strong>Simulation · Every day at 6 am</strong> “Check our competitors’ pricing and release notes. Record changes in the Wiki with sources. Every Friday, summarise the week.”</p>
         <ol class="timeline">
           <li><strong>Monday</strong><span>CZero imports a competitor’s announcement. Your agent records a new team plan and links to the source.</span></li>
           <li><strong>Tuesday</strong><span>The agent checks the price list. The team plan includes five seats, but only on annual contracts. It adds that condition to the Wiki.</span></li>
@@ -237,21 +242,22 @@
         </div>
       </div>
       <article id="hosting" aria-labelledby="title-hosting">
-        <p class="kicker" id="caption-hosting">Example · Support reports</p>
-        <h3 id="title-hosting">From a scheduled script to a service</h3>
-        <p>Your agent reviews support requests every morning. Now the team relies on its reports. Who can open them? How will you know if a run fails? Can you recover last month’s reports?</p>
+        <p class="kicker" id="caption-hosting">Agent hosting</p>
+        <h3 id="title-hosting">Let CZero handle the boring parts</h3>
+        <p>Building an agent is fun. Getting it into production can be a nightmare. Where will it run? Who can use it? How will you know if it stops overnight? What if you lose the data?</p>
+        <p>Host your agent on CZero and let it handle authentication, monitoring and backups. You can get back to improving what your agent does.</p>
         <dl class="facts">
-          <dt>Control access</dt>
-          <dd>Deploy the agent and its web interface in a container on CZero. Use CZero’s existing accounts and permissions to give the support team access.</dd>
-          <dt>Catch a missed report</dt>
-          <dd>Use the monitoring dashboard to check the service and its logs to see why the run failed.</dd>
-          <dt>Recover past reports</dt>
-          <dd>Store reports in the app’s persistent volume. Schedule backups for the service and test a restore.</dd>
+          <dt>Hosting and access</dt>
+          <dd>Package your agent and its interface in a container. CZero runs it on your server. Use CZero accounts and permissions to control who can access the data.</dd>
+          <dt>Monitoring</dt>
+          <dd>The dashboard shows whether your agent is running. If a run fails, check the logs to find out why.</dd>
+          <dt>Backups and recovery</dt>
+          <dd>Store data in the container’s persistent volume. Include it in scheduled backups and test a restore before your team depends on the service.</dd>
         </dl>
         <details>
-          <summary>What do I bring?</summary>
-          <p>You supply the agent, its model connection and the interface for your workflow. CZero supports container hosting, health checks and integration with backups and monitoring.</p>
-          <p>You can also connect an external assistant to CZero and keep running it on your own infrastructure.</p>
+          <summary>What do I still need to do?</summary>
+          <p>You supply the agent, its interface and the connection to your model. Configure access, health checks and a backup schedule for the container.</p>
+          <p>You can also keep an external assistant running where it is and connect it to your data in CZero.</p>
         </details>
         <a class="source" href="https://github.com/Stell0/ns8-czero/blob/main/docs/custom-applications.md" target="_blank" rel="noopener noreferrer">Container hosting guide<svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (opens in a new tab)</span></a>
         <a class="return" href="#agents">Back to Agent hosting</a>
@@ -268,32 +274,31 @@
           <span aria-live="polite" aria-atomic="true"></span>
         </div>
         <div class="actions">
-          <a class="cta" href="https://github.com/Stell0/ns8-czero/fork" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" class="i-github"><use href="#github"/></svg>Fork on GitHub<svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (opens in a new tab)</span></a>
-          <a class="docs" href="#app"><span>Fork guide</span><span class="short">Guide</span><svg aria-hidden="true" class="i-arrow"><use href="#arrow"/></svg></a>
+          <a class="cta" href="#app">Fork guide<svg aria-hidden="true" class="i-arrow"><use href="#arrow"/></svg></a>
+          <a class="fork" href="https://github.com/Stell0/ns8-czero/fork" target="_blank" rel="noopener noreferrer"><span>Fork on GitHub</span><span class="short" aria-hidden="true">Fork</span><svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (opens in a new tab)</span></a>
         </div>
       </div>
       <article id="app" aria-labelledby="title-app">
-        <p class="kicker" id="caption-app">Development · Example</p>
-        <h3 id="title-app">What would you build first?</h3>
-        <p>Twelve technicians need an inspection app. Fork CZero and give your coding assistant its first task.</p>
-        <p class="exchange">“Turn field notes into an inspection report. Check each measurement against the equipment manual and flag anything outside the allowed range.”</p>
+        <p class="kicker" id="caption-app">Fork guide</p>
+        <h3 id="title-app">Start with what makes your app unique</h3>
+        <p>The fun part of vibe coding is watching your idea take shape. Building a login screen, setting up a database and wiring up document search can take longer than building the feature you had in mind.</p>
+        <p>Fork CZero and you get a working web interface, user accounts, permissions, a PostgreSQL database and Agentic RAG. Make your first prompt about the feature that sets your app apart.</p>
         <dl class="facts">
-          <dt>What you inherit</dt>
-          <dd>Your fork already has a web interface, sign-in, permissions and Agentic RAG. Use spaces to separate customer records and let the agent search shared manuals.</dd>
-          <dt>What you build</dt>
-          <dd>Design the inspection form and check how the agent handles a missing measurement. Use the repository’s <code>AGENTS.md</code> and automated tests to guide development.</dd>
-          <dt>Before you launch</dt>
-          <dd>Configure your server, monitoring and backups. Test customer access and restore a sample report.</dd>
-          <dt>Just need the Python Core?</dt>
-          <dd>Try the standalone example to reuse storage and permissions in your own application.</dd>
+          <dt>Create your fork</dt>
+          <dd>Fork the repository on GitHub. Copy the clone URL from your fork, then follow the development guide to run the app locally.</dd>
+          <dt>Build your feature</dt>
+          <dd>Ask your coding assistant to read <code>AGENTS.md</code>. Describe what users should be able to do. Adapt the screens and business rules to your product.</dd>
+          <dt>Check each change</dt>
+          <dd>Your fork includes automated tests and continuous integration (CI) workflows. Enable the workflows on GitHub and add tests for your features.</dd>
         </dl>
         <details>
           <summary>How do you bring in upstream changes?</summary>
-          <p>The example lets you preview changes to files you’ve registered for synchronisation. When you apply an update, the tool leaves customised files intact and marks them <code>needs_review</code>.</p>
+          <p>The Core update tool previews changes to files you’ve registered for synchronisation. When you apply an update, it leaves customised files intact and marks them <code>needs_review</code>.</p>
           <p>Choose the changes you want, review migrations and run tests before adopting a new Core version.</p>
         </details>
         <a class="source" href="https://github.com/Stell0/ns8-czero/blob/main/docs/development.md" target="_blank" rel="noopener noreferrer">Development guide<svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (opens in a new tab)</span></a>
-        <a class="source" href="https://github.com/Stell0/ns8-czero/tree/main/examples/fork" target="_blank" rel="noopener noreferrer">Open the fork example<svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (opens in a new tab)</span></a>
+        <a class="source" href="https://github.com/Stell0/ns8-czero/tree/main/examples/fork" target="_blank" rel="noopener noreferrer">Use the Python Core on its own<svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (opens in a new tab)</span></a>
+        <a class="source" href="https://github.com/Stell0/ns8-czero/fork" target="_blank" rel="noopener noreferrer">Fork on GitHub<svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (opens in a new tab)</span></a>
         <a class="return" href="#developers">Back to Developers</a>
       </article>
     </section>

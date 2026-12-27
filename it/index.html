@@ -32,7 +32,7 @@
   <link rel="preload" href="../assets/Inter-HBKRBDJX.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../assets/SpaceGrotesk-J5CZEYD2.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../assets/DMMono-QVEFYCNX.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../assets/style-AID2HWSV.css">
+  <link rel="stylesheet" href="../assets/style-PRMB35XV.css">
   
   <script type="module" blocking="render" src="../assets/main-CDHX5WNJ.js"></script>
 </head>
@@ -77,11 +77,12 @@
       </div>
       <article id="preventivo" aria-labelledby="title-preventivo">
         <p class="kicker" id="caption-preventivo">Prova locale · Dati di fantasia</p>
-        <h3 id="title-preventivo">Il sabato è compreso?</h3>
-        <p>«Perché abbiamo scelto B per il centralino dello Studio Riva?» L’assistente di Giulia può leggere in CZero la nota dell’8 maggio e i preventivi su cui si basa.</p>
+        <h3 id="title-preventivo">Come verifichi una risposta?</h3>
+        <p>Quando l’assistente cita un documento in CZero, puoi aprire il passaggio che ha usato. Controlla se il testo conferma la risposta e quali dettagli lascia in sospeso.</p>
+        <p class="exchange"><strong>Giulia chiede al suo assistente</strong> «Perché l’8 maggio abbiamo scelto B per il centralino dello Studio Riva?»</p>
         <p>Per apparecchi e installazione <strong>A chiede 2.400 €</strong>. B scrive «<strong>2.550 €</strong>, inclusa l’installazione di sabato 13 giugno».</p>
         <fieldset class="experiment">
-          <legend>Apri uno dei due preventivi di A</legend>
+          <legend>Il sabato è compreso? Confronta le due offerte di A.</legend>
           <label><input type="radio" name="versione" value="prima" aria-describedby="first-quote" checked> 6 maggio</label>
           <label><input type="radio" name="versione" value="seconda" aria-describedby="second-quote"> 11 maggio</label>
           <div>
@@ -112,8 +113,9 @@
       </div>
       <article id="appunti" aria-labelledby="title-appunti">
         <p class="kicker" id="caption-appunti">Prova locale · Dati di fantasia</p>
-        <h3 id="title-appunti">Sara è in ferie. Il problema si ripresenta.</h3>
-        <p>In magazzino la stampante salta un’etichetta dopo ogni codice a barre. Il mese scorso Sara ha risolto lo stesso problema in un’altra sede. Ha chiesto a ChatGPT di salvare le prove nello spazio del team su CZero.</p>
+        <h3 id="title-appunti">Una soluzione, due assistenti</h3>
+        <p>Se la soluzione resta nella tua chat, un collega rischia di rifare tutte le prove. Chiedi al tuo assistente di salvarla nello spazio del team su CZero. Chi ha accesso potrà ritrovarla anche con un altro assistente.</p>
+        <p>In magazzino la stampante salta un’etichetta dopo ogni codice a barre. Sara è in ferie, ma il mese scorso ha risolto lo stesso problema e ha chiesto a ChatGPT di salvare il rapporto.</p>
         <p class="exchange"><strong>Luca chiede a Claude</strong> «Come abbiamo risolto il problema delle etichette saltate? Da dove comincio?»</p>
         <div class="experiment">
           <label><input type="checkbox" id="consenso" aria-controls="risposta" aria-describedby="risposta"> Dai a Claude accesso agli appunti del team</label>
@@ -137,9 +139,10 @@
         </div>
       </div>
       <article id="spazi" aria-labelledby="title-spazi">
-        <p class="kicker" id="caption-spazi">Esempio · Spazi riservati</p>
-        <h3 id="title-spazi">Chi può vedere il prezzo concordato?</h3>
-        <p>Un cliente chiede di sostituire una stampante. Tre agenti seguono la richiesta. Ognuno può consultare uno spazio diverso in CZero.</p>
+        <p class="kicker" id="caption-spazi">Controllo degli accessi</p>
+        <h3 id="title-spazi">Cosa può leggere ogni agente?</h3>
+        <p>Ospiti CZero sui tuoi server. Dividi i documenti in spazi e scegli quali persone e agenti possono leggerli o modificarli. Chi legge uno spazio vede tutto quello che contiene.</p>
+        <p>Immagina che un cliente chieda di sostituire una stampante. Tre agenti seguono la richiesta. <strong>Quale può vedere il prezzo concordato?</strong></p>
         <dl class="facts">
           <dt>Assistente per i clienti</dt>
           <dd>Legge le condizioni di reso pubblicate e le risposte alle domande frequenti. Può spiegare come chiedere la sostituzione.</dd>
@@ -150,7 +153,7 @@
         </dl>
         <details>
           <summary>Come funzionano i permessi?</summary>
-          <p>Chi può leggere uno spazio ne vede tutto il contenuto. Tieni i contratti separati dalle informazioni pubbliche. L’accesso dipende dal ruolo della persona, dallo spazio e dai permessi concessi alla connessione. Gli amministratori possono accedere a tutti gli spazi.</p>
+          <p>Tieni i contratti in uno spazio separato. L’accesso dipende dal ruolo della persona, dallo spazio e dai permessi della connessione. Gli amministratori possono accedere a tutti gli spazi.</p>
           <p>Se usi un assistente esterno, i brani che recupera possono arrivare al fornitore del modello.</p>
         </details>
         <a class="source" href="https://github.com/Stell0/ns8-czero/blob/main/docs/workspace-access.md" target="_blank" rel="noopener noreferrer">Permessi degli spazi<svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (nuova scheda)</span></a>
@@ -167,9 +170,10 @@
         </div>
       </div>
       <article id="architettura" aria-labelledby="title-architettura">
-        <p class="kicker" id="caption-architettura">Agentic RAG · Esempio</p>
-        <h3 id="title-architettura">La garanzia copre questa riparazione?</h3>
-        <p>Un agente di assistenza e un’app per le riparazioni consultano gli stessi manuali e le stesse garanzie. Collegali a CZero per riusare lo stesso sistema di ricerca.</p>
+        <p class="kicker" id="caption-architettura">Agentic RAG</p>
+        <h3 id="title-architettura">Un solo motore di ricerca per app e agenti</h3>
+        <p>Costruire un sistema RAG per ogni app significa ripetere lo stesso lavoro. Collega app e agenti a CZero via MCP o REST. CZero verifica i permessi, cerca nei documenti e restituisce i passaggi da citare.</p>
+        <p>L’agente decide cosa cercare in base a ciò che trova. Ecco come risponde alla domanda «La garanzia copre questa riparazione?»</p>
         <ol class="timeline">
           <li><strong>Identifica il modello</strong><span>L’agente cerca il numero di serie negli spazi a cui ha accesso. Nel Knowledge Graph trova il collegamento tra il modello e la sua garanzia.</span></li>
           <li><strong>Controlla le condizioni</strong><span>Da una pagina della LLM Wiki l’agente segue il rimando al documento di garanzia e legge le esclusioni.</span></li>
@@ -196,9 +200,10 @@
         </div>
       </div>
       <article id="ricerca" aria-labelledby="title-ricerca">
-        <p class="kicker" id="caption-ricerca">Simulazione · Analisi della concorrenza</p>
-        <h3 id="title-ricerca">Cosa è cambiato in tua assenza?</h3>
-        <p class="exchange"><strong>Ogni giorno alle 6</strong> «Controlla i prezzi e le note di rilascio dei concorrenti. Salva le novità nella LLM Wiki con le fonti. Il venerdì prepara un riepilogo della settimana.»</p>
+        <p class="kicker" id="caption-ricerca">Ricerca programmata</p>
+        <h3 id="title-ricerca">Come tieni aggiornata la Wiki?</h3>
+        <p>Scegli le fonti che CZero deve importare in automatico. Programma il tuo agente perché cerchi le novità, le confronti con ciò che sai già e aggiorni la LLM Wiki con i riferimenti. Puoi leggere il report o approfondire con il tuo assistente.</p>
+        <p class="exchange"><strong>Simulazione · Ogni giorno alle 6</strong> «Controlla i prezzi e le note di rilascio dei concorrenti. Salva le novità nella Wiki con le fonti. Il venerdì riassumi la settimana.»</p>
         <ol class="timeline">
           <li><strong>Lunedì</strong><span>CZero importa un annuncio della concorrenza. Il tuo agente registra nella Wiki un nuovo piano per i team e inserisce il link alla fonte.</span></li>
           <li><strong>Martedì</strong><span>L’agente controlla il listino. Il piano include cinque utenti, ma solo con il contratto annuale. Aggiunge la condizione alla Wiki.</span></li>
@@ -226,21 +231,22 @@
         </div>
       </div>
       <article id="hosting" aria-labelledby="title-hosting">
-        <p class="kicker" id="caption-hosting">Esempio · Report di assistenza</p>
-        <h3 id="title-hosting">Da uno script a un servizio per il team</h3>
-        <p>Ogni mattina il tuo agente esamina le richieste di assistenza. Ora il team conta sui suoi report. Chi può leggerli? Come ti accorgi se il processo si blocca? Puoi recuperare i report del mese scorso?</p>
+        <p class="kicker" id="caption-hosting">Hosting degli agenti</p>
+        <h3 id="title-hosting">Lascia a CZero la parte noiosa</h3>
+        <p>Costruire un agente è divertente. Metterlo in produzione può diventare un incubo. Dove lo fai girare? Chi può usarlo? Se si ferma di notte, come te ne accorgi? E se perdi i dati?</p>
+        <p>Ospita il tuo agente su CZero. Puoi affidare a CZero autenticazione, monitoraggio e backup e tornare a migliorare il tuo agente.</p>
         <dl class="facts">
-          <dt>Decidi chi può accedere</dt>
-          <dd>Distribuisci su CZero un container con l’agente e la sua interfaccia web. Usa gli account e i permessi di CZero per dare accesso al team di assistenza.</dd>
-          <dt>Se manca un report</dt>
-          <dd>Controlla lo stato del servizio nel pannello di monitoraggio e consulta i log per capire dove si è fermato.</dd>
-          <dt>Recupera i report</dt>
-          <dd>Salva i report nel volume persistente dell’app. Pianifica i backup del servizio e prova il ripristino.</dd>
+          <dt>Hosting e accessi</dt>
+          <dd>Metti l’agente e la sua interfaccia in un container. CZero lo esegue sul tuo server. Usa gli account e i permessi di CZero per decidere chi può accedere ai dati.</dd>
+          <dt>Monitoraggio</dt>
+          <dd>Dal pannello vedi se l’agente è in funzione. Se si blocca, consulta i log per capire cosa è successo.</dd>
+          <dt>Backup e ripristino</dt>
+          <dd>Salva i dati nel volume persistente del container. Includilo nei backup programmati e prova il ripristino prima di affidare il servizio al team.</dd>
         </dl>
         <details>
-          <summary>Che cosa devo preparare?</summary>
-          <p>Fornisci l’agente, il collegamento al modello e l’interfaccia per il tuo lavoro. CZero supporta l’hosting in container, i controlli sullo stato del servizio e l’integrazione con backup e monitoraggio.</p>
-          <p>Puoi anche collegare a CZero un assistente esterno che continua a funzionare sulla tua infrastruttura.</p>
+          <summary>Cosa resta da fare a me?</summary>
+          <p>Fornisci l’agente, la sua interfaccia e il collegamento al modello. Per l’hosting in container, configura gli accessi, i controlli sul servizio e la frequenza dei backup.</p>
+          <p>Se usi un assistente esterno puoi lasciarlo dove gira già e collegarlo ai dati di CZero.</p>
         </details>
         <a class="source" href="https://github.com/Stell0/ns8-czero/blob/main/docs/custom-applications.md" target="_blank" rel="noopener noreferrer">Guida all’hosting in container<svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (nuova scheda)</span></a>
         <a class="return" href="#ai">Torna alla sezione Hosting degli agenti</a>
@@ -257,32 +263,31 @@
           <span aria-live="polite" aria-atomic="true"></span>
         </div>
         <div class="actions">
-          <a class="cta" href="https://github.com/Stell0/ns8-czero/fork" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" class="i-github"><use href="#github"/></svg>Fork su GitHub<svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (nuova scheda)</span></a>
-          <a class="docs" href="#app"><span>Guida al fork</span><span class="short">Guida</span><svg aria-hidden="true" class="i-arrow"><use href="#arrow"/></svg></a>
+          <a class="cta" href="#app">Guida al fork<svg aria-hidden="true" class="i-arrow"><use href="#arrow"/></svg></a>
+          <a class="fork" href="https://github.com/Stell0/ns8-czero/fork" target="_blank" rel="noopener noreferrer"><span>Fork su GitHub</span><span class="short" aria-hidden="true">Fork</span><svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (nuova scheda)</span></a>
         </div>
       </div>
       <article id="app" aria-labelledby="title-app">
-        <p class="kicker" id="caption-app">Sviluppo · Esempio</p>
-        <h3 id="title-app">Da quale funzione inizieresti?</h3>
-        <p>Dodici tecnici hanno bisogno di un’app per i collaudi. Fai un fork di CZero e affida il primo compito al tuo assistente di programmazione.</p>
-        <p class="exchange">“Trasforma gli appunti in un verbale di collaudo. Confronta le misure con il manuale del macchinario e segnala i valori fuori tolleranza.”</p>
+        <p class="kicker" id="caption-app">Guida al fork</p>
+        <h3 id="title-app">Parti da ciò che rende unica la tua app</h3>
+        <p>Il bello del vibe coding è vedere la tua idea prendere forma. Poi devi gestire gli accessi, configurare il database e far funzionare la ricerca nei documenti. Quanto tempo ti resta per la tua app?</p>
+        <p>Con un fork di CZero hai già un’interfaccia web, utenti e permessi, un database PostgreSQL e Agentic RAG. Puoi dedicare il primo prompt alla funzione che hai in mente.</p>
         <dl class="facts">
-          <dt>Cosa trovi nel fork</dt>
-          <dd>Hai già interfaccia web, autenticazione, permessi e Agentic RAG. Usa gli spazi per separare i dati dei clienti e dare all’agente accesso ai manuali condivisi.</dd>
-          <dt>Cosa sviluppi</dt>
-          <dd>Disegna la scheda di collaudo e verifica come si comporta l’agente quando manca una misura. Usa <code>AGENTS.md</code> e i test automatici del repository come guida.</dd>
-          <dt>Prima del lancio</dt>
-          <dd>Configura server, monitoraggio e backup. Verifica gli accessi ai dati dei clienti e prova a ripristinare un verbale.</dd>
-          <dt>Ti serve solo il Core Python?</dt>
-          <dd>Prova l’esempio indipendente per riusare la gestione dei dati e dei permessi nella tua applicazione.</dd>
+          <dt>Crea il tuo fork</dt>
+          <dd>Crea il fork su GitHub. Copia dal tuo fork l’indirizzo per clonarlo e segui la guida allo sviluppo per avviare l’app in locale.</dd>
+          <dt>Sviluppa la tua idea</dt>
+          <dd>Chiedi al tuo assistente di leggere <code>AGENTS.md</code>. Descrivi cosa vuoi far fare agli utenti. Personalizza le schermate e le regole della tua app.</dd>
+          <dt>Verifica ogni modifica</dt>
+          <dd>Nel fork trovi test automatici e flussi di integrazione continua (CI). Attiva i flussi su GitHub e aggiungi i test per le nuove funzioni.</dd>
         </dl>
         <details>
           <summary>Come porti gli aggiornamenti nel tuo progetto?</summary>
-          <p>Nell’esempio puoi vedere in anteprima le modifiche ai file che hai registrato per la sincronizzazione. Quando applichi l’aggiornamento, lo strumento lascia intatti quelli personalizzati e li segnala con <code>needs_review</code>.</p>
+          <p>Lo strumento di sincronizzazione del Core mostra le modifiche ai file registrati. Quando applichi l’aggiornamento, lascia intatti quelli personalizzati e li segnala con <code>needs_review</code>.</p>
           <p>Decidi quali modifiche accogliere, controlla le migrazioni ed esegui i test prima di integrare una nuova versione del Core.</p>
         </details>
         <a class="source" href="https://github.com/Stell0/ns8-czero/blob/main/docs/development.md" target="_blank" rel="noopener noreferrer">Guida allo sviluppo<svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (nuova scheda)</span></a>
-        <a class="source" href="https://github.com/Stell0/ns8-czero/tree/main/examples/fork" target="_blank" rel="noopener noreferrer">Apri l’esempio di fork<svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (nuova scheda)</span></a>
+        <a class="source" href="https://github.com/Stell0/ns8-czero/tree/main/examples/fork" target="_blank" rel="noopener noreferrer">Usare solo il Core Python<svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (nuova scheda)</span></a>
+        <a class="source" href="https://github.com/Stell0/ns8-czero/fork" target="_blank" rel="noopener noreferrer">Fork su GitHub<svg aria-hidden="true" class="i-exit"><use href="#exit"/></svg><span class="sr"> (nuova scheda)</span></a>
         <a class="return" href="#sviluppatori">Torna alla sezione Sviluppatori</a>
       </article>
     </section>
