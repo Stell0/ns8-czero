@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en" dir="ltr" class="docs-wrapper plugin-docs plugin-id-default docs-version-current docs-doc-page docs-doc-id-ci-policy" data-has-hydrated="false">
+<head>
+<meta charset="UTF-8">
+<meta name="generator" content="Docusaurus v3.10.2">
+<title data-rh="true">Development feedback, merge acceptance and deployment acceptance | C0 Documentation</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://stell0.github.io/ns8-czero/docs/ci-policy/"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="Development feedback, merge acceptance and deployment acceptance | C0 Documentation"><meta data-rh="true" name="description" content="C0 validation classifies the complete Git"><meta data-rh="true" property="og:description" content="C0 validation classifies the complete Git"><link data-rh="true" rel="icon" href="https://stell0.github.io/ns8-czero/ice.svg"><link data-rh="true" rel="canonical" href="https://stell0.github.io/ns8-czero/docs/ci-policy/"><link data-rh="true" rel="alternate" href="https://stell0.github.io/ns8-czero/docs/ci-policy/" hreflang="en"><link data-rh="true" rel="alternate" href="https://stell0.github.io/ns8-czero/docs/ci-policy/" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Development feedback, merge acceptance and deployment acceptance","item":"https://stell0.github.io/ns8-czero/docs/ci-policy"}]}</script><link rel="stylesheet" href="/ns8-czero/docs/assets/css/styles.eca06c5f.css">
+<script src="/ns8-czero/docs/assets/js/runtime~main.da110451.js" defer="defer"></script>
+<script src="/ns8-czero/docs/assets/js/main.4f3a5ac4.js" defer="defer"></script>
+</head>
+<body>
+<svg style="display: none;"><defs>
+<symbol id="theme-svg-external-link" viewBox="0 0 24 24"><path fill="currentColor" d="M21 13v10h-21v-19h12v2h-10v15h17v-8h2zm3-12h-10.988l4.035 4-6.977 7.07 2.828 2.828 6.977-7.07 4.125 4.172v-11z"/></symbol>
+</defs></svg>
+<script>!function(){var t=function(){try{return new URLSearchParams(window.location.search).get("docusaurus-theme")}catch(t){}}()||function(){try{return window.localStorage.getItem("theme")}catch(t){}}();document.documentElement.setAttribute("data-theme",t||"light"),document.documentElement.setAttribute("data-theme-choice",t||"light")}(),function(){try{const c=new URLSearchParams(window.location.search).entries();for(var[t,e]of c)if(t.startsWith("docusaurus-data-")){var a=t.replace("docusaurus-data-","data-");document.documentElement.setAttribute(a,e)}}catch(t){}}()</script><div id="__docusaurus"><div role="region" aria-label="Skip to main content"><a class="skipToContent_fXgn" href="#__docusaurus_skipToContent_fallback">Skip to main content</a></div><nav aria-label="Main" class="theme-layout-navbar navbar navbar--fixed-top"><div class="navbar__inner"><div class="theme-layout-navbar-left navbar__items"><button aria-label="Toggle navigation bar" aria-expanded="false" class="navbar__toggle clean-btn" type="button"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path stroke="currentColor" stroke-linecap="round" stroke-miterlimit="10" stroke-width="2" d="M4 7h22M4 15h22M4 23h22"></path></svg></button><a class="navbar__brand" href="/ns8-czero/docs/"><b class="navbar__title text--truncate">C0 Documentation</b></a><a href="https://stell0.github.io/ns8-czero/" target="_blank" rel="noopener noreferrer" class="navbar__item navbar__link">C0 home<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a></div><div class="theme-layout-navbar-right navbar__items navbar__items--right"><a href="https://github.com/Stell0/ns8-czero" target="_blank" rel="noopener noreferrer" class="navbar__item navbar__link">GitHub<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a><div class="toggle_vylO colorModeToggle_DEke"><button class="clean-btn toggleButton_gllP toggleButtonDisabled_aARS" type="button" disabled="" title="system mode" aria-label="Switch between dark and light mode (currently system mode)"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP lightToggleIcon_pyhR"><path fill="currentColor" d="M12,9c1.65,0,3,1.35,3,3s-1.35,3-3,3s-3-1.35-3-3S10.35,9,12,9 M12,7c-2.76,0-5,2.24-5,5s2.24,5,5,5s5-2.24,5-5 S14.76,7,12,7L12,7z M2,13l2,0c0.55,0,1-0.45,1-1s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S1.45,13,2,13z M20,13l2,0c0.55,0,1-0.45,1-1 s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S19.45,13,20,13z M11,2v2c0,0.55,0.45,1,1,1s1-0.45,1-1V2c0-0.55-0.45-1-1-1S11,1.45,11,2z M11,20v2c0,0.55,0.45,1,1,1s1-0.45,1-1v-2c0-0.55-0.45-1-1-1C11.45,19,11,19.45,11,20z M5.99,4.58c-0.39-0.39-1.03-0.39-1.41,0 c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0s0.39-1.03,0-1.41L5.99,4.58z M18.36,16.95 c-0.39-0.39-1.03-0.39-1.41,0c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0c0.39-0.39,0.39-1.03,0-1.41 L18.36,16.95z M19.42,5.99c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06c-0.39,0.39-0.39,1.03,0,1.41 s1.03,0.39,1.41,0L19.42,5.99z M7.05,18.36c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06 c-0.39,0.39-0.39,1.03,0,1.41s1.03,0.39,1.41,0L7.05,18.36z"></path></svg><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP darkToggleIcon_wfgR"><path fill="currentColor" d="M9.37,5.51C9.19,6.15,9.1,6.82,9.1,7.5c0,4.08,3.32,7.4,7.4,7.4c0.68,0,1.35-0.09,1.99-0.27C17.45,17.19,14.93,19,12,19 c-3.86,0-7-3.14-7-7C5,9.07,6.81,6.55,9.37,5.51z M12,3c-4.97,0-9,4.03-9,9s4.03,9,9,9s9-4.03,9-9c0-0.46-0.04-0.92-0.1-1.36 c-0.98,1.37-2.58,2.26-4.4,2.26c-2.98,0-5.4-2.42-5.4-5.4c0-1.81,0.89-3.42,2.26-4.4C12.92,3.04,12.46,3,12,3L12,3z"></path></svg><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP systemToggleIcon_QzmC"><path fill="currentColor" d="m12 21c4.971 0 9-4.029 9-9s-4.029-9-9-9-9 4.029-9 9 4.029 9 9 9zm4.95-13.95c1.313 1.313 2.05 3.093 2.05 4.95s-0.738 3.637-2.05 4.95c-1.313 1.313-3.093 2.05-4.95 2.05v-14c1.857 0 3.637 0.737 4.95 2.05z"></path></svg></button></div><div class="navbarSearchContainer_Bca1"><div class="navbar__search searchBarContainer_NW3z" dir="ltr"><svg aria-hidden="true" class="searchIcon_T3tP" focusable="false" viewBox="0 0 16 16"><path fill="currentColor" d="M6.02945 10.20327a4.17382 4.17382 0 1 1 4.17382-4.17382 4.15609 4.15609 0 0 1-4.17382 4.17382Zm9.69195 4.2199-4.8225-4.82338A5.88021 5.88021 0 0 0 12.058 6.02856 6.00467 6.00467 0 1 0 9.59979 10.8989l4.82338 4.82338a.89729.89729 0 0 0 1.29912 0 .89749.89749 0 0 0-.00087-1.29909Z"></path></svg><input placeholder="Search" aria-label="Search" class="navbar__search-input searchInput_YFbd" value=""><div class="loadingRing_RJI3 searchBarLoadingRing_YnHq"><div></div><div></div><div></div><div></div></div></div></div></div></div><div role="presentation" class="navbar-sidebar__backdrop"></div></nav><div id="__docusaurus_skipToContent_fallback" class="theme-layout-main main-wrapper mainWrapper_z2l0"><div class="docsWrapper_hBAB"><button aria-label="Scroll back to top" class="clean-btn theme-back-to-top-button backToTopButton_sjWU" type="button"></button><div class="docRoot_UBD9"><aside class="theme-doc-sidebar-container docSidebarContainer_YfHR"><div class="sidebarViewport_aRkj"><div class="sidebar_njMd"><nav aria-label="Docs sidebar" class="menu thin-scrollbar menu_SIkG"><ul class="theme-doc-sidebar-menu menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-1 menu__list-item"><a class="menu__link" href="/ns8-czero/docs/"><span class="linkLabel_WmDU">Start here</span></a></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="true" href="/ns8-czero/docs/user-guide/"><span class="categoryLinkLabel_W154">Use C0</span></a></div><ul class="menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/user-guide/"><span class="linkLabel_WmDU">Using C0 knowledge</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/full-documents/"><span class="linkLabel_WmDU">Complete current source documents</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/structured-tables/"><span class="linkLabel_WmDU">Generic structured tables</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/llm-wiki/"><span class="linkLabel_WmDU">Create and maintain an LLM Wiki</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/wiki-maintenance/"><span class="linkLabel_WmDU">Recurring LLM Wiki maintenance</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/automatic-sources/"><span class="linkLabel_WmDU">Automatic sources</span></a></li></ul></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="true" href="/ns8-czero/docs/byoa/"><span class="categoryLinkLabel_W154">Connect an assistant</span></a></div><ul class="menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/byoa/"><span class="linkLabel_WmDU">Connect an AI assistant to C0</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/chatgpt/"><span class="linkLabel_WmDU">Connect ChatGPT to C0</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/plugin/"><span class="linkLabel_WmDU">Package C0 workflows for ChatGPT web</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/api-keys/"><span class="linkLabel_WmDU">Personal API keys</span></a></li></ul></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/administration/"><span class="categoryLinkLabel_W154">Install and administer</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/projects/"><span class="categoryLinkLabel_W154">Run a research project</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret menu__link--active" role="button" aria-expanded="true" href="/ns8-czero/docs/development/"><span class="categoryLinkLabel_W154">Develop with C0</span></a></div><ul class="menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/development/"><span class="linkLabel_WmDU">Develop and maintain C0</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/architecture/"><span class="linkLabel_WmDU">C0 architecture and knowledge flow</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/reference/"><span class="linkLabel_WmDU">Interfaces and supported boundaries</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/vue-website/"><span class="linkLabel_WmDU">Vue website implementation contract</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link menu__link--active" aria-current="page" tabindex="0" href="/ns8-czero/docs/ci-policy/"><span class="linkLabel_WmDU">Development feedback, merge acceptance and deployment acceptance</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/release-readiness/"><span class="linkLabel_WmDU">Documentation and plugin release checklist</span></a></li></ul></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/retrieval-benchmark/"><span class="categoryLinkLabel_W154">Evaluate retrieval</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/documentation-review/"><span class="categoryLinkLabel_W154">Plans and historical records</span></a></div></li></ul></nav></div></div></aside><main class="docMainContainer_TBSr"><div class="container padding-top--md padding-bottom--lg"><div class="row"><div class="col docItemCol_VOVn"><div class="docItemContainer_Djhp"><article><nav class="theme-doc-breadcrumbs breadcrumbsContainer_Z_bl" aria-label="Breadcrumbs"><ul class="breadcrumbs"><li class="breadcrumbs__item"><a aria-label="Home page" class="breadcrumbs__link" href="/ns8-czero/docs/"><svg viewBox="0 0 24 24" class="breadcrumbHomeIcon_YNFT"><path d="M10 19v-5h4v5c0 .55.45 1 1 1h3c.55 0 1-.45 1-1v-7h1.7c.46 0 .68-.57.33-.87L12.67 3.6c-.38-.34-.96-.34-1.34 0l-8.36 7.53c-.34.3-.13.87.33.87H5v7c0 .55.45 1 1 1h3c.55 0 1-.45 1-1z" fill="currentColor"></path></svg></a></li><li class="breadcrumbs__item"><span class="breadcrumbs__link">Develop with C0</span></li><li class="breadcrumbs__item breadcrumbs__item--active"><span class="breadcrumbs__link">Development feedback, merge acceptance and deployment acceptance</span></li></ul></nav><div class="tocCollapsible_ETCw theme-doc-toc-mobile tocMobile_ITEo"><button type="button" class="clean-btn tocCollapsibleButton_TO0P">On this page</button></div><div class="theme-doc-markdown markdown"><header><h1>Development feedback, merge acceptance and deployment acceptance</h1></header>
+<p><a href="https://github.com/Stell0/ns8-czero/blob/main/.github/workflows/validate.yml" target="_blank" rel="noopener noreferrer" class="">C0 validation</a> classifies the complete Git
+diff, including deleted files, both sides of renames and file modes. C0 permits
+agent review and automatic regular merges; a separate human approval is not
+mandatory. Required checks, current-source validation and branch protection
+remain mandatory. This policy supersedes the earlier policy requiring native tests for every ready
+PR recorded in the historical evidence below.</p>
+<p>Push validation and testing-release publication use the same event diff base.
+A newly created ref uses the empty tree. Other pushes use the previous ref
+commit. Missing or malformed push base metadata stops validation.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="developer-documentation-classification">Developer documentation classification<a href="#developer-documentation-classification" class="hash-link" aria-label="Direct link to Developer documentation classification" title="Direct link to Developer documentation classification" translate="no">​</a></h2>
+<p>The closed documentation allowlist includes the PR template, shared developer
+reference and the named repository skills. Packaged end-user skills remain
+runtime inputs and require full acceptance. Documentation checks validate links,
+skill discovery metadata and generated standalone-fork references.</p>
+<p>A modified <code>c0-upstream.json</code> qualifies only when its metadata and existing entries
+are unchanged and its sole semantic change adds allowlisted documentation paths
+with null mode/hash, verified absent at the immutable registry baseline. Missing
+baseline objects, malformed/duplicate entries, other additions, removals, changed
+hashes/modes or unrelated changes require full acceptance. The checker and merge
+gate independently reclassify the committed diff; a declaration is insufficient.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="development-feedback">Development feedback<a href="#development-feedback" class="hash-link" aria-label="Direct link to Development feedback" title="Direct link to Development feedback" translate="no">​</a></h2>
+<p>The Debian native VM uses the dated official image selected in
+<code>.github/workflows/test-module.yml</code>, verified against its published SHA512SUMS by
+the shared runner. Update that pin with a reachable official image and checksum,
+then require both native suites. The floating <code>latest</code> directory can temporarily
+omit the genericcloud image during publication; do not skip native acceptance.</p>
+<p>In the validation workflow, the Rocky native job runs Robot browser tests through
+<a href="https://github.com/Stell0/ns8-czero/blob/main/tests/run-native-browser.sh" target="_blank" rel="noopener noreferrer" class=""><code>tests/run-native-browser.sh</code></a>. GitHub Actions
+retains the native test output artifacts. PR screenshot comments and pushes to
+the <code>ci-screenshots</code> branch are disabled in validation runs. Standalone native
+dispatch uses the shared runner so it can still test a source that predates
+the wrapper.</p>
+<p>Every PR receives automatic fast checks. Reviewed Git-only documentation uses
+the explicit <code>DOCS</code> allowlist: UTF-8, conflict markers, diff/local-link checks and
+policy regressions. Runtime PRs prioritize speed: application/template, Core and tooling unit
+cases, Node controllers, schemas, shell syntax and Robot dry runs. Fast jobs
+start no PostgreSQL service, browser or extraction worker; real database,
+HTTP/MCP, browser and packaging checks belong to full acceptance.
+Changed native Vue assets also build with the frozen Yarn lock. The fast runner rejects an expanded or altered selection rather than silently
+running the entire integration/packaging suite.</p>
+<p>Review the complete diff and affected behavior before enabling auto-merge. This
+review may be performed by the contributing agent; no human-review label or
+approval count is required. Never assign an unsolicited reviewer. Draft PRs
+receive checks but cannot pass the merge gate.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="merge-acceptance">Merge acceptance<a href="#merge-acceptance" class="hash-link" aria-label="Direct link to Merge acceptance" title="Direct link to Merge acceptance" translate="no">​</a></h2>
+<p>The classifier&#x27;s conservative presentation allowlist makes native acceptance
+optional for modifications to <code>app/frontend/src/style.css</code> and native CSS/SCSS
+assets, plus their browser/controller tests. Vue components contain executable
+code and require native acceptance even when an edit appears presentational.
+New/deleted/renamed presentation files and mode changes broaden validation.
+Changed script/form/identity wiring, hidden guards and CSS resource imports
+also require native acceptance, even inside an allowlisted presentation file.
+Authentication/account/admin pages, application JavaScript, third-party assets,
+installation/configuration/backup/restore, containers, migrations, Core,
+dependencies/locks, CI/policy code and unknown paths require full native
+acceptance automatically, when ready for review. Draft runtime PRs receive fast checks and cannot pass
+the merge gate; ready-for-review events require full acceptance for sensitive changes. Mixed diffs retain the highest
+risk; renaming a sensitive file cannot hide its original path.</p>
+<p><code>fast</code> runtime merge acceptance is limited to reviewed low-risk presentation changes
+and requires the automatic fast job. A sensitive draft can run fast feedback, but
+that result cannot authorize merge even if the PR subsequently becomes ready. <code>full</code> acceptance
+requires that job <strong>and</strong> all Python/PostgreSQL/packaging cases, released-Core
+compatibility, image/license/parser audits, five scan/SBOM pairs, immutable image
+identity checks, Debian genuine-predecessor upgrade, Rocky installation and all
+eight native browser/privacy workflows. The existing interactive-Playwright and
+CPU-quota waivers are unchanged. Database skips do not establish a pass.
+Installed wheel and source probes must report every expected marker for the
+selected stage as a JSON boolean true.</p>
+<p>The always-scheduled <strong>C0 merge gate</strong> reclassifies the actual source/base/diff,
+checks current PR head/base/readiness and requires every selected job to finish
+successfully. Missing, skipped, cancelled, failed or started required jobs cannot
+pass. Its version-2 proof records <code>native_required</code>, the classification reason,
+selected mode and actual image/native verification. A fast proof explicitly
+lacks native/image acceptance. Frozen version-1 full and documentation proofs
+remain verifiable; legacy scoped feedback never becomes merge acceptance.</p>
+<p>The artifact audit reads native job logs in memory and uploads only the
+structured <code>native-acceptance.json</code> to <code>acceptance-artifact-audit</code>. A failed
+audit records its stage, error type and check location without evidence excerpts.</p>
+<p>Before a direct merge, verify the exact current reviewed source:</p>
+<div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#bfc7d5"><span class="token plain">python scripts/verify-promotion.py --source &lt;full-head-sha&gt; --pr &lt;number&gt;</span><br></div></code></pre></div></div>
+<p>This verifies the source-bound proof and requires a complete job listing with
+exactly one completed, successful <strong>C0 merge gate</strong>. If a candidate proof is
+unavailable or fails verification, the verifier checks other successful runs
+for the same source and reports the rejected run IDs and reasons. Errors
+listing runs, fetching Git history or requesting job data fail the command.
+Agent diff review is not described as independent human review. Retain strict
+up-to-date branch protection, the Actions-owned <code>C0 merge gate</code>, administrator
+enforcement and the existing bans on force pushes/deletions. No merge queue or privileged
+<code>pull_request_target</code> workflow is introduced.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="main-manual-runs-and-releases">Main, manual runs and releases<a href="#main-manual-runs-and-releases" class="hash-link" aria-label="Direct link to Main, manual runs and releases" title="Direct link to Main, manual runs and releases" translate="no">​</a></h2>
+<p>After reviewing the exact head, enable GitHub native auto-merge for a ready PR:</p>
+<div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#bfc7d5"><span class="token plain">gh pr merge &lt;number&gt; --auto --merge --match-head-commit &lt;full-head-sha&gt;</span><br></div></code></pre></div></div>
+<p>The repository enables auto-merge and regular merge commits. GitHub waits for
+required checks and an up-to-date branch; do not use an admin bypass. Review a
+changed head/base again and retain frozen candidates when a new rebased candidate
+is needed. Do not squash or rewrite accepted commits. No general-purpose bot
+merges arbitrary unreviewed PRs or executes fork code with privileged events.
+See <a href="https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/automatically-merging-a-pull-request" target="_blank" rel="noopener noreferrer" class="">GitHub auto-merge</a>
+and the <a href="https://cli.github.com/manual/gh_pr_merge" target="_blank" rel="noopener noreferrer" class="">CLI head guard</a>.</p>
+<p>Main uses the same risk classification. Request full Debian/Rocky acceptance for
+any exact source, including a reviewed low-risk UI change, with <code>validate.yml</code>:</p>
+<div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#bfc7d5"><span class="token plain">gh workflow run validate.yml --ref &lt;exact-branch-or-tag&gt; -f pr_number=&lt;number&gt;</span><br></div></code></pre></div></div>
+<p>Omit <code>pr_number</code> for a main/tag source. Manual dispatch always selects <code>full</code>;
+module release tags also force <code>full</code>, regardless of the diff. There is no switch
+that disables native acceptance for a sensitive change. Existing full/native
+runs, including the frozen Nebula acceptance, are never cancelled or replaced.
+Only proven obsolete legacy development/documentation feedback may be retired;
+fast jobs participating in full acceptance have no cancelling concurrency group.</p>
+<p>Canonical <code>main</code>/<code>latest</code> publication requires full exact-source native acceptance
+and promotes immutable candidates without rebuilding. Canonical jobs queue by
+destination. The two moving aliases share one queue, and each manual module
+version has its own queue. The publisher reads the current ref and existing
+version aliases after entering its queue. Git release tag names <code>main</code> and
+<code>latest</code> are reserved for the moving aliases. Validation runs independently.
+Drain runs that can still publish moving aliases under the previous workflow
+before relying on the queue. Reruns and manual tags on historical sources use
+their original workflow. Serialize historical publications for the same tag
+if those sources predate the queue.</p>
+<p>Release-relevant merges on the original C0 repository run full acceptance on
+<code>main</code>, even when the PR qualified for fast presentation checks. Reviewed
+documentation, tests and the release workflow itself do not create testing
+releases.</p>
+<p>The testing publisher creates the next numbered NS8 prerelease after full
+acceptance. It reserves the Git tag on the accepted source, verifies the module,
+app and PostgreSQL image aliases, and publishes the GitHub prerelease. Core
+library tags never affect NS8 version numbering. Manual validation and fork
+runs cannot create automatic releases. If a newer testing release has already
+covered an older merge, the older run does not publish another version. Retry
+failed publication jobs from the original run to reuse the reserved build attempt.
+An older accepted run skips the moving aliases if a newer runtime is already on
+<code>main</code> or if a fully accepted documentation descendant has started promoting
+its aliases. Its numbered release still uses its own tested images.</p>
+<p>Core/module releases retain their full proof, immutable source/artifact and
+consumer gates. Registry-dependent native checks need an authorized repository
+branch; never copy privileged credentials into fork secrets. Both internal and
+external contributions follow this risk policy, with no blanket native mandate
+for Git-only documents or allowlisted presentation changes.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="deployment-and-milestones">Deployment and milestones<a href="#deployment-and-milestones" class="hash-link" aria-label="Direct link to Deployment and milestones" title="Direct link to Deployment and milestones" translate="no">​</a></h2>
+<p>Merge eligibility is not production/deployment acceptance. Core/module release
+publication and production deployment require the actual full proof:</p>
+<div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#bfc7d5"><span class="token plain">python scripts/verify-promotion.py --source &lt;exact-source-sha&gt; --full</span><br></div></code></pre></div></div>
+<p>Fast or documentation-only proof is rejected by <code>--full</code>. Preserve actual image,
+source, native/privacy/scan evidence and required live authorization. Dedicated
+updates still require supported C0-only backup/integrity, frozen genuine
+predecessor identities, readiness, data/OAuth/settings/files/jobs/schedules and
+unrelated-module preservation, live client workflows, restart and bounded
+positive-control root journald privacy checks. Destructive recovery stays
+disposable. A Git-only closeout does not replace runtime evidence or an installed
+baseline. Keep failed evidence outside Git and public identities sanitized.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="executed-evidence-and-limits">Executed evidence and limits<a href="#executed-evidence-and-limits" class="hash-link" aria-label="Direct link to Executed evidence and limits" title="Direct link to Executed evidence and limits" translate="no">​</a></h2>
+<p>The policy is merged through <a href="https://github.com/Stell0/ns8-czero/pull/14" target="_blank" rel="noopener noreferrer" class="">PR 14</a>
+and <a href="https://github.com/Stell0/ns8-czero/pull/18" target="_blank" rel="noopener noreferrer" class="">PR 18</a>. Exact <code>740fd64</code> <a href="https://github.com/Stell0/ns8-czero/actions/runs/39152442602" target="_blank" rel="noopener noreferrer" class="">full PR
+39152442602</a> and resulting
+<code>31ca102</code> <a href="https://github.com/Stell0/ns8-czero/actions/runs/39155318390" target="_blank" rel="noopener noreferrer" class="">automatic main 39155318390</a>
+pass 1284 Python/PostgreSQL/packaging cases, 125 controllers, 21 Robot checks,
+schema/shell, producer/released-Core, runtime/license/parser audits and five actual
+scan/SBOM pairs. Actual native reports pass Debian&#x27;s genuine AM4 upgrade (21) and
+Rocky installation (26/three expected skips/all eight browsers), both SSO probes
+per distribution, update/encrypted clean restore, eight privacy guards, 25 numeric
+accessibility contexts and three query-audited artifacts with zero candidates.
+Actual checkouts, installed digests and module sibling references match candidates.
+Main&#x27;s canonical publication job actually succeeds; six fresh registry reads match
+all main/latest aliases. Exact accepted source/digests are in PLAN.md. The measured
+full main/publication span is 2305s (38m25s); full acceptance cost is retained.</p>
+<table><thead><tr><th>Measured observation</th><th>Earlier policy</th><th>Scoped policy</th></tr></thead><tbody><tr><td>Local/UI feedback</td><td>466s plus a duplicate 462s</td><td>110s: 63 PostgreSQL and 125 controller cases</td></tr><tr><td>Docs PR acceptance</td><td>2386s across local/publication/native</td><td>28s: light docs and 44 policy cases</td></tr></tbody></table>
+<p>These are inspected single samples, not estimates or a general performance SLA.
+Baseline e05ed46 <a href="https://github.com/Stell0/ns8-czero/actions/runs/39136439156" target="_blank" rel="noopener noreferrer" class="">local push 39136439156</a>,
+<a href="https://github.com/Stell0/ns8-czero/actions/runs/39136456995" target="_blank" rel="noopener noreferrer" class="">duplicate PR 39136456995</a>,
+<a href="https://github.com/Stell0/ns8-czero/actions/runs/39136439125" target="_blank" rel="noopener noreferrer" class="">publication 39136439125</a>
+(131s), and <a href="https://github.com/Stell0/ns8-czero/actions/runs/39136605761" target="_blank" rel="noopener noreferrer" class="">native 39136605761</a>
+(2250s) have actual source checkouts verified, including workflow_run&#x27;s different
+context SHA. Controlled closed/unmerged <a href="https://github.com/Stell0/ns8-czero/pull/15" target="_blank" rel="noopener noreferrer" class="">docs PR 15</a>
+(<a href="https://github.com/Stell0/ns8-czero/actions/runs/39141211821" target="_blank" rel="noopener noreferrer" class="">39141211821</a>,source <code>40358fa</code>)
+and <a href="https://github.com/Stell0/ns8-czero/pull/16" target="_blank" rel="noopener noreferrer" class="">UI PR 16</a>
+(<a href="https://github.com/Stell0/ns8-czero/actions/runs/39141216790" target="_blank" rel="noopener noreferrer" class="">39141216790</a>,source <code>a049eba</code>)
+verify jobs/classification/proofs. Observed UI feedback is 76.4% lower and docs
+acceptance 98.8% lower. Runtime/native acceptance is still required.</p>
+<p>The docs gate passes with images/packaging/QEMU skipped. UI feedback passes but
+its runtime gate fails. Ready same-head broad feedback<a href="https://github.com/Stell0/ns8-czero/actions/runs/39142577702" target="_blank" rel="noopener noreferrer" class="">39142577702</a>
+passes 1256 cases but rejects full_validation_required. The actual promotion helper
+accepts ready docs and rejects both probes for full deployment/release. Closed
+unmerged <a href="https://github.com/Stell0/ns8-czero/pull/17" target="_blank" rel="noopener noreferrer" class="">PR 17</a> actually cancels obsolete
+UI feedback 39145190485 on a docs transition. Superseded development runs cancel;
+full or ambiguous runs are preserved. Actual ready/subsequent-update events run full.</p>
+<p>Initial regressions fail before implementation. Current policy/release/native-helper
+checks pass 98, all 339 unit cases. Actionlint 1.7.12 passes with only its stale
+ubuntu-26.04 label table excluded; actual builds on that runner pass. Current/older
+GitHub CLI completed-log capture is exercised, with captured terminal controls
+stripped. The new installed-image probe initially fails in the non-browser Robot
+container without Git; five failing regressions precede explicit immutable workflow
+source binding. Both actual distributions now pass. Raw failed evidence remains
+outside Git; no tools are added to runtime to bypass the failure.</p>
+<p>First main <code>56e384f</code> <a href="https://github.com/Stell0/ns8-czero/actions/runs/39148427261" target="_blank" rel="noopener noreferrer" class="">39148427261</a>
+hits one pre-existing forced-HNSW-plan SQL timeout (1271 passes). Native/artifact
+checks pass, but the gate rejects required_job_not_successful and publication is
+skipped. Same-source manual <a href="https://github.com/Stell0/ns8-czero/actions/runs/39149274270" target="_blank" rel="noopener noreferrer" class="">full 39149274270</a>
+passes 1272/native/audits, but publication is unexpectedly skipped through development
+ancestors. This <a href="https://github.com/actions/runner/issues/2205" target="_blank" rel="noopener noreferrer" class="">runner dependency behavior</a>
+is corrected by explicit status/gate checks; twelve actual-expression cases cover
+skips, cancellation, failed gates, modes and refs. Canonical reads remain c1a90d3
+until corrected <code>31ca102</code> full acceptance and publication actually succeed.</p>
+<p>The forced-plan fixture is timing-sensitive in retained post-suite diagnostic data;
+its cause is unproved. Fresh full runs pass. Runtime SQL, the five-second deadline,
+versions, dependencies and schema are unchanged; no automatic retry or acceptance
+exception is introduced. Main protection is actually configured/re-read: required
+C0 merge gate, Actions app 15368, strict up-to-date base, admin enforcement, zero
+required human approvals and no force pushes/deletions. No former rule is replaced;
+no merge queue exists. Primary-agent review is not independent human review.</p>
+<p>The final docs-only closeout must pass its own lightweight PR/main gate and preserve
+31ca102 canonical images. Its actual checked sources, jobs and timings are recorded
+in that PR after execution, avoiding a recursive documentation-marker full build.
+No Core/module release, dedicated-instance update, other live persona, real-provider
+quality or scheduled-client interoperability is claimed. Existing waivers remain.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="automated-full-document-browser-gate">Automated full-document browser gate<a href="#automated-full-document-browser-gate" class="hash-link" aria-label="Direct link to Automated full-document browser gate" title="Direct link to Automated full-document browser gate" translate="no">​</a></h2>
+<p>Full acceptance installs the pinned <code>tests/e2e/requirements.txt</code> browser and
+runs the real headless Chromium suite against a disposable app/database/worker.
+Fast feedback omits these realistic fixtures to prioritize development speed.
+A missing backend, browser or required dependency fails the job. The existing
+interactive Playwright waiver does not exempt this automated suite. Existing
+QEMU/Robot workflows, privacy audits and resource-policy waivers remain intact.
+Only sanitized failure action/DOM traces and synthetic screenshots are retained;
+network events/resources and private credential files are excluded.</p></div><footer class="theme-doc-footer docusaurus-mt-lg"><div class="row margin-top--sm theme-doc-footer-edit-meta-row"><div class="col noPrint_WFHX"><a href="https://github.com/Stell0/ns8-czero/edit/main/docs/ci-policy.md" target="_blank" rel="noopener noreferrer" class="theme-edit-this-page"><svg fill="currentColor" height="20" width="20" viewBox="0 0 40 40" class="iconEdit_Z9Sw" aria-hidden="true"><g><path d="m34.5 11.7l-3 3.1-6.3-6.3 3.1-3q0.5-0.5 1.2-0.5t1.1 0.5l3.9 3.9q0.5 0.4 0.5 1.1t-0.5 1.2z m-29.5 17.1l18.4-18.5 6.3 6.3-18.4 18.4h-6.3v-6.2z"></path></g></svg>Edit this page</a></div><div class="col lastUpdated_JAkA"></div></div></footer></article><nav class="docusaurus-mt-lg pagination-nav" aria-label="Docs pages"><a class="pagination-nav__link pagination-nav__link--prev" href="/ns8-czero/docs/vue-website/"><div class="pagination-nav__sublabel">Previous</div><div class="pagination-nav__label">Vue website implementation contract</div></a><a class="pagination-nav__link pagination-nav__link--next" href="/ns8-czero/docs/release-readiness/"><div class="pagination-nav__sublabel">Next</div><div class="pagination-nav__label">Documentation and plugin release checklist</div></a></nav></div></div><div class="col col--3"><div class="tableOfContents_bqdL thin-scrollbar theme-doc-toc-desktop"><ul class="table-of-contents table-of-contents__left-border"><li><a href="#developer-documentation-classification" class="table-of-contents__link toc-highlight">Developer documentation classification</a></li><li><a href="#development-feedback" class="table-of-contents__link toc-highlight">Development feedback</a></li><li><a href="#merge-acceptance" class="table-of-contents__link toc-highlight">Merge acceptance</a></li><li><a href="#main-manual-runs-and-releases" class="table-of-contents__link toc-highlight">Main, manual runs and releases</a></li><li><a href="#deployment-and-milestones" class="table-of-contents__link toc-highlight">Deployment and milestones</a></li><li><a href="#executed-evidence-and-limits" class="table-of-contents__link toc-highlight">Executed evidence and limits</a></li><li><a href="#automated-full-document-browser-gate" class="table-of-contents__link toc-highlight">Automated full-document browser gate</a></li></ul></div></div></div></div></main></div></div></div><footer class="theme-layout-footer footer"><div class="container container-fluid"><div class="footer__links text--center"><div class="footer__links"><a href="https://stell0.github.io/ns8-czero/" target="_blank" rel="noopener noreferrer" class="footer__link-item">C0 home<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a><span class="footer__link-separator">·</span><a href="https://github.com/Stell0/ns8-czero/issues" target="_blank" rel="noopener noreferrer" class="footer__link-item">Report a documentation issue<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a></div></div></div></footer></div>
+</body>
+</html>

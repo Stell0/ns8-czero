@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="en" dir="ltr" class="docs-wrapper plugin-docs plugin-id-default docs-version-current docs-doc-page docs-doc-id-development" data-has-hydrated="false">
+<head>
+<meta charset="UTF-8">
+<meta name="generator" content="Docusaurus v3.10.2">
+<title data-rh="true">Develop and maintain C0 | C0 Documentation</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://stell0.github.io/ns8-czero/docs/development/"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="Develop and maintain C0 | C0 Documentation"><meta data-rh="true" name="description" content="Layers and instructions"><meta data-rh="true" property="og:description" content="Layers and instructions"><link data-rh="true" rel="icon" href="https://stell0.github.io/ns8-czero/ice.svg"><link data-rh="true" rel="canonical" href="https://stell0.github.io/ns8-czero/docs/development/"><link data-rh="true" rel="alternate" href="https://stell0.github.io/ns8-czero/docs/development/" hreflang="en"><link data-rh="true" rel="alternate" href="https://stell0.github.io/ns8-czero/docs/development/" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Develop and maintain C0","item":"https://stell0.github.io/ns8-czero/docs/development"}]}</script><link rel="stylesheet" href="/ns8-czero/docs/assets/css/styles.eca06c5f.css">
+<script src="/ns8-czero/docs/assets/js/runtime~main.da110451.js" defer="defer"></script>
+<script src="/ns8-czero/docs/assets/js/main.4f3a5ac4.js" defer="defer"></script>
+</head>
+<body>
+<svg style="display: none;"><defs>
+<symbol id="theme-svg-external-link" viewBox="0 0 24 24"><path fill="currentColor" d="M21 13v10h-21v-19h12v2h-10v15h17v-8h2zm3-12h-10.988l4.035 4-6.977 7.07 2.828 2.828 6.977-7.07 4.125 4.172v-11z"/></symbol>
+</defs></svg>
+<script>!function(){var t=function(){try{return new URLSearchParams(window.location.search).get("docusaurus-theme")}catch(t){}}()||function(){try{return window.localStorage.getItem("theme")}catch(t){}}();document.documentElement.setAttribute("data-theme",t||"light"),document.documentElement.setAttribute("data-theme-choice",t||"light")}(),function(){try{const c=new URLSearchParams(window.location.search).entries();for(var[t,e]of c)if(t.startsWith("docusaurus-data-")){var a=t.replace("docusaurus-data-","data-");document.documentElement.setAttribute(a,e)}}catch(t){}}()</script><div id="__docusaurus"><div role="region" aria-label="Skip to main content"><a class="skipToContent_fXgn" href="#__docusaurus_skipToContent_fallback">Skip to main content</a></div><nav aria-label="Main" class="theme-layout-navbar navbar navbar--fixed-top"><div class="navbar__inner"><div class="theme-layout-navbar-left navbar__items"><button aria-label="Toggle navigation bar" aria-expanded="false" class="navbar__toggle clean-btn" type="button"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path stroke="currentColor" stroke-linecap="round" stroke-miterlimit="10" stroke-width="2" d="M4 7h22M4 15h22M4 23h22"></path></svg></button><a class="navbar__brand" href="/ns8-czero/docs/"><b class="navbar__title text--truncate">C0 Documentation</b></a><a href="https://stell0.github.io/ns8-czero/" target="_blank" rel="noopener noreferrer" class="navbar__item navbar__link">C0 home<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a></div><div class="theme-layout-navbar-right navbar__items navbar__items--right"><a href="https://github.com/Stell0/ns8-czero" target="_blank" rel="noopener noreferrer" class="navbar__item navbar__link">GitHub<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a><div class="toggle_vylO colorModeToggle_DEke"><button class="clean-btn toggleButton_gllP toggleButtonDisabled_aARS" type="button" disabled="" title="system mode" aria-label="Switch between dark and light mode (currently system mode)"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP lightToggleIcon_pyhR"><path fill="currentColor" d="M12,9c1.65,0,3,1.35,3,3s-1.35,3-3,3s-3-1.35-3-3S10.35,9,12,9 M12,7c-2.76,0-5,2.24-5,5s2.24,5,5,5s5-2.24,5-5 S14.76,7,12,7L12,7z M2,13l2,0c0.55,0,1-0.45,1-1s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S1.45,13,2,13z M20,13l2,0c0.55,0,1-0.45,1-1 s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S19.45,13,20,13z M11,2v2c0,0.55,0.45,1,1,1s1-0.45,1-1V2c0-0.55-0.45-1-1-1S11,1.45,11,2z M11,20v2c0,0.55,0.45,1,1,1s1-0.45,1-1v-2c0-0.55-0.45-1-1-1C11.45,19,11,19.45,11,20z M5.99,4.58c-0.39-0.39-1.03-0.39-1.41,0 c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0s0.39-1.03,0-1.41L5.99,4.58z M18.36,16.95 c-0.39-0.39-1.03-0.39-1.41,0c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0c0.39-0.39,0.39-1.03,0-1.41 L18.36,16.95z M19.42,5.99c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06c-0.39,0.39-0.39,1.03,0,1.41 s1.03,0.39,1.41,0L19.42,5.99z M7.05,18.36c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06 c-0.39,0.39-0.39,1.03,0,1.41s1.03,0.39,1.41,0L7.05,18.36z"></path></svg><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP darkToggleIcon_wfgR"><path fill="currentColor" d="M9.37,5.51C9.19,6.15,9.1,6.82,9.1,7.5c0,4.08,3.32,7.4,7.4,7.4c0.68,0,1.35-0.09,1.99-0.27C17.45,17.19,14.93,19,12,19 c-3.86,0-7-3.14-7-7C5,9.07,6.81,6.55,9.37,5.51z M12,3c-4.97,0-9,4.03-9,9s4.03,9,9,9s9-4.03,9-9c0-0.46-0.04-0.92-0.1-1.36 c-0.98,1.37-2.58,2.26-4.4,2.26c-2.98,0-5.4-2.42-5.4-5.4c0-1.81,0.89-3.42,2.26-4.4C12.92,3.04,12.46,3,12,3L12,3z"></path></svg><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP systemToggleIcon_QzmC"><path fill="currentColor" d="m12 21c4.971 0 9-4.029 9-9s-4.029-9-9-9-9 4.029-9 9 4.029 9 9 9zm4.95-13.95c1.313 1.313 2.05 3.093 2.05 4.95s-0.738 3.637-2.05 4.95c-1.313 1.313-3.093 2.05-4.95 2.05v-14c1.857 0 3.637 0.737 4.95 2.05z"></path></svg></button></div><div class="navbarSearchContainer_Bca1"><div class="navbar__search searchBarContainer_NW3z" dir="ltr"><svg aria-hidden="true" class="searchIcon_T3tP" focusable="false" viewBox="0 0 16 16"><path fill="currentColor" d="M6.02945 10.20327a4.17382 4.17382 0 1 1 4.17382-4.17382 4.15609 4.15609 0 0 1-4.17382 4.17382Zm9.69195 4.2199-4.8225-4.82338A5.88021 5.88021 0 0 0 12.058 6.02856 6.00467 6.00467 0 1 0 9.59979 10.8989l4.82338 4.82338a.89729.89729 0 0 0 1.29912 0 .89749.89749 0 0 0-.00087-1.29909Z"></path></svg><input placeholder="Search" aria-label="Search" class="navbar__search-input searchInput_YFbd" value=""><div class="loadingRing_RJI3 searchBarLoadingRing_YnHq"><div></div><div></div><div></div><div></div></div></div></div></div></div><div role="presentation" class="navbar-sidebar__backdrop"></div></nav><div id="__docusaurus_skipToContent_fallback" class="theme-layout-main main-wrapper mainWrapper_z2l0"><div class="docsWrapper_hBAB"><button aria-label="Scroll back to top" class="clean-btn theme-back-to-top-button backToTopButton_sjWU" type="button"></button><div class="docRoot_UBD9"><aside class="theme-doc-sidebar-container docSidebarContainer_YfHR"><div class="sidebarViewport_aRkj"><div class="sidebar_njMd"><nav aria-label="Docs sidebar" class="menu thin-scrollbar menu_SIkG"><ul class="theme-doc-sidebar-menu menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-1 menu__list-item"><a class="menu__link" href="/ns8-czero/docs/"><span class="linkLabel_WmDU">Start here</span></a></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="true" href="/ns8-czero/docs/user-guide/"><span class="categoryLinkLabel_W154">Use C0</span></a></div><ul class="menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/user-guide/"><span class="linkLabel_WmDU">Using C0 knowledge</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/full-documents/"><span class="linkLabel_WmDU">Complete current source documents</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/structured-tables/"><span class="linkLabel_WmDU">Generic structured tables</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/llm-wiki/"><span class="linkLabel_WmDU">Create and maintain an LLM Wiki</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/wiki-maintenance/"><span class="linkLabel_WmDU">Recurring LLM Wiki maintenance</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/automatic-sources/"><span class="linkLabel_WmDU">Automatic sources</span></a></li></ul></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="true" href="/ns8-czero/docs/byoa/"><span class="categoryLinkLabel_W154">Connect an assistant</span></a></div><ul class="menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/byoa/"><span class="linkLabel_WmDU">Connect an AI assistant to C0</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/chatgpt/"><span class="linkLabel_WmDU">Connect ChatGPT to C0</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/plugin/"><span class="linkLabel_WmDU">Package C0 workflows for ChatGPT web</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/api-keys/"><span class="linkLabel_WmDU">Personal API keys</span></a></li></ul></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/administration/"><span class="categoryLinkLabel_W154">Install and administer</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/projects/"><span class="categoryLinkLabel_W154">Run a research project</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret menu__link--active" role="button" aria-expanded="true" href="/ns8-czero/docs/development/"><span class="categoryLinkLabel_W154">Develop with C0</span></a></div><ul class="menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link menu__link--active" aria-current="page" tabindex="0" href="/ns8-czero/docs/development/"><span class="linkLabel_WmDU">Develop and maintain C0</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/architecture/"><span class="linkLabel_WmDU">C0 architecture and knowledge flow</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/reference/"><span class="linkLabel_WmDU">Interfaces and supported boundaries</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/vue-website/"><span class="linkLabel_WmDU">Vue website implementation contract</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/ci-policy/"><span class="linkLabel_WmDU">Development feedback, merge acceptance and deployment acceptance</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/release-readiness/"><span class="linkLabel_WmDU">Documentation and plugin release checklist</span></a></li></ul></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/retrieval-benchmark/"><span class="categoryLinkLabel_W154">Evaluate retrieval</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/documentation-review/"><span class="categoryLinkLabel_W154">Plans and historical records</span></a></div></li></ul></nav></div></div></aside><main class="docMainContainer_TBSr"><div class="container padding-top--md padding-bottom--lg"><div class="row"><div class="col docItemCol_VOVn"><div class="docItemContainer_Djhp"><article><nav class="theme-doc-breadcrumbs breadcrumbsContainer_Z_bl" aria-label="Breadcrumbs"><ul class="breadcrumbs"><li class="breadcrumbs__item"><a aria-label="Home page" class="breadcrumbs__link" href="/ns8-czero/docs/"><svg viewBox="0 0 24 24" class="breadcrumbHomeIcon_YNFT"><path d="M10 19v-5h4v5c0 .55.45 1 1 1h3c.55 0 1-.45 1-1v-7h1.7c.46 0 .68-.57.33-.87L12.67 3.6c-.38-.34-.96-.34-1.34 0l-8.36 7.53c-.34.3-.13.87.33.87H5v7c0 .55.45 1 1 1h3c.55 0 1-.45 1-1z" fill="currentColor"></path></svg></a></li><li class="breadcrumbs__item"><span class="breadcrumbs__link">Develop with C0</span></li><li class="breadcrumbs__item breadcrumbs__item--active"><span class="breadcrumbs__link">Develop and maintain C0</span></li></ul></nav><div class="tocCollapsible_ETCw theme-doc-toc-mobile tocMobile_ITEo"><button type="button" class="clean-btn tocCollapsibleButton_TO0P">On this page</button></div><div class="theme-doc-markdown markdown"><header><h1>Develop and maintain C0</h1></header>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="layers-and-instructions">Layers and instructions<a href="#layers-and-instructions" class="hash-link" aria-label="Direct link to Layers and instructions" title="Direct link to Layers and instructions" translate="no">​</a></h2>
+<p>Read the root <a href="https://github.com/Stell0/ns8-czero/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer" class="">AGENTS instructions</a>, <a href="https://github.com/Stell0/ns8-czero/blob/main/PLAN.md" target="_blank" rel="noopener noreferrer" class="">current plan</a> and the relevant repository skill. <code>packages/czero-core</code> owns reusable domain operations, authorization and migrations. <code>app</code> owns HTTP/MCP transport and the reference UI. Native lifecycle/configuration/backup belongs in numbered <code>imageroot</code> scripts; NS8 Settings uses Vue 2 and Ns components.</p>
+<p>Install the maintained <a href="https://github.com/NethServer/agents" target="_blank" rel="noopener noreferrer" class="">NethServer skills</a> for module, container, administrative, commit, PR and release tasks. Do not copy those manuals into this repository. The repository&#x27;s skills route application feature, Core, upstream contribution, fork upgrade and measured tool-evaluation work. End-user plugin templates ship in the app image for generated downloads; repository development skills stay outside runtime images.</p>
+<p>Use the active dependency manifests and <code>app/uv.lock</code> for current versions. The Core package tree can be ahead of the released app dependency. Check the package manifest, consumer tag and immutable lock separately. Never edit or replace published Core artifacts as part of a documentation cleanup.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="website-development">Website development<a href="#website-development" class="hash-link" aria-label="Direct link to Website development" title="Direct link to Website development" translate="no">​</a></h2>
+<p>The reference website lives in <code>app/frontend</code>, separately from NS8&#x27;s <code>ui</code>.
+Use Node 24 and npm 11 with the committed lock. Install Chromium before running
+the browser suite. The command below also installs system dependencies on
+Playwright-supported Linux distributions.</p>
+<div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#bfc7d5"><span class="token plain">npm --prefix app/frontend ci --ignore-scripts</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">npm --prefix app/frontend run check</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">npm --prefix app/frontend exec -- playwright install --with-deps chromium</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">npm --prefix app/frontend run test:e2e</span><br></div></code></pre></div></div>
+<p>Build <strong>before</strong> Python application and browser tests. FastAPI serves the compiled
+<code>app/frontend/dist</code> by default; <code>CZERO_FRONTEND_DIR</code> selects another compiled
+asset directory. The production Node build stage ships only compiled local
+assets/fonts/notices, without Node or development dependencies. There is one
+website, with no legacy route/controller compatibility layer.</p>
+<p>Follow the <a class="" href="/ns8-czero/docs/vue-website/">website contracts and acceptance mapping</a> and the
+installed Nebula skill. Keep knowledge views read-only; preserve source controls,
+server-managed cookies, exact CSRF, scoped query identities and the bounded
+Markdown worker. Translations, accessibility, late replies, cancellation and
+permission loss are part of each affected flow. Existing REST/MCP schemas and
+Core authority remain unchanged by presentation work.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="local-verification">Local verification<a href="#local-verification" class="hash-link" aria-label="Direct link to Local verification" title="Direct link to Local verification" translate="no">​</a></h2>
+<p>Use Python 3.12–3.14 and a fresh virtual environment. The following installs producer-development dependencies; it does not change the released runtime source selection:</p>
+<div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#bfc7d5"><span class="token plain">python3 -m venv .venv</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">.venv/bin/python -m pip install uv==0.12.20 pytest robotframework robotframework-sshlibrary</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain"># Explicit producer override; the shipped consumer tag/lock remain unchanged.</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">.venv/bin/python -c &quot;from pathlib import Path; print(&#x27;czero-core @ &#x27;+Path(&#x27;packages/czero-core&#x27;).resolve().as_uri())&quot; &gt; /tmp/c0-producer-requirement.txt</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">.venv/bin/uv pip install --python .venv/bin/python --override /tmp/c0-producer-requirement.txt -e packages/czero-core -e &#x27;app[test]&#x27; -e samples/ingestion</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain"># The override can resolve Core as a built copy. Make iterative producer edits explicit.</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">.venv/bin/uv pip install --python .venv/bin/python --no-deps --reinstall -e packages/czero-core</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">.venv/bin/python -c &quot;import czero_core; print(czero_core.__file__)&quot;</span><br></div></code></pre></div></div>
+<p>Provide <code>CZERO_TEST_DATABASE_URL</code> privately for a <strong>disposable</strong> PostgreSQL/pgvector database. The test account must create/drop owned test databases for packaging and forced-index isolation. Do not use production data. Without that setting, database skips are not a pass.</p>
+<p>The full suite also uses native PDF extraction, OCR and fonts. On Debian or Ubuntu,
+install the same packages as the <a href="https://github.com/Stell0/ns8-czero/blob/main/.github/workflows/test-local.yml" target="_blank" rel="noopener noreferrer" class="">local CI workflow</a>.</p>
+<div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#bfc7d5"><span class="token plain">sudo apt-get update</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">sudo apt-get install -y --no-install-recommends poppler-utils \</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">  tesseract-ocr tesseract-ocr-eng tesseract-ocr-ita fonts-dejavu-core</span><br></div></code></pre></div></div>
+<div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#bfc7d5"><span class="token plain">.venv/bin/python -m pytest -q app/tests packages/czero-core/tests tests/unit tests/integration tests/packaging</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">node --test tests/ui/*.cjs # Native NS8 settings and accessibility probe</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">go run tests/check_schemas.go</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">.venv/bin/python scripts/documentation.py</span><br></div></code></pre></div></div>
+<p>Use the actual separately parsed shell and Robot commands in the <a href="https://github.com/Stell0/ns8-czero/blob/main/.github/workflows/test-local.yml" target="_blank" rel="noopener noreferrer" class="">local workflow</a>. Build the NS8 registry resolver using the Go version in
+<a href="https://github.com/Stell0/ns8-czero/blob/main/tools/registry-digest/go.mod" target="_blank" rel="noopener noreferrer" class=""><code>tools/registry-digest/go.mod</code></a>. Build native
+administration UI with its immutable Yarn lock; run <code>corepack yarn install --immutable</code> and <code>NODE_OPTIONS=--openssl-legacy-provider corepack yarn build</code> from <code>ui</code> using the pinned CI Node version.</p>
+<p>Run <code>bash build-images.sh</code> from the checkout root. If set, <code>GITHUB_SHA</code> must
+match that checkout&#x27;s HEAD. Each invocation builds the NS8 UI with the pinned
+Node image and packages the output from its own temporary directory. The
+checkout&#x27;s <code>ui/node_modules</code> remains available to the dependency cache.
+The invocation removes its Node and module working containers on exit.</p>
+<p>Do not run tests concurrently against a shared mutable database. Use fresh uniquely named databases; retained failed evidence does not authorize changing runtime limits to make a test pass. The <a class="" href="/ns8-czero/docs/tool-evaluations/">evaluation guide</a> separately covers authorized model runs; normal CI requires no model credentials.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="public-contracts-and-safety">Public contracts and safety<a href="#public-contracts-and-safety" class="hash-link" aria-label="Direct link to Public contracts and safety" title="Direct link to Public contracts and safety" translate="no">​</a></h2>
+<p>Use trusted operation bindings, current persisted roles inside Core transactions,
+explicit spaces and delegated scopes. Preserve lock ordering, expected revisions,
+exact evidence identities and payload-free replay receipts. A denied space never
+falls back to Shared. Tools, provider responses and metadata confer no authority.
+Verify HTTP, ordinary SDK metadata and current/legacy MCP wire contracts when touched.</p>
+<p>Source and Wiki content is latest-only: stage replacements privately, validate and
+publish whole documents atomically, and delete superseded bodies, originals,
+derivatives and indirect receipt copies. Keep stable logical IDs, monotonic
+counters and current hashes/provenance. Expired exact evidence and superseded
+replays return authorized <code>content_superseded</code> (410), never rebound text. Preserve
+authored knowledge and mark invalidated evidence stale. Follow the
+<a class="" href="/ns8-czero/docs/latest-only-migration/">migration and preflight</a> for authorized upgrades.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="feature-contracts">Feature contracts<a href="#feature-contracts" class="hash-link" aria-label="Direct link to Feature contracts" title="Direct link to Feature contracts" translate="no">​</a></h2>
+<p>Read the relevant subsection and linked contract before changing these features.
+These are standing requirements; source versions, accepted images, run IDs and
+pending acceptance belong in <a href="https://github.com/Stell0/ns8-czero/blob/main/PLAN.md#current-baseline" target="_blank" rel="noopener noreferrer" class="">PLAN</a>. Consult
+<a class="" href="/ns8-czero/docs/history/AGENTS/">archived conventions</a> and <a class="" href="/ns8-czero/docs/history/PLAN/">milestone evidence</a>
+only for the relevant historical topic.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="custom-application-hosting">Custom application hosting<a href="#custom-application-hosting" class="hash-link" aria-label="Direct link to Custom application hosting" title="Direct link to Custom application hosting" translate="no">​</a></h3>
+<p>Follow the <a class="" href="/ns8-czero/docs/custom-applications/">operator contract</a> for account trust, private
+configuration, port/route ownership and cold backup/recovery. Keep this CLI outside
+REST/MCP knowledge tools. Retain stopped restores and previous image identities;
+never automatically roll an application back after a possible data migration.
+Run focused hosting/backup tests and full native lifecycle acceptance.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="mcp-capacity-and-connection-diagnostics">MCP capacity and connection diagnostics<a href="#mcp-capacity-and-connection-diagnostics" class="hash-link" aria-label="Direct link to MCP capacity and connection diagnostics" title="Direct link to MCP capacity and connection diagnostics" translate="no">​</a></h3>
+<p>The process admits a burst of <code>CZERO_MCP_CONCURRENCY</code> (32) plus
+<code>CZERO_MCP_QUEUE</code> (32) requests. A single queue runs at most the smaller of
+the configured concurrency and the ordinary SQL pool size (16 by default,
+5 on Core 0.55). Waiting for admission to execution is bounded by
+<code>CZERO_MCP_WAIT_SECONDS</code> (5). This deadline never interrupts a running call. A full or expired queue returns HTTP 503
+<code>server_busy</code> with Retry-After. The ordinary SQL pool size is
+<code>CZERO_DB_POOL_SIZE</code> (16), with <code>CZERO_DB_MAX_OVERFLOW</code> (4) and
+<code>CZERO_DB_POOL_TIMEOUT</code> (10 seconds). Size all processes against the actual
+PostgreSQL connection limit and memory budget. MCP limits simultaneous database
+users to the ordinary pool capacity, leaving overflow for other requests.</p>
+<p>These environment overrides apply to standalone application processes.
+The installed NS8 unit passes an explicit list of variables and uses the
+defaults from its packaged application and Core. NS8 Settings has no capacity
+overrides. An expired provider proof during an otherwise valid delegated
+operation yields a temporary failure. Revocation and credential expiry still
+require authentication.</p>
+<p>Match the request ID across the proxy, HTTP response and C0 logs. Separate
+the handshake HTTP status from <code>c0/error</code> in a successful HTTP tool envelope.
+A missing bearer can cause the expected discovery challenge. Invalid credentials
+require checking the grant lifecycle. For insufficient scope, verify the approved
+app and current consent. For denied access, verify the role and exact space.
+For a transient read failure, honor Retry-After and retry once. Reconcile
+uncertain writes and refresh outcomes before attempting another operation.
+Never log tokens or prompts.</p>
+<p>The producer issues delegated access tokens for up to 900 seconds by default
+on code exchange and refresh. Standalone processes can set
+<code>CZERO_OAUTH_ACCESS_SECONDS</code> to an integer from 300 to 3600 at startup.
+The installed NS8 unit uses the default. The change applies to new tokens only.
+Use the returned <code>expires_in</code>, which can be shorter due to processing time,
+grant expiry or native idle limits. Provider renewal and consent deadlines
+are independent.</p>
+<p>For OAuth clients, reuse a valid access token and coordinate refresh across
+workers sharing one grant. Recheck the cached pair after acquiring the lock,
+rotate once and save the new pair atomically before releasing it. Never replay
+a refresh token after an uncertain result. In the producer
+Core, a successful refresh with unchanged scopes leaves up to 64 prior access
+tokens usable for at most 10 seconds after their replacement. Each token keeps
+the earlier of this deadline and its original expiry. Later refreshes cannot
+extend it. This covers queued requests and transaction rechecks. During this
+interval a previous bearer can also start a request. Scope reduction discards
+all prior access tokens immediately. Grant revocation and membership changes
+still apply to every generation. Refresh tokens remain strictly single-use.</p>
+<p>For a disposable load run with the local verification environment, use
+<code>CZERO_MCP_LOAD_CALLS=10000 python -m pytest -qs tests/integration/test_mcp_http.py::test_concurrent_reads_verify_once_per_http_request</code>.
+This exercises the local ASGI stack and PostgreSQL. Verify the actual external
+connector, proxy and identity provider separately across an unattended renewal.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="identity-and-access">Identity and access<a href="#identity-and-access" class="hash-link" aria-label="Direct link to Identity and access" title="Direct link to Identity and access" translate="no">​</a></h3>
+<p>Follow <a class="" href="/ns8-czero/docs/workspace-access/">workspace access</a> and <a class="" href="/ns8-czero/docs/api-keys/">API-key contracts</a>.
+Preserve explicit blocks, disabled clients, metadata review and credential ceilings.
+Baseline audience access is Read only; existing protected spaces remain restricted.
+The retired discovery switch must not reappear during upgrade/restore. Application
+approval, user permissions, exact connection disconnect and persistent blocking
+remain distinct. Person-role selectors use one cumulative choice: <strong>Read</strong>,
+<strong>Read and write</strong>, or <strong>Read, write and manage</strong>. Application consent scopes are
+independent selections and do not reuse these role labels.</p>
+<p>The protected-space directory can opt into <code>GET /api/v1/access/accounts</code> with
+<code>page_size</code> from 1 to 100 and the previous page&#x27;s <code>next_cursor</code> as <code>after</code>.
+The original <code>limit</code> mode keeps its username order and response shape.
+<code>GET /api/v1/spaces/{space_id}/grants/selected</code> accepts up to 100 repeated
+<code>account_ids</code> and includes revoked grant revisions for those accounts.
+Both directory operations recheck current administrative authority. With pinned
+Core 0.55.0, the new operations return <code>space_directory_core_upgrade_required</code>
+(501). The website supports the original directory on that release and identifies
+the 1,000-account limit when the result reaches it.</p>
+<p>OAuth retains verified native identity, explicit consent, S256, exact
+callback/resource/host/origin checks, bounded bodies and duplicate rejection.
+Authorization may ignore future optional fields only after full multimap validation;
+token/revocation remain strict. A client-selected port is allowed only for an approved
+portless HTTP loopback URL: preserve host/path, explicit-port and HTTPS exact checks.
+Use the shared Core matcher in approval/consent/authorization; bind redemption to
+the exact requested callback and PKCE proof. SDK descriptor projection is request-local;
+never persist an observed port into the registered client.</p>
+<p>The reference app enables CIMD for its configured authenticated HTTPS endpoint;
+Core policy remains explicit. Self-service registration permits only requested
+Read for validated exact HTTPS URL identities. Pin public DNS/TLS peers and recheck
+authority after I/O. Additional client permissions require administrator approval;
+remote metadata never supplies roles. Existing UUID clients remain independent.</p>
+<p>A registered client can add <code>c0_session_only=true</code> to an authorization request
+to suppress background access for that consent. The server binds that choice to
+the pending browser request and rejects offline sign-in and persistent approval
+for it. Session-only grants still rotate refresh tokens when the client permits
+refresh. They expire within the current native session and its configured
+absolute limit, capped at eight hours. Without renewable native authority, the
+existing one-hour maximum applies. Client onboarding must be complete before
+using the parameter.</p>
+<p>The producer binds each pending browser authorization to a flow-specific
+HttpOnly cookie and an independent selector. A repeated request must match
+the original registered client, revision, callback, resource, state, scopes,
+session-only choice and PKCE challenge. Consent and onboarding carry the
+original deadline across ordinary and background sign-in. The first verified
+account owns the review. A completed draft has a status-only receipt until
+the original expiry. A client that missed the callback starts a new request.
+The receipt cannot return an authorization code or prove token redemption.</p>
+<p>Refresh cannot add scope or extend existing interactive grants&#x27; absolute authority.
+New background grants explicitly opt into separate offline authority with a
+snapshotted thirty-day inactivity window and no fixed maximum; never promote old
+grants silently. Cookies, codes and pending consent remain finite. Bind background
+login purpose and expected account to one-use persisted state. Persistent refresh
+rotation uses keyed family/generation proofs, bounded storage and committed replay
+revocation before SDK scope validation. Preserve client/account/resource/secret
+bindings, current-role checks and genuine predecessor recovery. Native acceptance
+includes real offline issuance, owned provider logout, renewal and revocation;
+local/fake-clock tests do not establish scheduled-client acceptance.</p>
+<p>Remembered website login stays server-bound, one-use, Origin-checked and renewable
+only after verified offline issuance and successful authenticated traffic. A
+storage error during post-handler renewal preserves the operation response with
+<code>Cache-Control: no-store</code> and skips the cookie extension. Browser logout revokes
+the session on the server and returns the provider logout destination when
+available. Its response leaves the browser cookie untouched so delayed headers
+cannot clear a newer sign-in. The revoked cookie carries no authority and can
+expire normally. Use the first-party <code>/auth/sign-in</code> form to start a new
+session in that browser. Exact connection disconnect is a separate action.
+API-key creation defaults
+to 90 days with a visible 1–365-day range; only explicit <strong>Never expires</strong> selects
+indefinite authority. Preserve the nullable lifetime API, account/space revision
+bindings through trusted Actor refreshes, scopes and revocation. Keys never gain
+native extraction or first-party authority.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="website-and-structured-tables">Website and structured tables<a href="#website-and-structured-tables" class="hash-link" aria-label="Direct link to Website and structured tables" title="Direct link to Website and structured tables" translate="no">​</a></h3>
+<p>Follow <a class="" href="/ns8-czero/docs/vue-website/">Vue website contracts</a>, <a class="" href="/ns8-czero/docs/structured-tables/">structured tables</a>
+and the installed Nebula skill. <code>app/frontend</code> uses Vue 3/TypeScript, Composition API,
+the frozen npm lock and local compiled assets; NS8 <code>ui</code> remains Vue 2/Carbon.
+Preserve emerald semantic colors, Poppins 400/500 and font notices, and matching
+English/Italian keys. Knowledge views are readers; source upload, replacement,
+reprocessing and recovery are explicit exceptions. Preserve cookies, X-C0-CSRF,
+account/space query identities, cancellation, response/draft/replay/access-loss
+guards, unique template identifiers and 410 supersession. Never store knowledge or
+credentials in browser storage or enable stored HTML/remote images. Ordinary readers
+do not initialize mutation controllers or fetch Admin lists; files remain REST uploads.</p>
+<p>Sign-in uses its server-bound native form and escaped inert boot data; website
+routes have no legacy aliases. OAuth setup loads reviewed application metadata
+without requiring Details. Failed or stale previews cannot advance the connection;
+unchanged technical-client reviews preserve existing grants and revisions. Copy
+canonical instance URLs instead of constructing deployment-specific hostnames.
+Run frontend checks, real browser workflows and affected native workflows under
+<a class="" href="/ns8-czero/docs/ci-policy/">CI policy</a>; a component build alone is not browser acceptance.</p>
+<p>Keep populated record-type discovery scoped to current Reader authority, with
+legacy global schema discovery as the default and available before ingestion space
+selection. Sorting validates scalar fields, places missing/null last and uses stable
+ID ties before paging. Tables preserve schema titles verbatim, exact filters,
+server sorting, bounded pagination, safe nested rendering and existing Explore links.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="ingestion-and-extraction">Ingestion and extraction<a href="#ingestion-and-extraction" class="hash-link" aria-label="Direct link to Ingestion and extraction" title="Direct link to Ingestion and extraction" translate="no">​</a></h3>
+<p>The <a class="" href="/ns8-czero/docs/automatic-sources/">automatic-source producer</a> adds explicitly enabled
+space-owned public GitHub/website updates. Its native worker uses registered
+collectors and existing source publication, with current authority and run fences.
+Develop with explicit local Core; the frozen consumer lock remains independent.
+Existing external ingestion jobs stay runnable until an explicit migration.</p>
+<p>Use c0-ingest-sources and the <a href="https://github.com/Stell0/ns8-czero/blob/main/samples/ingestion/README.md" target="_blank" rel="noopener noreferrer" class="">ingestion samples</a>
+before writing another collector. Reuse shared client/authentication/state/readback
+helpers. Put generic source logic, synthetic tests and reusable lessons in samples;
+keep instance wrappers, <code>.env</code>, credentials, datasets, state, receipts and operational
+notes in ignored <code>.local/ingestion/&lt;job&gt;/</code>. Preserve space/account/external-key
+mappings and the original job until validation passes. Run authorized ingestion
+through saved scripts and verify actual results. Review the full adapter diff and
+run the privacy checker with a private deployment denylist before contributing.
+Do not install schedules or broaden authority as an ingestion side effect.</p>
+<p>Queued extraction follows <a class="" href="/ns8-czero/docs/ingestion-pipeline/CONTRACTS/">pipeline contracts</a>.
+Preserve disabled defaults, native actor leases, fenced completion and whole-document
+publication; extraction units never become external source-sync publication parts.
+Optional structure overflow retains complete-body fallback; parser/integrity failures
+remain publication failures. Local OCR is explicit and local-only with fixed
+commands/model fingerprints, process-group deadlines and disabled pending-work
+behavior. Cache reuse stays same-space, current or unexpired staging, input/profile-bound
+and ownership-rechecked; no permanent retired-body cache. Selective context binds
+logical ID, current revision/hash and citation offsets with strict budgets and no
+fallback. Preserve worker resource/restore grading and both timers&#x27; activation during backup.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="retrieval-and-cross-space-references">Retrieval and cross-space references<a href="#retrieval-and-cross-space-references" class="hash-link" aria-label="Direct link to Retrieval and cross-space references" title="Direct link to Retrieval and cross-space references" translate="no">​</a></h3>
+<p>Read <a class="" href="/ns8-czero/docs/retrieval-evidence/">retrieval evidence</a>, <a class="" href="/ns8-czero/docs/retrieval-benchmark/">benchmarks</a>
+and <a class="" href="/ns8-czero/docs/cross-space-references-plan/">cross-space reference contracts</a>. Provider-free
+question recovery belongs in the shared Core lexical helper. Preserve strict
+query operators/results, minimum term and identifier constraints, selected-space,
+category and annotation predicates, and current supporting-passage citations.
+Freeze product/version provenance with benchmark bodies because it affects fallback
+eligibility. Record actual <code>lexical_strategy</code> separately from semantic/provider
+modes; optional metadata cannot alter authority or legacy source citation lists.
+Keep bounded normalization, legacy embedding profiles, opt-in contextual inputs
+and complete-coverage invalidation. Producer work does not authorize activation or
+released-consumer adoption.</p>
+<p>Cross-space references retain five stable endpoint kinds, identity-only edges,
+explicit source/target selectors, current both-endpoint read checks, blind source-owned
+deletion, credential bindings and revocation lock order. References confer neither
+authority nor evidence; browser reference panels remain separate work.</p>
+<p>The <a href="https://github.com/Stell0/ns8-czero/blob/main/benchmarks/retrieval/README.md" target="_blank" rel="noopener noreferrer" class="">BEIR benchmark</a> is a repository-only tool
+using public authenticated APIs. Keep dependencies, datasets, manifests and reports
+out of runtime packages/images. Reuse <code>c0_ingest</code> authentication, readback and atomic
+state helpers. Evaluation is read-only and requires the exact dedicated protected
+space and complete verified corpus. Queue missing originals before verifying
+extraction; preserve source/version/hash receipts and the single uncertain write
+intent across resumes. Synthetic tests run in the ingestion unit suite; the optional
+local extra checks metrics against BEIR&#x27;s <code>pytrec_eval</code>. Real ingestion/evaluation
+and provider changes require explicit authority.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="compilation-and-protected-projects">Compilation and protected projects<a href="#compilation-and-protected-projects" class="hash-link" aria-label="Direct link to Compilation and protected projects" title="Direct link to Compilation and protected projects" translate="no">​</a></h3>
+<p>With Core schema <code>0051_space_automation</code>, open <strong>Automations</strong> in a selected
+non-Shared space at <code>/automation</code>. Existing <code>/projects</code> links open the read-only
+project view directly. The same records are available through History. A space without a manifest can
+independently configure Wiki maintenance, research and chat-only reports.
+Shared retains its existing interfaces. Older released Core builds retain
+the legacy project view until the producer is released and the lock is updated.</p>
+<table><thead><tr><th>Operation</th><th>REST path with explicit space_id</th><th>Authority</th></tr></thead><tbody><tr><td>space_automation_get</td><td>GET /api/v1/space/automation</td><td>Read</td></tr><tr><td>space_automation_update</td><td>PUT /api/v1/space/automation</td><td>Manage</td></tr><tr><td>space_automation_status_get</td><td>GET /api/v1/space/automation/status</td><td>Read</td></tr><tr><td>space_automation_run</td><td>POST /api/v1/space/automation/run</td><td>Read and Write</td></tr></tbody></table>
+<p>Read the current revisions and submit the complete settings with the reviewed
+authorization reference and an idempotency key. Settings reuse the actual
+compilation policy for timezone, enablement and publication. Configure advanced
+limits with <code>compilation_policy_set</code>. A conflicting revision requires a fresh
+read. Disabled Wiki maintenance also disables retrieval feedback. Existing
+connector restrictions, initialized projects, schedules and run histories retain
+legacy coordination until explicit conversion. Stop the old host and disable
+its requested schedule first. Conversion makes space-wide sources available to
+maintenance and retains earlier records. A blank draft alone needs no project lease.</p>
+<p>Before conversion, review the project exclusions appended to the scope, time
+zone, daily time and weekly day and time. The daily time seeds research and
+the weekly time seeds reports. Both features start disabled. Conversion takes
+the lower limits for daily model requests, weekly pages and attempts, and
+preserves the project inventory cap for automated Wiki discovery. Later
+settings saves retain that cap. Administrators may still configure connectors
+and manual research through the project manifest. Keep its schedule disabled.
+The error <code>space_automation_controls_schedule</code> means the space now owns
+recurrence. Changing the project no longer rewrites the space instructions.</p>
+<p>The current settings revision permits catch-up for scheduled occurrences up
+to eight days old, starting on its first local calendar day. Use the original
+local day from status for claims and retries. The Wiki charges work to the
+current budget windows. A later revision cannot backfill earlier days.</p>
+<p>The external assistant reads current instructions at each occurrence and uses
+the <a href="https://github.com/Stell0/ns8-czero/blob/main/plugins/c0-knowledge/references/scheduling.md" target="_blank" rel="noopener noreferrer" class="">scheduling protocol</a>.
+C0 stores the research and report cycle identity, evidence references, state
+and expiring lease. Reports remain in the chat. The Wiki uses its own compiler
+runs and publication safeguards. Inspect the first unattended execution
+and compare the saved status against actual source and Wiki revisions.</p>
+<p>Follow <a class="" href="/ns8-czero/docs/knowledge-compilation/M5/">compiler contracts</a> and <a class="" href="/ns8-czero/docs/knowledge-compilation/RESULTS/">measured quality
+results</a>. Search remains read-only; Readers,
+explicit read-only tasks and missing Write skip feedback. Enabled feedback queues
+a bounded source-backed proposal, not published knowledge. Never store queries,
+answers, conversations or benchmark labels in compiler metadata. Reuse all six
+coordinator tables, durable cursors, fences, budgets and current source/page bindings;
+never reopen terminal tasks to account for inference. Generated packages install no
+tasks. Preserve failed quality thresholds and independent answer audits; benchmark
+acceptance does not authorize private-source copying, publication or production writes.</p>
+<p>Use <a class="" href="/ns8-czero/docs/projects/">project contracts</a> and c0-project-workflows for protected
+projects. Generic object/bundle writes must not bypass managed-record policy.
+Preserve actor-bound leases, manifest versions, fencing, attempt reservations,
+uncertain-call recovery, independent monitoring coverage and report/evidence revisions.
+Saved results, notification, external publication and human reading are distinct.
+Consult the affected source/workflow/monitoring/reporting/maintenance contract;
+historical milestones do not grant live migration or scheduling authority.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="plugins-and-connectors">Plugins and connectors<a href="#plugins-and-connectors" class="hash-link" aria-label="Direct link to Plugins and connectors" title="Direct link to Plugins and connectors" translate="no">​</a></h3>
+<p>After feature, Core or base upgrades, check affected MCP tools, descriptions,
+schemas, safety annotations, plugin/skill content and setup guidance against the
+actual instance. Update affected artifacts together; refresh/reload the tool catalog,
+verify the intended account and perform a real authorized operation. Include
+regression checks for changed tool contracts and workflows. Inspect tool results
+and saved revisions: HTTP 200 or a package build alone is not success.</p>
+<p>Preserve connection identity and unrelated settings on content-only updates. New
+scopes require appropriate client approval and fresh explicit OAuth consent.
+Documentation-only changes without connector-contract impact need no plugin bump.
+Synchronize runtime COPY inputs, the closed audit allowlist, offline/HTTP package
+inventories, native downloaded-archive checks and evaluation inputs when packaged
+skills change. Only instance-bound end-user skills ship in runtime; standalone
+consumers receive registered developer skills with explicit upstream links for
+absent application-specific contracts. Never initialize projects or schedules to
+test discovery. Separate vendor MCP support from tested C0 compatibility, and
+interactive OAuth from actual scheduled execution or packaged-skill acceptance.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="forks-and-upstream-updates">Forks and upstream updates<a href="#forks-and-upstream-updates" class="hash-link" aria-label="Direct link to Forks and upstream updates" title="Direct link to Forks and upstream updates" translate="no">​</a></h2>
+<p>Use the explicit <code>c0-upstream.json</code> file registry and trusted <code>scripts/sync-upstream.py</code>; inspect a complete immutable source comparison before apply. Preserve customizations and unresolved comparison baselines. Newly referenced reusable infrastructure must be explicitly registered. Never include ignored/private state by walking the checkout.</p>
+<p>The standalone <a href="https://github.com/Stell0/ns8-czero/blob/main/examples/fork/create.py" target="_blank" rel="noopener noreferrer" class="">fork acceptance generator</a> copies only registered infrastructure; verify newly linked developer references are included. Customer-specific docs/configuration and generated plugin packages remain outside automatic upgrades. Workflow changes require the publisher&#x27;s appropriate GitHub permission; a token without it is not a reason to copy a broad personal secret into a fork.</p>
+<p>Runtime builds use the released Core tag/subdirectory and frozen app lock by default. <code>CZERO_CORE_SOURCE=local</code> is an explicit producer-development override, never an implicit fallback for a fork. Core changes require an independently verified immutable release, then consumer pin/lock adoption and final image/native validation. Core artifact publication is distinct from an NS8 module release.
+The Core publisher installs the same local parser runtime used by package
+acceptance. If publisher infrastructure needs repair after a tag is frozen,
+run <code>Publish C0 Core</code> manually from the repaired workflow with its existing
+<code>core-v&lt;version&gt;</code> tag. The workflow resolves that tag to the actual checkout,
+rechecks exact-source full/native acceptance and version metadata, builds with
+the tagged source timestamp, and refuses to replace different published bytes.
+An incomplete draft can resume after the publisher compares each present
+distribution or checksum file with the verified build. The publisher uploads
+only missing assets and verifies the complete download before publishing.
+The workflow commit and the released Core commit can differ; the tag never moves.</p>
+<p>Reference publishing CI compares the committed Core package tree with the full
+Git commit in the consumer lock. Identical trees select the released dependency;
+different trees select explicit upstream producer development. Version strings
+alone do not establish equality. The checkout includes history so missing or
+invalid release identities fail instead of falling back. Fork publishing stays
+on the released dependency. For a consumer build, the publisher verifies the
+installed immutable Git source inside the actual app image before pushing it;
+native acceptance uses that same image, rather than only a temporary probe image.
+Producer acceptance does not authorize substituting local Core in a consumer
+deployment.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="delivery">Delivery<a href="#delivery" class="hash-link" aria-label="Direct link to Delivery" title="Direct link to Delivery" translate="no">​</a></h2>
+<p>Follow <a class="" href="/ns8-czero/docs/ci-policy/">CI policy</a>: fast automatic checks on every PR, full native
+acceptance automatically for sensitive/unknown changes and on demand for
+reviewed allowlisted presentation changes. Release, canonical publication and
+production deployment always require full native acceptance. The versioned proof
+keeps fast merge eligibility separate from native/image acceptance. Use full
+immutable SHAs with <code>scripts/verify-promotion.py</code>; old or partial checks cannot
+validate a new source.</p>
+<p>No unsolicited reviewer assignment or mandatory human approval is imposed by
+C0. Review the exact diff/results, then enable GitHub auto-merge with
+<code>gh pr merge &lt;number&gt; --auto --merge --match-head-commit &lt;full-head-sha&gt;</code>.
+The strict up-to-date Actions-owned gate remains mandatory; no admin bypass or
+force push is allowed. Preserve frozen source commits and full acceptance runs.
+Production update/import still needs separate live authorization and the
+supported backup/preservation/client/restart/journal checks. Documentation-only
+images do not replace accepted runtime images.</p>
+<p>The existing interactive Playwright and container CPU-quota waivers remain in force; all automated native browsers and other security/resource bounds remain required. Public docs/artifacts use example identities, and raw credentials, failed traces and private fixtures stay outside Git. See <a class="" href="/ns8-czero/docs/release-readiness/">release readiness</a> for the distinction between documentation/plugin acceptance and a stable software release.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="full-document-playwright-acceptance">Full-document Playwright acceptance<a href="#full-document-playwright-acceptance" class="hash-link" aria-label="Direct link to Full-document Playwright acceptance" title="Direct link to Full-document Playwright acceptance" translate="no">​</a></h2>
+<p>The headless document suite belongs to full acceptance; fast PR feedback uses
+unit/controller/template/syntax checks without a database or browser. The older interactive Playwright waiver
+does not exempt this suite. Use the producer-development environment above and
+a disposable PostgreSQL/pgvector account with CREATE/DROP DATABASE authority:</p>
+<div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#bfc7d5"><span class="token plain">.venv/bin/python -m pip install -r tests/e2e/requirements.txt</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">.venv/bin/python -m playwright install --with-deps chromium</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">.venv/bin/python -m pytest -q --tb=short -rA tests/e2e</span><br></div></code></pre></div></div>
+<p><code>CZERO_TEST_DATABASE_URL</code> must already select the disposable server. Each browser
+case creates/drops its own database, serves the genuine app over loopback HTTPS,
+uses the existing signed test SSO provider and starts the actual standalone
+worker. It uses real REST/MCP publication, immutable receipts and Chromium DOM
+assertions. Missing browser/backend dependencies fail rather than skip. No live
+instance is contacted. On Ubuntu 26.04, the executed local run used
+<code>PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64</code> during browser installation;
+CI uses Ubuntu 24.04 directly.</p>
+<p>Failure screenshots and sanitized action/DOM traces go to
+<code>CZERO_BROWSER_ARTIFACTS</code> (or the private pytest temp directory). Network events
+and response resources are excluded from exported traces because they may hold
+cookies/CSRF/OAuth data. Raw traces, keys and tokens stay private and are removed
+with disposable fixtures. See <a class="" href="/ns8-czero/docs/full-documents/">full-document contracts</a>.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="build-an-application-on-c0">Build an application on C0<a href="#build-an-application-on-c0" class="hash-link" aria-label="Direct link to Build an application on C0" title="Direct link to Build an application on C0" translate="no">​</a></h2>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="1-fork-and-choose-your-application">1. Fork and choose your application<a href="#1-fork-and-choose-your-application" class="hash-link" aria-label="Direct link to 1. Fork and choose your application" title="Direct link to 1. Fork and choose your application" translate="no">​</a></h3>
+<p>Fork with GitHub&#x27;s Fork button, or with the GitHub CLI:</p>
+<div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#bfc7d5"><span class="token plain">gh repo fork Stell0/ns8-czero --clone</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">cd ns8-czero</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">git fetch upstream main</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">git worktree add -b feat/my-knowledge-application ../my-knowledge-application upstream/main</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">cd ../my-knowledge-application</span><br></div></code></pre></div></div>
+<p>The CLI sets up the original repository as <code>upstream</code>; if you cloned a fork manually, add and verify that remote first. Start from the latest original C0 main, preserving existing fork work in its own branches.</p>
+<p>Decide who will use the application, what they need to remember, which records it needs and which spaces/permissions separate their work. For example: a support knowledge base, a research memory or a product operations assistant.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="2-give-your-coding-agent-the-repository-instructions">2. Give your coding agent the repository instructions<a href="#2-give-your-coding-agent-the-repository-instructions" class="hash-link" aria-label="Direct link to 2. Give your coding agent the repository instructions" title="Direct link to 2. Give your coding agent the repository instructions" translate="no">​</a></h3>
+<p>Start Codex, Claude Code or your preferred coding agent in the checkout. Give it a concrete request:</p>
+<blockquote>
+<p>Read AGENTS.md, README.md and PLAN.md. Use the C0 feature workflow to add a support knowledge application. Keep reusable authorization and knowledge behavior in Core; put our customer-specific UI and workflow in the application. Propose the data model, implement the agreed change, and verify it using a disposable database.</p>
+</blockquote>
+<p>The <a class="" href="/ns8-czero/docs/development/">development guide</a> supplies installation and test commands. The agent instructions and local skills explain which layer to change and how to build, test and deliver it.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="3-extend-the-right-layer">3. Extend the right layer<a href="#3-extend-the-right-layer" class="hash-link" aria-label="Direct link to 3. Extend the right layer" title="Direct link to 3. Extend the right layer" translate="no">​</a></h3>
+<table><thead><tr><th>Location</th><th>What belongs there</th></tr></thead><tbody><tr><td><code>packages/czero-core</code></td><td>Reusable Python domain services, authorization, migrations and knowledge contracts</td></tr><tr><td><code>app</code></td><td>Your web UI, HTTP/MCP adapters and application-specific behavior using Core services</td></tr><tr><td><code>imageroot</code> and <code>ui</code></td><td>NS8 lifecycle/configuration/backup and native administration settings</td></tr><tr><td><code>plugins/c0-knowledge</code></td><td>End-user skills and instance-bound package templates</td></tr><tr><td><code>.agents/skills</code> and <code>docs</code></td><td>Instructions for coding agents, contributors and operators</td></tr></tbody></table>
+<p>Use the released Core dependency and frozen lock by default. Change Core deliberately when behavior is reusable; a fork-specific screen or workflow does not automatically require a Core change. If you need only the reusable library, the <a href="https://github.com/Stell0/ns8-czero/blob/main/examples/fork/README.md" target="_blank" rel="noopener noreferrer" class="">standalone consumer example</a> demonstrates a smaller starting point; it is a development fixture, not a configured NS8 application.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="4-build-test-and-publish-your-own-application">4. Build, test and publish your own application<a href="#4-build-test-and-publish-your-own-application" class="hash-link" aria-label="Direct link to 4. Build, test and publish your own application" title="Direct link to 4. Build, test and publish your own application" translate="no">​</a></h3>
+<p>Choose your own module identity and container image namespace before publishing. Keep native labels, image references, lifecycle paths and CI permissions consistent. A fork publishes its own images; it must not publish the template&#x27;s registry tags or replace upstream Core releases.</p>
+<p>Run the required checks on the latest original C0 base and candidate and add regression tests for the changed behavior. Every PR gets fast automatic checks. Installation, container, migration, authentication, dependency and other sensitive/unknown changes also run Debian/Rocky native acceptance automatically. Reviewed presentation-only changes can request native tests on demand. Git-only documentation retains its explicit lightweight checks. The same risk policy applies to internal and external contributions; database skips are not a pass. See <a class="" href="/ns8-czero/docs/ci-policy/">CI policy</a>.</p>
+<p>C0 permits agent review and automatic regular merges after the current-source C0 merge gate and required checks pass, without mandatory human approval. Strict branch protection remains. Full native acceptance is still required before releases, canonical publication and production deployment; a fast UI merge is not deployment proof. Coordinate privileged registry checks on an authorized upstream branch without copying credentials into fork secrets.</p>
+<p>Install the maintained <a href="https://github.com/NethServer/agents" target="_blank" rel="noopener noreferrer" class="">NethServer development skills</a> when working on module packaging, containers, deployment or releases. They complement C0&#x27;s repository skills.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="5-keep-your-fork-maintainable">5. Keep your fork maintainable<a href="#5-keep-your-fork-maintainable" class="hash-link" aria-label="Direct link to 5. Keep your fork maintainable" title="Direct link to 5. Keep your fork maintainable" translate="no">​</a></h3>
+<p>Fetch original C0 main regularly and keep development changes rebased on it. Resolve conflicts and rerun your feature tests as well as the base suite after each upgrade. Preserve frozen/deployed candidates; a rebase that rewrites one requires a new candidate and fresh acceptance.</p>
+<p>Review Core dependency updates and managed infrastructure proposals through <code>c0-upstream.json</code> and <code>scripts/sync-upstream.py</code>. The updater preserves customized files for review rather than overwriting them. Use <code>c0-upgrade-from-upstream</code> for upgrades and <code>c0-contribute-upstream</code> for reusable contributions. When your improvement can benefit the C0 base, open a focused upstream PR using <code>c0-contribute-upstream</code> and the installed <code>nethserver-pr</code> skill. Keep application branding, private deployment information and unfinished work separate from those contributions. Update the Codex-facing tool catalog, plugin/skills and documentation alongside behavior changes; verify the connection after upgrading.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="public-documentation-website">Public documentation website<a href="#public-documentation-website" class="hash-link" aria-label="Direct link to Public documentation website" title="Direct link to Public documentation website" translate="no">​</a></h2>
+<p>The <a href="https://stell0.github.io/ns8-czero/docs/" target="_blank" rel="noopener noreferrer" class="">C0 manual</a> renders the Markdown in
+this directory with Docusaurus. Organize new pages by the reader&#x27;s task and add
+them to the matching section in <code>docs/site/sidebars.mjs</code>. Write guides in the
+order people need the information: state the goal, list prerequisites, show
+the steps, then explain how to check the result. Keep detailed contracts and
+historical evidence linked from the relevant guides.</p>
+<p>Use relative Markdown links between pages. Links to files outside the manual
+are rendered as links to the repository. Use a descriptive title and retain
+existing heading anchors when reorganizing a page.</p>
+<p>With Node.js 24, run:</p>
+<div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#bfc7d5"><span class="token plain">npm --prefix docs/site ci --ignore-scripts</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">npm --prefix docs/site run build</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">npm --prefix docs/site run serve</span><br></div></code></pre></div></div>
+<p>Open the manual at <code>http://localhost:3000/ns8-czero/docs/</code>. The GitHub Actions
+workflow builds the manual on documentation changes and deploys from <code>main</code>
+using the GitHub Pages Actions source and the <code>github-pages</code> environment.
+The <code>gh-pages</code> branch supplies the English and Italian homepages and their
+assets. After updating the homepage branch, run <strong>C0 documentation website</strong>
+from <code>main</code> to publish the homepage and manual together.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="repository-documentation-checks">Repository documentation checks<a href="#repository-documentation-checks" class="hash-link" aria-label="Direct link to Repository documentation checks" title="Direct link to Repository documentation checks" translate="no">​</a></h2>
+<p>Run the existing offline link/anchor checks and their regression tests:</p>
+<div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#bfc7d5"><span class="token plain">python scripts/documentation.py</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">python -m pytest -q tests/unit/test_documentation.py</span><br></div></code></pre></div></div>
+<p>The maintained guide list includes the BYOA, LLM Wiki, maintenance, architecture and audit guides. For the complete Markdown inventory, reuse the same validator:</p>
+<div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#bfc7d5;--prism-background-color:#292d3e"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#bfc7d5;background-color:#292d3e"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#bfc7d5"><span class="token plain">python - &lt;&lt;&#x27;PYDOC&#x27;</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">import subprocess</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">from pathlib import Path</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">import sys</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">sys.path.insert(0, &#x27;scripts&#x27;)</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">from documentation import check</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">tracked = subprocess.check_output([&#x27;git&#x27;, &#x27;ls-files&#x27;, &#x27;-z&#x27;], text=True).split(&#x27;\0&#x27;)</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">paths = [p for p in tracked if p.endswith(&#x27;.md&#x27;) and Path(p).is_file()]</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">print(check(paths), &#x27;local links checked&#x27;)</span><br></div><div class="token-line" style="color:#bfc7d5"><span class="token plain">PYDOC</span><br></div></code></pre></div></div>
+<p>Review fenced commands against their actual CLI/schema and parse/render Mermaid blocks with Mermaid before publishing diagram changes. Do not execute install, deployment, external model or schedule activation examples just to check their syntax. Historical frozen protocols and synthetic fixture text retain their stated generation; current user guides link them as evidence rather than setup instructions.</p></div><footer class="theme-doc-footer docusaurus-mt-lg"><div class="row margin-top--sm theme-doc-footer-edit-meta-row"><div class="col noPrint_WFHX"><a href="https://github.com/Stell0/ns8-czero/edit/main/docs/development.md" target="_blank" rel="noopener noreferrer" class="theme-edit-this-page"><svg fill="currentColor" height="20" width="20" viewBox="0 0 40 40" class="iconEdit_Z9Sw" aria-hidden="true"><g><path d="m34.5 11.7l-3 3.1-6.3-6.3 3.1-3q0.5-0.5 1.2-0.5t1.1 0.5l3.9 3.9q0.5 0.4 0.5 1.1t-0.5 1.2z m-29.5 17.1l18.4-18.5 6.3 6.3-18.4 18.4h-6.3v-6.2z"></path></g></svg>Edit this page</a></div><div class="col lastUpdated_JAkA"></div></div></footer></article><nav class="docusaurus-mt-lg pagination-nav" aria-label="Docs pages"><a class="pagination-nav__link pagination-nav__link--prev" href="/ns8-czero/docs/projects/EXPORTS/"><div class="pagination-nav__sublabel">Previous</div><div class="pagination-nav__label">Project export and migration preparation</div></a><a class="pagination-nav__link pagination-nav__link--next" href="/ns8-czero/docs/architecture/"><div class="pagination-nav__sublabel">Next</div><div class="pagination-nav__label">C0 architecture and knowledge flow</div></a></nav></div></div><div class="col col--3"><div class="tableOfContents_bqdL thin-scrollbar theme-doc-toc-desktop"><ul class="table-of-contents table-of-contents__left-border"><li><a href="#layers-and-instructions" class="table-of-contents__link toc-highlight">Layers and instructions</a></li><li><a href="#website-development" class="table-of-contents__link toc-highlight">Website development</a></li><li><a href="#local-verification" class="table-of-contents__link toc-highlight">Local verification</a></li><li><a href="#public-contracts-and-safety" class="table-of-contents__link toc-highlight">Public contracts and safety</a></li><li><a href="#feature-contracts" class="table-of-contents__link toc-highlight">Feature contracts</a><ul><li><a href="#custom-application-hosting" class="table-of-contents__link toc-highlight">Custom application hosting</a></li><li><a href="#mcp-capacity-and-connection-diagnostics" class="table-of-contents__link toc-highlight">MCP capacity and connection diagnostics</a></li><li><a href="#identity-and-access" class="table-of-contents__link toc-highlight">Identity and access</a></li><li><a href="#website-and-structured-tables" class="table-of-contents__link toc-highlight">Website and structured tables</a></li><li><a href="#ingestion-and-extraction" class="table-of-contents__link toc-highlight">Ingestion and extraction</a></li><li><a href="#retrieval-and-cross-space-references" class="table-of-contents__link toc-highlight">Retrieval and cross-space references</a></li><li><a href="#compilation-and-protected-projects" class="table-of-contents__link toc-highlight">Compilation and protected projects</a></li><li><a href="#plugins-and-connectors" class="table-of-contents__link toc-highlight">Plugins and connectors</a></li></ul></li><li><a href="#forks-and-upstream-updates" class="table-of-contents__link toc-highlight">Forks and upstream updates</a></li><li><a href="#delivery" class="table-of-contents__link toc-highlight">Delivery</a></li><li><a href="#full-document-playwright-acceptance" class="table-of-contents__link toc-highlight">Full-document Playwright acceptance</a></li><li><a href="#build-an-application-on-c0" class="table-of-contents__link toc-highlight">Build an application on C0</a><ul><li><a href="#1-fork-and-choose-your-application" class="table-of-contents__link toc-highlight">1. Fork and choose your application</a></li><li><a href="#2-give-your-coding-agent-the-repository-instructions" class="table-of-contents__link toc-highlight">2. Give your coding agent the repository instructions</a></li><li><a href="#3-extend-the-right-layer" class="table-of-contents__link toc-highlight">3. Extend the right layer</a></li><li><a href="#4-build-test-and-publish-your-own-application" class="table-of-contents__link toc-highlight">4. Build, test and publish your own application</a></li><li><a href="#5-keep-your-fork-maintainable" class="table-of-contents__link toc-highlight">5. Keep your fork maintainable</a></li></ul></li><li><a href="#public-documentation-website" class="table-of-contents__link toc-highlight">Public documentation website</a></li><li><a href="#repository-documentation-checks" class="table-of-contents__link toc-highlight">Repository documentation checks</a></li></ul></div></div></div></div></main></div></div></div><footer class="theme-layout-footer footer"><div class="container container-fluid"><div class="footer__links text--center"><div class="footer__links"><a href="https://stell0.github.io/ns8-czero/" target="_blank" rel="noopener noreferrer" class="footer__link-item">C0 home<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a><span class="footer__link-separator">·</span><a href="https://github.com/Stell0/ns8-czero/issues" target="_blank" rel="noopener noreferrer" class="footer__link-item">Report a documentation issue<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a></div></div></div></footer></div>
+</body>
+</html>

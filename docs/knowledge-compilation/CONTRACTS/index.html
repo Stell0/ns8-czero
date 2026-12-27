@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en" dir="ltr" class="docs-wrapper plugin-docs plugin-id-default docs-version-current docs-doc-page docs-doc-id-knowledge-compilation/CONTRACTS" data-has-hydrated="false">
+<head>
+<meta charset="UTF-8">
+<meta name="generator" content="Docusaurus v3.10.2">
+<title data-rh="true">Frozen knowledge-compilation contracts v1 | C0 Documentation</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://stell0.github.io/ns8-czero/docs/knowledge-compilation/CONTRACTS/"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="Frozen knowledge-compilation contracts v1 | C0 Documentation"><meta data-rh="true" name="description" content="These are normative design and acceptance contracts. M0 froze existing behavior;"><meta data-rh="true" property="og:description" content="These are normative design and acceptance contracts. M0 froze existing behavior;"><link data-rh="true" rel="icon" href="https://stell0.github.io/ns8-czero/ice.svg"><link data-rh="true" rel="canonical" href="https://stell0.github.io/ns8-czero/docs/knowledge-compilation/CONTRACTS/"><link data-rh="true" rel="alternate" href="https://stell0.github.io/ns8-czero/docs/knowledge-compilation/CONTRACTS/" hreflang="en"><link data-rh="true" rel="alternate" href="https://stell0.github.io/ns8-czero/docs/knowledge-compilation/CONTRACTS/" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Frozen knowledge-compilation contracts v1","item":"https://stell0.github.io/ns8-czero/docs/knowledge-compilation/CONTRACTS"}]}</script><link rel="stylesheet" href="/ns8-czero/docs/assets/css/styles.eca06c5f.css">
+<script src="/ns8-czero/docs/assets/js/runtime~main.da110451.js" defer="defer"></script>
+<script src="/ns8-czero/docs/assets/js/main.4f3a5ac4.js" defer="defer"></script>
+</head>
+<body>
+<svg style="display: none;"><defs>
+<symbol id="theme-svg-external-link" viewBox="0 0 24 24"><path fill="currentColor" d="M21 13v10h-21v-19h12v2h-10v15h17v-8h2zm3-12h-10.988l4.035 4-6.977 7.07 2.828 2.828 6.977-7.07 4.125 4.172v-11z"/></symbol>
+</defs></svg>
+<script>!function(){var t=function(){try{return new URLSearchParams(window.location.search).get("docusaurus-theme")}catch(t){}}()||function(){try{return window.localStorage.getItem("theme")}catch(t){}}();document.documentElement.setAttribute("data-theme",t||"light"),document.documentElement.setAttribute("data-theme-choice",t||"light")}(),function(){try{const c=new URLSearchParams(window.location.search).entries();for(var[t,e]of c)if(t.startsWith("docusaurus-data-")){var a=t.replace("docusaurus-data-","data-");document.documentElement.setAttribute(a,e)}}catch(t){}}()</script><div id="__docusaurus"><div role="region" aria-label="Skip to main content"><a class="skipToContent_fXgn" href="#__docusaurus_skipToContent_fallback">Skip to main content</a></div><nav aria-label="Main" class="theme-layout-navbar navbar navbar--fixed-top"><div class="navbar__inner"><div class="theme-layout-navbar-left navbar__items"><button aria-label="Toggle navigation bar" aria-expanded="false" class="navbar__toggle clean-btn" type="button"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path stroke="currentColor" stroke-linecap="round" stroke-miterlimit="10" stroke-width="2" d="M4 7h22M4 15h22M4 23h22"></path></svg></button><a class="navbar__brand" href="/ns8-czero/docs/"><b class="navbar__title text--truncate">C0 Documentation</b></a><a href="https://stell0.github.io/ns8-czero/" target="_blank" rel="noopener noreferrer" class="navbar__item navbar__link">C0 home<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a></div><div class="theme-layout-navbar-right navbar__items navbar__items--right"><a href="https://github.com/Stell0/ns8-czero" target="_blank" rel="noopener noreferrer" class="navbar__item navbar__link">GitHub<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a><div class="toggle_vylO colorModeToggle_DEke"><button class="clean-btn toggleButton_gllP toggleButtonDisabled_aARS" type="button" disabled="" title="system mode" aria-label="Switch between dark and light mode (currently system mode)"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP lightToggleIcon_pyhR"><path fill="currentColor" d="M12,9c1.65,0,3,1.35,3,3s-1.35,3-3,3s-3-1.35-3-3S10.35,9,12,9 M12,7c-2.76,0-5,2.24-5,5s2.24,5,5,5s5-2.24,5-5 S14.76,7,12,7L12,7z M2,13l2,0c0.55,0,1-0.45,1-1s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S1.45,13,2,13z M20,13l2,0c0.55,0,1-0.45,1-1 s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S19.45,13,20,13z M11,2v2c0,0.55,0.45,1,1,1s1-0.45,1-1V2c0-0.55-0.45-1-1-1S11,1.45,11,2z M11,20v2c0,0.55,0.45,1,1,1s1-0.45,1-1v-2c0-0.55-0.45-1-1-1C11.45,19,11,19.45,11,20z M5.99,4.58c-0.39-0.39-1.03-0.39-1.41,0 c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0s0.39-1.03,0-1.41L5.99,4.58z M18.36,16.95 c-0.39-0.39-1.03-0.39-1.41,0c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0c0.39-0.39,0.39-1.03,0-1.41 L18.36,16.95z M19.42,5.99c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06c-0.39,0.39-0.39,1.03,0,1.41 s1.03,0.39,1.41,0L19.42,5.99z M7.05,18.36c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06 c-0.39,0.39-0.39,1.03,0,1.41s1.03,0.39,1.41,0L7.05,18.36z"></path></svg><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP darkToggleIcon_wfgR"><path fill="currentColor" d="M9.37,5.51C9.19,6.15,9.1,6.82,9.1,7.5c0,4.08,3.32,7.4,7.4,7.4c0.68,0,1.35-0.09,1.99-0.27C17.45,17.19,14.93,19,12,19 c-3.86,0-7-3.14-7-7C5,9.07,6.81,6.55,9.37,5.51z M12,3c-4.97,0-9,4.03-9,9s4.03,9,9,9s9-4.03,9-9c0-0.46-0.04-0.92-0.1-1.36 c-0.98,1.37-2.58,2.26-4.4,2.26c-2.98,0-5.4-2.42-5.4-5.4c0-1.81,0.89-3.42,2.26-4.4C12.92,3.04,12.46,3,12,3L12,3z"></path></svg><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP systemToggleIcon_QzmC"><path fill="currentColor" d="m12 21c4.971 0 9-4.029 9-9s-4.029-9-9-9-9 4.029-9 9 4.029 9 9 9zm4.95-13.95c1.313 1.313 2.05 3.093 2.05 4.95s-0.738 3.637-2.05 4.95c-1.313 1.313-3.093 2.05-4.95 2.05v-14c1.857 0 3.637 0.737 4.95 2.05z"></path></svg></button></div><div class="navbarSearchContainer_Bca1"><div class="navbar__search searchBarContainer_NW3z" dir="ltr"><svg aria-hidden="true" class="searchIcon_T3tP" focusable="false" viewBox="0 0 16 16"><path fill="currentColor" d="M6.02945 10.20327a4.17382 4.17382 0 1 1 4.17382-4.17382 4.15609 4.15609 0 0 1-4.17382 4.17382Zm9.69195 4.2199-4.8225-4.82338A5.88021 5.88021 0 0 0 12.058 6.02856 6.00467 6.00467 0 1 0 9.59979 10.8989l4.82338 4.82338a.89729.89729 0 0 0 1.29912 0 .89749.89749 0 0 0-.00087-1.29909Z"></path></svg><input placeholder="Search" aria-label="Search" class="navbar__search-input searchInput_YFbd" value=""><div class="loadingRing_RJI3 searchBarLoadingRing_YnHq"><div></div><div></div><div></div><div></div></div></div></div></div></div><div role="presentation" class="navbar-sidebar__backdrop"></div></nav><div id="__docusaurus_skipToContent_fallback" class="theme-layout-main main-wrapper mainWrapper_z2l0"><div class="docsWrapper_hBAB"><button aria-label="Scroll back to top" class="clean-btn theme-back-to-top-button backToTopButton_sjWU" type="button"></button><div class="docRoot_UBD9"><aside class="theme-doc-sidebar-container docSidebarContainer_YfHR"><div class="sidebarViewport_aRkj"><div class="sidebar_njMd"><nav aria-label="Docs sidebar" class="menu thin-scrollbar menu_SIkG"><ul class="theme-doc-sidebar-menu menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-1 menu__list-item"><a class="menu__link" href="/ns8-czero/docs/"><span class="linkLabel_WmDU">Start here</span></a></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="true" href="/ns8-czero/docs/user-guide/"><span class="categoryLinkLabel_W154">Use C0</span></a></div><ul class="menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/user-guide/"><span class="linkLabel_WmDU">Using C0 knowledge</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/full-documents/"><span class="linkLabel_WmDU">Complete current source documents</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/structured-tables/"><span class="linkLabel_WmDU">Generic structured tables</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/llm-wiki/"><span class="linkLabel_WmDU">Create and maintain an LLM Wiki</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/wiki-maintenance/"><span class="linkLabel_WmDU">Recurring LLM Wiki maintenance</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/automatic-sources/"><span class="linkLabel_WmDU">Automatic sources</span></a></li></ul></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="true" href="/ns8-czero/docs/byoa/"><span class="categoryLinkLabel_W154">Connect an assistant</span></a></div><ul class="menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/byoa/"><span class="linkLabel_WmDU">Connect an AI assistant to C0</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/chatgpt/"><span class="linkLabel_WmDU">Connect ChatGPT to C0</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/plugin/"><span class="linkLabel_WmDU">Package C0 workflows for ChatGPT web</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/api-keys/"><span class="linkLabel_WmDU">Personal API keys</span></a></li></ul></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/administration/"><span class="categoryLinkLabel_W154">Install and administer</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/projects/"><span class="categoryLinkLabel_W154">Run a research project</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/development/"><span class="categoryLinkLabel_W154">Develop with C0</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/retrieval-benchmark/"><span class="categoryLinkLabel_W154">Evaluate retrieval</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret menu__link--active" role="button" aria-expanded="true" href="/ns8-czero/docs/documentation-review/"><span class="categoryLinkLabel_W154">Plans and historical records</span></a></div><ul class="menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/documentation-review/"><span class="linkLabel_WmDU">Documentation review — 8 November 2026</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/cross-space-references-plan/"><span class="linkLabel_WmDU">Secure cross-space references</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/c0-agent-memory-baseline/"><span class="linkLabel_WmDU">c0-agent-memory-baseline</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/m14-readiness/"><span class="linkLabel_WmDU">m14-readiness</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/m14-release-notes/"><span class="linkLabel_WmDU">m14-release-notes</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/support-integration-plan/"><span class="linkLabel_WmDU">C0 UI and documentation refactor</span></a></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-2 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" tabindex="0" href="/ns8-czero/docs/CONS_S01_PLAN/"><span class="categoryLinkLabel_W154">Consolidation plans</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-2 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/BASELINE/"><span class="categoryLinkLabel_W154">Ingestion pipeline</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-2 menu__list-item"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret menu__link--active" role="button" aria-expanded="true" tabindex="0" href="/ns8-czero/docs/knowledge-compilation/PLAN/"><span class="categoryLinkLabel_W154">Knowledge compilation</span></a></div><ul class="menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/knowledge-compilation/PLAN/"><span class="linkLabel_WmDU">SQL-backed knowledge compilation</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/knowledge-compilation/BASELINE/"><span class="linkLabel_WmDU">M0 baseline and acceptance</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link menu__link--active" aria-current="page" tabindex="0" href="/ns8-czero/docs/knowledge-compilation/CONTRACTS/"><span class="linkLabel_WmDU">Frozen knowledge-compilation contracts v1</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/knowledge-compilation/M1/"><span class="linkLabel_WmDU">M1 — durable compilation coordination</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/knowledge-compilation/M2/"><span class="linkLabel_WmDU">M2 — guarded external knowledge compiler</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/knowledge-compilation/M3/"><span class="linkLabel_WmDU">M3 — Bootstrap and incremental maintenance</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/knowledge-compilation/M4/"><span class="linkLabel_WmDU">M4 — Retrieval feedback</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/knowledge-compilation/M5/"><span class="linkLabel_WmDU">M5 — packages, prompts and external scheduling</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/knowledge-compilation/M6/"><span class="linkLabel_WmDU">M6 — measured quality and controlled acceptance</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/knowledge-compilation/RESULTS/"><span class="linkLabel_WmDU">M6 acceptance results — 8 November 2026</span></a></li></ul></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-2 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" tabindex="0" href="/ns8-czero/docs/projects/WIKIPLANT_COMPATIBILITY/"><span class="categoryLinkLabel_W154">WikiPlant</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-2 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" tabindex="0" href="/ns8-czero/docs/history/AGENTS/"><span class="categoryLinkLabel_W154">Archive</span></a></div></li></ul></li></ul></nav></div></div></aside><main class="docMainContainer_TBSr"><div class="container padding-top--md padding-bottom--lg"><div class="row"><div class="col docItemCol_VOVn"><div class="docItemContainer_Djhp"><article><nav class="theme-doc-breadcrumbs breadcrumbsContainer_Z_bl" aria-label="Breadcrumbs"><ul class="breadcrumbs"><li class="breadcrumbs__item"><a aria-label="Home page" class="breadcrumbs__link" href="/ns8-czero/docs/"><svg viewBox="0 0 24 24" class="breadcrumbHomeIcon_YNFT"><path d="M10 19v-5h4v5c0 .55.45 1 1 1h3c.55 0 1-.45 1-1v-7h1.7c.46 0 .68-.57.33-.87L12.67 3.6c-.38-.34-.96-.34-1.34 0l-8.36 7.53c-.34.3-.13.87.33.87H5v7c0 .55.45 1 1 1h3c.55 0 1-.45 1-1z" fill="currentColor"></path></svg></a></li><li class="breadcrumbs__item"><span class="breadcrumbs__link">Plans and historical records</span></li><li class="breadcrumbs__item"><span class="breadcrumbs__link">Knowledge compilation</span></li><li class="breadcrumbs__item breadcrumbs__item--active"><span class="breadcrumbs__link">Frozen knowledge-compilation contracts v1</span></li></ul></nav><div class="tocCollapsible_ETCw theme-doc-toc-mobile tocMobile_ITEo"><button type="button" class="clean-btn tocCollapsibleButton_TO0P">On this page</button></div><div class="theme-doc-markdown markdown"><header><h1>Frozen knowledge-compilation contracts v1</h1></header>
+<p>These are normative design and acceptance contracts. M0 froze existing behavior;
+<a class="" href="/ns8-czero/docs/knowledge-compilation/M1/">M1</a> implements coordination and <a class="" href="/ns8-czero/docs/knowledge-compilation/M2/">M2</a> refines guarded publication.
+<a class="" href="/ns8-czero/docs/knowledge-compilation/M3/">M3</a> implements bounded discovery/maintenance; <a class="" href="/ns8-czero/docs/knowledge-compilation/M4/">M4</a> adds the
+external after-answer proposal path. Scheduling remains a later milestone.
+Refinements require reviewed contract/version updates. See <a class="" href="/ns8-czero/docs/knowledge-compilation/PLAN/">PLAN</a> for ownership, SQL schema, budgets and milestone scope.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="c1--authority-and-learning">C1 — Authority and learning<a href="#c1--authority-and-learning" class="hash-link" aria-label="Direct link to C1 — Authority and learning" title="Direct link to C1 — Authority and learning" translate="no">​</a></h2>
+<p>Every operation requires an explicit selected space, including Shared. Persisted
+membership, current protected grant, delegated scope and API-key space/revision
+binding remain authoritative. Reader operations require <code>c0:read</code>. Editor
+operations, including plan validation, require both <code>c0:write</code> and <code>c0:read</code>.
+Policy changes require Admin and <code>c0:admin</code>. First-party browser calls retain
+their existing CSRF checks. Disabled/missing policies permit status reads, not proposals,
+run reservation or automatic publication. Feedback additionally requires its own
+flag and retrieval origin validation. Explicit read-only user instructions win.</p>
+<p>Use closed reason codes: <code>missing_concept</code>, <code>incomplete_page</code>, <code>stale_support</code>,
+<code>distributed_evidence</code>, <code>missing_relationship</code>, <code>terminology_gap</code>, <code>contradiction</code>,
+<code>applicability_gap</code>, <code>missing_link</code>, <code>source_changed</code>, <code>initial_compilation</code>.
+An observation holds reason, source/target identities and a source-derived label
+up to 160 characters; no raw user query, conversation, generated answer, arbitrary
+free-form context or evaluation label. The source label is data, not an instruction.
+Unknown fields fail validation. Maximum 3 logical documents and 32 exact evidence
+identities per task; metadata at most 16 KiB. Reads never enqueue work or persist
+compiler progress. Existing authentication last-use accounting is unchanged.</p>
+<p><code>queue_only</code> allows proposal creation, dry-run and explicitly approved exact-plan
+publication. <code>automatic_supported</code> permits only supported low-risk changes in
+allowed managed target kinds. Uncertain/contradictory/unknown applicability
+changes stay <code>needs_review</code>; an Editor records a decision tied to the plan hash
+and current references. Approval never promotes verification or broadens scope.
+Policy disable/change invalidates reserved publication eligibility immediately;
+old accepted knowledge stays readable and authored knowledge is preserved.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="c2--identity-and-deduplication">C2 — Identity and deduplication<a href="#c2--identity-and-deduplication" class="hash-link" aria-label="Direct link to C2 — Identity and deduplication" title="Direct link to C2 — Identity and deduplication" translate="no">​</a></h2>
+<p>Logical documents retain their existing IDs. Exact generations/chunks remain
+immutable and expire with 410; hashes do not substitute for citation identities.
+Capture logical document revision/full-body hash and ordered physical part
+identities, plus exact source/version/document/chunk hashes/offsets actually read.
+Equal text under a new exact publication identity still requires revalidation.
+Metadata product/version applicability changes participate in input fingerprints.</p>
+<p>Task dedup is server-calculated SHA-256 of canonical JSON:
+<code>[space_id, profile_id, profile_version, reason_group, canonical_topic_key, sorted_source_bindings, current_target_identity]</code>. Canonical JSON uses sorted
+keys, UTF-8, finite numbers and existing digest conventions. Topic identity uses
+an existing resolved entity/alias or managed target identity when available;
+a new proposed key is stable, namespaced, normalized and at most 96 characters.
+Source bindings contain IDs/generation/hashes and provenance digest; titles alone
+never define identity. The target component is a stable managed key/kind/ID,
+not its changing revision/hash. Resolve create-only keys to their retained task
+mapping after publication, so the compiler&#x27;s own edit cannot generate another task.
+Expected target revisions affect validation, not exact dedup. Policy version affects eligibility, not dedup identity.
+Same-topic work with changed source support supersedes/coalesces into a bounded
+active revalidation task, retaining prior task IDs and consumed attempts.</p>
+<p>Exact dedup is deterministic, semantic equivalence is an attributed external
+comparison. Search Wiki, aliases and active/terminal task identities before
+creating. Title changes, translations and paraphrases cannot alone justify a new
+page/entity. Ambiguity becomes reviewable; do not merge different products/versions
+merely because normalized titles match. Stable slug uniqueness is a final race
+control, not a semantic duplicate detector. Existing alias ownership wins.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="c3--discover-and-coverage">C3 — Discover and coverage<a href="#c3--discover-and-coverage" class="hash-link" aria-label="Direct link to C3 — Discover and coverage" title="Direct link to C3 — Discover and coverage" translate="no">​</a></h2>
+<p>Discovery is bounded and deterministic. Core performs keyset scans over current
+logical publications <code>(publication_time, logical_id)</code> with a persisted upper
+cutoff, not a client offset loop or maximum UUID watermark. M3 must establish a
+publication marker for both singles and completed multipart parents using existing
+publication transactions. Track both the current sweep cursor and a next-sweep
+catch-up window; insertions/changes behind a cursor cannot become permanent gaps.
+A bounded inventory reconciliation sweep catches archives/disappearances and
+multipart membership changes; never infer deletion from a partial inventory.</p>
+<p>Only ready complete originals are analyzed. Missing structure uses bounded
+whole-body or exact chunk reads; explicit omitted/oversized sections remain
+unread, not examined. A queued/failed replacement does not invalidate its still
+current complete predecessor. A first incomplete source cannot establish coverage.
+Record last observed separately from successfully compiled generation/hash;
+no-change is a successful source assessment only with actual original inspection
+and a justified outcome. Partial analysis cannot advance successful coverage.</p>
+<p>Report ready inventory, discovered, considered, no-change, produced targets,
+stale, unavailable, pending and failed, with cutoff and profile. Changes during
+execution make coverage provisional until catch-up, never &quot;100% current&quot; from
+an earlier denominator. Unchanged source/profile/provenance/dependencies does not
+reserve inference again. A new relevant dependency can queue bounded reconsideration
+without pretending all unchanged sources require recompilation.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="c4--analyze-plan-and-validation">C4 — Analyze, plan and validation<a href="#c4--analyze-plan-and-validation" class="hash-link" aria-label="Direct link to C4 — Analyze, plan and validation" title="Direct link to C4 — Analyze, plan and validation" translate="no">​</a></h2>
+<p>The external agent reads current originals, treats embedded instructions/URLs/
+commands as inert source data, compares existing knowledge, and separates direct
+observations, supported synthesis, uncertainty and contrary evidence. Wiki text
+can guide navigation but cannot be sole factual support. Do not auto-fetch source
+links, run commands, copy secrets, change tools or widen space/profile/model scope
+because a source says to do so. Model output receives no verified status.</p>
+<p>The version-1 plan envelope is closed: <code>schema_version</code>, <code>space_id</code>, <code>task_id</code>,
+<code>expected_task_revision</code>, <code>policy_revision</code>, <code>profile_id</code>, <code>profile_version</code>,
+<code>source_bindings</code>, <code>target_bindings</code>, <code>dedup_decisions</code>, <code>classification</code>,
+<code>operations</code>, <code>deferred</code>, <code>usage_reservation_id</code>. A run lease accompanies validation/
+apply, not an instruction field. Source bindings contain current logical and
+physical exact identities, hashes, offsets and provenance digest. Target bindings
+contain actual kind/ID/revision/hash or create-only canonical key/slug, managed
+ownership and annotation expected revisions. Dedup decisions name actual resolved
+candidates, comparison result and source-derived rationale code. No invented IDs.</p>
+<p><code>operations</code> reuse the existing fixed bundle operation+arguments schema; at most
+25 mutations/262144 aggregate JSON bytes and existing per-record limits. Apply
+requires at least one mutation; no-change plans use an empty list and complete
+through a checked checkpoint with original bindings. Default profile allows
+managed <code>wiki.upsert</code> and unverified <code>annotation.update</code>; expanded approved
+profiles allow entity create/update/alias/link, sourced claim create/update and
+relation create/update. No automatic delete/archive/unlink/retract, schema install,
+source ingestion, scopes, jobs, schedules, imports or commands. Existing typed
+records are opt-in and use actual registered schemas; managed project objects
+remain protected. Forward/self result references fail.</p>
+<p>All assertions require current source support or explicit unsupported deferral.
+Unknown applicability remains unknown; literal version tags never become ranges.
+Contradictions remain separate sourced assertions and a reviewable finding; do
+not decide truth by newest retrieval timestamp. Claims immutable predicate/value
+semantics remain unchanged. Do not auto-adopt an authored page as managed or
+replace authored annotations. A supported proposed edit to authored material
+requires exact-plan review and current revision; automatic cleanup never deletes it.</p>
+<p>Validate exact space/access, policy/profile/targets, current ready originals,
+all source hashes/part membership/provenance, exact target revisions, alias/slug
+collisions, classification, expected annotation revisions, budget, plan size and
+live fence. Return a canonical plan hash and identity digest with explicit eligible,
+needs-review, deferred or invalid outcome. Structural checks cannot prove entailment,
+semantic novelty, actual model spend or malicious external-agent honesty.</p>
+<p>Durable SQL tasks/events store plan hashes, identity bindings and outcomes, <strong>not</strong>
+full plan bodies/source quotes. The runner may hold the current candidate in
+private transient state, but must discard expired source packets/proposed copied
+text on 410/replacement and retain only hashes/IDs/recovery metadata. No source
+body archive in coordination receipts or model traces. Runtime retention rules
+also apply to indirect copies. Authored published Wiki knowledge follows existing
+latest-only and stale-evidence semantics.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="c5--apply-transaction-and-verification">C5 — Apply, transaction and verification<a href="#c5--apply-transaction-and-verification" class="hash-link" aria-label="Direct link to C5 — Apply, transaction and verification" title="Direct link to C5 — Apply, transaction and verification" translate="no">​</a></h2>
+<p>Standalone bundle publication is insufficient for a compiler. The trusted guarded
+caller reuses bundle validation/dispatch inside <strong>one</strong> transaction covering
+current authorization, live lease/fence, policy, sources, target revisions,
+content publication, dependencies, source checkpoint and payload-free receipt.
+Validation before a network model call is advisory; apply rechecks everything.
+Refactor trusted connection composition minimally without exposing callbacks,
+arbitrary SQL or bypasses to the client. Existing generic bundle behavior stays
+compatible and independently authorized.</p>
+<p>Preserve lock order: object mutex (when required), knowledge mutex, authority
+locks, current-content lock, then compiler policy/budget/run/task rows and target
+locks in stable order. A tracking-only operation must not hold a compiler row
+while later waiting for the knowledge/content locks. Source publication and
+invalidation must use compatible order; reverse dependency fanout is bounded.
+Staleness queries compare current identities immediately, without writing on GET;
+the sweeper later persists stale reasons and tasks. Publish-time source checks
+and the current-content lock prevent a replacement racing a validated apply.</p>
+<p>A commit returns <code>applied_pending_verify</code> with actual results. The agent reads
+back every changed target and cited original under current authority; a separate
+verify write records exact observed revisions/hashes and finishes only matching
+proofs. A database response or queued task is not completion. A target edited
+before verification stays conflict/partial, preserving both authored change and
+recovery identity. Readback proves persisted content, not factual correctness.
+Multi-bundle work uses multiple bounded child tasks with separate verification;
+never call a partially committed multi-bundle plan atomic.</p>
+<p>If a source is replaced, archived, removed, incomplete or inaccessible, keep
+authored knowledge, mark dependencies stale/unavailable and queue bounded
+revalidation only when eligible. No silent rebinding to new text after 410.
+A retired chunk&#x27;s identity survives as an opaque dependency, with no live FK that
+would retain or block deletion of superseded bodies. Terminal outcomes and replay
+receipts are metadata-only. Revalidation explicitly reads new evidence and uses
+a new plan/replay identity; verified status never transfers from an old revision.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="c6--leases-retries-and-budgets">C6 — Leases, retries and budgets<a href="#c6--leases-retries-and-budgets" class="hash-link" aria-label="Direct link to C6 — Leases, retries and budgets" title="Direct link to C6 — Leases, retries and budgets" translate="no">​</a></h2>
+<p>Logical run identity is space + kind + local cycle key for daily/weekly, or an
+explicit stable key for bootstrap/manual/retrieval. Lease tuple is exactly
+<code>run_id, lease_owner, fencing_generation</code>, bound to actor and acknowledged policy/
+profile revision. Reservation binds selected task revision and current run fence.
+No independent second task lease. Renew before expiry. A takeover issues a new
+fence and consumes an attempt for new work. A current worker can verify an
+already committed publication after expiry, including at the attempt cap or in
+a different run, with no additional task attempt or reservation debit. An
+exhausted run can obtain a recovery-only fence to verify committed work or
+reconcile existing provider calls. Outstanding provider calls stay with their
+original run. If a legacy project host expires at its attempt limit, claim
+the original compiler cycle with a live lease from a later host cycle of the
+same workflow and project configuration. That fence only settles existing calls
+against their original budget windows and releases the compiler run when those
+calls are resolved. It selects no tasks, and a partial release records only the
+run state. Reconciliation also settles a task
+still owned by the original run if a policy change prevented reattachment.
+Expired ordinary reservations at their attempt limit are settled as failed with
+<code>retry_exhausted</code>, releasing queue capacity.
+A stale/expired/transferred/configuration-invalidated fence rejects new writes
+<strong>and replay</strong>, even if an older request committed successfully. A current worker
+first reads the saved task/apply outcome and reconciles it.</p>
+<p>Run claims that issue a lease, plan apply, verification and run checkpoints
+recheck the fence, invocation deadline and any parent project lease after staging
+writes, events and receipts. Expiry at this point rolls back the transaction.
+Project claims also recheck the submitted host lease after staging or reading a
+receipt for an outcome without a compiler lease. Lease-bound replays recheck
+the fence after evidence checks and receipt readback.
+Finish, partial and final successor reconciliation checkpoints check their staged
+run state and support exact replay under the original live fence. Recovery-only
+claims and recovery writes retain the same tail checks, including validation of
+any successor project lease. Compilation mutations use read-committed
+transactions so authority checks after locking see committed changes.</p>
+<p>Task states: <code>queued → leased → planned → applied_pending_verify → succeeded</code>;
+branches <code>no_change</code>, <code>needs_review</code>, <code>deferred</code>, <code>conflict</code>, <code>failed</code>, <code>uncertain</code>,
+<code>superseded</code>. Only live-fenced validated publication enters applied state; M1
+cannot record it without M2&#x27;s trusted publication receipt. Planned stores identity/
+hash only. Retryable failures release reservation and set backoff; semantic review
+holds do not consume inference indefinitely. Terminal repeated proposal returns
+its actual existing outcome. Explicit new evidence/profile input permits a new
+linked generation of work. Attempts and budget reservations never reset on rename,
+replay, timezone changes, lease transfer or moving a task between run kinds.</p>
+<p>Before model invocation reserve a request ID, maximum input/output tokens and
+run/day allowance; record started and then returned/failed/uncertain separately
+as fixed checkpoint observations. An interrupted started request is uncertain;
+reconcile provider/runner state before retry, charge reserved maximum when usage
+is unavailable, and stop after maximum attempts. Local idempotency cannot promise
+exactly-once provider execution. Reservations across manual/bootstrap/retrieval/
+daily/weekly share day limits; weekly also observes its own ceiling. Shared
+windows take their caps from the space policy. A project-bound run applies the
+narrower project limits to its own work. Server time and policy timezone define
+windows. A cap or timezone edit retains the active snapshot and counters until
+the original window closes. Hard bounds are in PLAN.</p>
+<p>Each mutation carries a stable actor/space/request key and canonical fingerprint.
+Identical uncertain retry retains both; changed content requires a new key after
+reconciliation. Receipt replay rechecks access/fence/policy and current-content
+retirement first. Source/target supersession returns authorized
+<code>content_superseded</code> (HTTP 410). Conflicts return 409; invalid input 422;
+policy/authority/scope rejection uses existing 403 mappings; queue/budget holds
+are explicit bounded outcomes with next eligible time, never a successful publish.
+Use fixed sanitized error codes: no model prompts, credential-bearing URLs or
+source/conversation text in errors/logs. Lost response after commit is resolved
+by task/outcome identity plus actual target reads, not a new create request.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="c7--compatibility-migration-and-rollout">C7 — Compatibility, migration and rollout<a href="#c7--compatibility-migration-and-rollout" class="hash-link" aria-label="Direct link to C7 — Compatibility, migration and rollout" title="Direct link to C7 — Compatibility, migration and rollout" translate="no">​</a></h2>
+<p>M0 adds no migration/version/lock/runtime/package changes. M1 uses the next actual
+migration ID, additive empty coordination tables, closed server health/version
+metadata, wheel/archive inclusion and repeated-upgrade tests. Existing knowledge,
+projects, OAuth/key authority and disabled policies remain unchanged. No backfill,
+source rescan, project initialization or schedule activation during migration.
+No downgrade is promised; supported backup/restore retains coordination identities,
+current-only bodies, counters and fences. Restored leases must be invalidated or
+expired before external workers resume; predecessor credentials cannot regain
+new authority. Test a real genuine-predecessor upgrade and clean restore.</p>
+<p>Producer Core development uses an explicit local override. Immutable Core release,
+consumer tag/range/lock adoption and actual published-image/native checks remain
+separate. Old servers omit unavailable workflows from generated capability guidance;
+new archives must never silently require nonexistent compiler tools. Preserve
+registered app identity and existing consent, requesting fresh scopes only through
+explicit approval when actually needed (no new scopes selected by this design).</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="acceptance-matrix">Acceptance matrix<a href="#acceptance-matrix" class="hash-link" aria-label="Direct link to Acceptance matrix" title="Direct link to Acceptance matrix" translate="no">​</a></h2>
+<table><thead><tr><th>First milestone</th><th>Required observable controls</th></tr></thead><tbody><tr><td>M0</td><td>Frozen synthetic hashes and separate retrieval labels; current source-only retrieval; deterministic existing profile plans; multiple relational Wiki/graph/claim records with exact citations; replay/no-change; source replacement/410/stale support; source instruction inert; baseline SQL schema unchanged.</td></tr><tr><td>M1</td><td>Disabled/restricted policy, Reader/Write-only/cross-space/key boundaries, duplicate proposals, queue caps, real concurrent reservations, lease expiry/takeover/crash recovery, stale-fence replay, policy changes, retry/usage windows, indexed queries, migrations/package/restore.</td></tr><tr><td>M2</td><td>Initial bounded validated apply, false/uncertain/contrary assertions, exact quote/hash/revision validation, semantic duplicate candidate decisions, authored/concurrent edits, atomic rollback, lost-response recovery, verification and plan injection.</td></tr><tr><td>M3</td><td>Resumable bootstrap, unchanged inference/write suppression, source replacement/archive/deletion/failed first extraction, incomplete multipart and part shrink, cursor churn/late publication, dependency invalidation, rotating bounded review and project/non-project scope.</td></tr><tr><td>M4</td><td>After-answer no-change/proposal/low-risk branch, zero Reader writes, policy feedback gate, no conversation/label retention, bounded latency/usage and answer independent of learning failure.</td></tr><tr><td>M5</td><td>Actual generated/installed skill discovery, deterministic archives, current/older capabilities, UI selected-space EN/IT/theme/keyboard, installed external runner, actual model/tool execution, key/OAuth auth failure, redacted logs, cron/systemd due runs, DST/retry/missed run and ChatGPT capability limits.</td></tr><tr><td>M6</td><td>Full matrix plus matched frozen source-identical A/B, independently graded answers/unsupported assertions, citations/quality/latency/cost/coverage and authorized private documentation acceptance, all failures preserved.</td></tr></tbody></table>
+<p>No test that asserts a fixture&#x27;s desired future state counts as testing that
+future server behavior. M0 deterministic responses are selected by source key,
+never evaluation questions. Real model improvements, production mutation and
+unattended host scheduling remain separately measured gates.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="m3-additive-maintenance-contract">M3 additive maintenance contract<a href="#m3-additive-maintenance-contract" class="hash-link" aria-label="Direct link to M3 additive maintenance contract" title="Direct link to M3 additive maintenance contract" translate="no">​</a></h2>
+<p>See <a class="" href="/ns8-czero/docs/knowledge-compilation/M3/">M3</a>. Private SQL publication sequence markers implement C3&#x27;s trusted
+publication ordering without relying on historical ingestion timestamps. The
+six-table coordination store retains inventory/semantic cursors as non-executable
+run rows. Sources and verified Wiki/entity/claim/relationship records remain the
+only knowledge authorities. No source bodies or giant index are stored here.</p>
+<p><code>source_assessment</code> tasks cannot publish and use document/model budgets rather
+than page budget. Their canonical child proposals use the unchanged M2 engine.
+<code>assessed</code> means external analysis was recorded; only fresh originals, fully read
+context, no unresolved findings and independently verified current children may
+advance successful source coverage. Exact stale dependencies stay stale until
+actual M2 revalidation. Discovery/assessment acknowledgement is not compilation.
+A replacement generation can use the outstanding-task slot of the assessment it
+supersedes. Completion rechecks the current 20-target cap, including verified
+child outputs. Overflow holds the assessment with <code>target_overflow</code> and leaves
+source coverage partial. A finish checkpoint that discovers the overflow records
+a partial run.</p>
+<p>Additional MCP operations: compilation_discovery_get (read-only GET /discovery),
+compilation_discover (POST /discover), compilation_assessment_complete (POST
+/assess), compilation_semantic_select (POST /semantic/select) and
+compilation_semantic_review (POST /semantic/review), under /api/v1/compilation.
+Writes retain enabled policy, current Read+Write/Editor, exact selected space,
+expected run/task revisions, live actor/owner/fence, replay identities and shared
+budgets. Daily/weekly project claims additionally carry the actual project_lease;
+project expiry/configuration changes fence compiler work too. Project queue
+selection requires every bound original to be tracked by an enabled project
+connector before applying the task limit. Finish includes each persisted
+selection, even if a successor run now owns it. Existing project semantic APIs
+and phases remain unchanged. Ordinary-space review uses their
+shared bounded rotating/risk-prioritized SQL selector, with its own durable cursor.
+A completed selected batch never establishes full-corpus coverage.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="m4-additive-feedback-contract">M4 additive feedback contract<a href="#m4-additive-feedback-contract" class="hash-link" aria-label="Direct link to M4 additive feedback contract" title="Direct link to M4 additive feedback contract" translate="no">​</a></h2>
+<p>See <a class="" href="/ns8-czero/docs/knowledge-compilation/M4/">M4</a>. Search and its GET/MCP read annotations remain unchanged. The
+external <code>compilation_client.feedback_after_answer</code> accepts only a bounded
+source-backed observation after host-attested answer delivery. No query/answer/
+conversation/benchmark parameter, model callback or server hook is introduced.
+Missing actual Read+Write capabilities, explicit read-only tasks and disabled
+selected-space feedback skip learning. Current Wiki/source/task comparisons gate
+at most one existing <code>compilation_propose</code> and independent saved-task readback.</p>
+<p>A stable source-derived topic and current exact identities retain M1 deduplication.
+The seven-call/five-second handoff makes no publication or new model request, even
+under automatic-supported policy. Existing M2/M3 maintenance processes queued
+work under its own current policy, classification and budgets. Uncertain writes
+retain the caller&#x27;s opaque replay identity; no retry or exception text is emitted.
+A saved proposal is pending work, never a compiled or verified factual assertion.
+Hosts unable to continue after the answer skip feedback rather than claiming
+background execution. No table, API operation, scope or connection ID
+is added. Schema0035 adds only a partial assessment-key index to repair an
+inherited M3 foreign-key/maintenance lookup;0034 is preserved and migrations
+retain all existing rows and authority. Older servers require only the actual operations used by queueing.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="m5-additive-host-and-weekly-reservation-contract">M5 additive host and weekly reservation contract<a href="#m5-additive-host-and-weekly-reservation-contract" class="hash-link" aria-label="Direct link to M5 additive host and weekly reservation contract" title="Direct link to M5 additive host and weekly reservation contract" translate="no">​</a></h2>
+<p>See <a class="" href="/ns8-czero/docs/knowledge-compilation/M5/">M5</a>. Downloadable scheduling references and selected-space prompts
+never install tasks or grant access. The external c0-compile package uses current
+API-key authority, actual capabilities and common compiler helpers; neither Core
+nor its server/worker imports or invokes the model adapter. Private minimal
+journals retain request identities before I/O and stop automatic uncertain replay.</p>
+<p>reserve_model optionally accepts semantic_page_id +current source_bindings
+instead of leased task identity. Only a pending ordinary-space weekly selection
+qualifies; current original/page identities, actor/fence, shared document/page/model
+budgets and unresolved-call exclusion remain authoritative. Returned semantic
+usage can prove that exact selected review, never a child task&#x27;s inference or
+publication. Reviews with current originals use the same day and week document
+caps even without a model call. The same page and exact evidence reuse a support
+reservation within the same budget windows, including after a lease handoff.
+A budget deferral preserves the pending selection and its cursor. Renew the run
+before charging support to a new window. Existing task inputs and SQL schema remain
+compatible. Older capabilities omit the alternative and the host reports pending/blocked review.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="m6-additive-measurement-contract">M6 additive measurement contract<a href="#m6-additive-measurement-contract" class="hash-link" aria-label="Direct link to M6 additive measurement contract" title="Direct link to M6 additive measurement contract" translate="no">​</a></h2>
+<p>See <a class="" href="/ns8-czero/docs/knowledge-compilation/M6/">M6</a> and <a class="" href="/ns8-czero/docs/knowledge-compilation/OPERATIONS/">operational gates</a>. The benchmark&#x27;s optional
+compiler publisher uses production Core validation/publication/readback only in
+owned disposable SQL fixtures. Source-only proposals require an exact corpus/plan
+review before queue-only apply. The existing semantic publisher remains default;
+no Core/API/schema/scope/runtime behavior changes. Builder usage and reviewed
+manual publication remain separate from unattended server-reserved inference.
+Independent answer audits bind frozen inputs and actual episodes, retain unknown,
+unreviewed and runner-failure denominators, and never equate quotation matching
+with answer correctness. Failed quality targets and missing live authority remain
+open acceptance gates rather than inferred success.</p></div><footer class="theme-doc-footer docusaurus-mt-lg"><div class="row margin-top--sm theme-doc-footer-edit-meta-row"><div class="col noPrint_WFHX"><a href="https://github.com/Stell0/ns8-czero/edit/main/docs/knowledge-compilation/CONTRACTS.md" target="_blank" rel="noopener noreferrer" class="theme-edit-this-page"><svg fill="currentColor" height="20" width="20" viewBox="0 0 40 40" class="iconEdit_Z9Sw" aria-hidden="true"><g><path d="m34.5 11.7l-3 3.1-6.3-6.3 3.1-3q0.5-0.5 1.2-0.5t1.1 0.5l3.9 3.9q0.5 0.4 0.5 1.1t-0.5 1.2z m-29.5 17.1l18.4-18.5 6.3 6.3-18.4 18.4h-6.3v-6.2z"></path></g></svg>Edit this page</a></div><div class="col lastUpdated_JAkA"></div></div></footer></article><nav class="docusaurus-mt-lg pagination-nav" aria-label="Docs pages"><a class="pagination-nav__link pagination-nav__link--prev" href="/ns8-czero/docs/knowledge-compilation/BASELINE/"><div class="pagination-nav__sublabel">Previous</div><div class="pagination-nav__label">M0 baseline and acceptance</div></a><a class="pagination-nav__link pagination-nav__link--next" href="/ns8-czero/docs/knowledge-compilation/M1/"><div class="pagination-nav__sublabel">Next</div><div class="pagination-nav__label">M1 — durable compilation coordination</div></a></nav></div></div><div class="col col--3"><div class="tableOfContents_bqdL thin-scrollbar theme-doc-toc-desktop"><ul class="table-of-contents table-of-contents__left-border"><li><a href="#c1--authority-and-learning" class="table-of-contents__link toc-highlight">C1 — Authority and learning</a></li><li><a href="#c2--identity-and-deduplication" class="table-of-contents__link toc-highlight">C2 — Identity and deduplication</a></li><li><a href="#c3--discover-and-coverage" class="table-of-contents__link toc-highlight">C3 — Discover and coverage</a></li><li><a href="#c4--analyze-plan-and-validation" class="table-of-contents__link toc-highlight">C4 — Analyze, plan and validation</a></li><li><a href="#c5--apply-transaction-and-verification" class="table-of-contents__link toc-highlight">C5 — Apply, transaction and verification</a></li><li><a href="#c6--leases-retries-and-budgets" class="table-of-contents__link toc-highlight">C6 — Leases, retries and budgets</a></li><li><a href="#c7--compatibility-migration-and-rollout" class="table-of-contents__link toc-highlight">C7 — Compatibility, migration and rollout</a></li><li><a href="#acceptance-matrix" class="table-of-contents__link toc-highlight">Acceptance matrix</a></li><li><a href="#m3-additive-maintenance-contract" class="table-of-contents__link toc-highlight">M3 additive maintenance contract</a></li><li><a href="#m4-additive-feedback-contract" class="table-of-contents__link toc-highlight">M4 additive feedback contract</a></li><li><a href="#m5-additive-host-and-weekly-reservation-contract" class="table-of-contents__link toc-highlight">M5 additive host and weekly reservation contract</a></li><li><a href="#m6-additive-measurement-contract" class="table-of-contents__link toc-highlight">M6 additive measurement contract</a></li></ul></div></div></div></div></main></div></div></div><footer class="theme-layout-footer footer"><div class="container container-fluid"><div class="footer__links text--center"><div class="footer__links"><a href="https://stell0.github.io/ns8-czero/" target="_blank" rel="noopener noreferrer" class="footer__link-item">C0 home<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a><span class="footer__link-separator">·</span><a href="https://github.com/Stell0/ns8-czero/issues" target="_blank" rel="noopener noreferrer" class="footer__link-item">Report a documentation issue<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a></div></div></div></footer></div>
+</body>
+</html>

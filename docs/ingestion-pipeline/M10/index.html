@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en" dir="ltr" class="docs-wrapper plugin-docs plugin-id-default docs-version-current docs-doc-page docs-doc-id-ingestion-pipeline/M10" data-has-hydrated="false">
+<head>
+<meta charset="UTF-8">
+<meta name="generator" content="Docusaurus v3.10.2">
+<title data-rh="true">M10 — measurement and guarded rollout | C0 Documentation</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://stell0.github.io/ns8-czero/docs/ingestion-pipeline/M10/"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="M10 — measurement and guarded rollout | C0 Documentation"><meta data-rh="true" name="description" content="Implementation and deterministic/disposable acceptance are complete; model/held-out"><meta data-rh="true" property="og:description" content="Implementation and deterministic/disposable acceptance are complete; model/held-out"><link data-rh="true" rel="icon" href="https://stell0.github.io/ns8-czero/ice.svg"><link data-rh="true" rel="canonical" href="https://stell0.github.io/ns8-czero/docs/ingestion-pipeline/M10/"><link data-rh="true" rel="alternate" href="https://stell0.github.io/ns8-czero/docs/ingestion-pipeline/M10/" hreflang="en"><link data-rh="true" rel="alternate" href="https://stell0.github.io/ns8-czero/docs/ingestion-pipeline/M10/" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"M10 — measurement and guarded rollout","item":"https://stell0.github.io/ns8-czero/docs/ingestion-pipeline/M10"}]}</script><link rel="stylesheet" href="/ns8-czero/docs/assets/css/styles.eca06c5f.css">
+<script src="/ns8-czero/docs/assets/js/runtime~main.da110451.js" defer="defer"></script>
+<script src="/ns8-czero/docs/assets/js/main.4f3a5ac4.js" defer="defer"></script>
+</head>
+<body>
+<svg style="display: none;"><defs>
+<symbol id="theme-svg-external-link" viewBox="0 0 24 24"><path fill="currentColor" d="M21 13v10h-21v-19h12v2h-10v15h17v-8h2zm3-12h-10.988l4.035 4-6.977 7.07 2.828 2.828 6.977-7.07 4.125 4.172v-11z"/></symbol>
+</defs></svg>
+<script>!function(){var t=function(){try{return new URLSearchParams(window.location.search).get("docusaurus-theme")}catch(t){}}()||function(){try{return window.localStorage.getItem("theme")}catch(t){}}();document.documentElement.setAttribute("data-theme",t||"light"),document.documentElement.setAttribute("data-theme-choice",t||"light")}(),function(){try{const c=new URLSearchParams(window.location.search).entries();for(var[t,e]of c)if(t.startsWith("docusaurus-data-")){var a=t.replace("docusaurus-data-","data-");document.documentElement.setAttribute(a,e)}}catch(t){}}()</script><div id="__docusaurus"><div role="region" aria-label="Skip to main content"><a class="skipToContent_fXgn" href="#__docusaurus_skipToContent_fallback">Skip to main content</a></div><nav aria-label="Main" class="theme-layout-navbar navbar navbar--fixed-top"><div class="navbar__inner"><div class="theme-layout-navbar-left navbar__items"><button aria-label="Toggle navigation bar" aria-expanded="false" class="navbar__toggle clean-btn" type="button"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path stroke="currentColor" stroke-linecap="round" stroke-miterlimit="10" stroke-width="2" d="M4 7h22M4 15h22M4 23h22"></path></svg></button><a class="navbar__brand" href="/ns8-czero/docs/"><b class="navbar__title text--truncate">C0 Documentation</b></a><a href="https://stell0.github.io/ns8-czero/" target="_blank" rel="noopener noreferrer" class="navbar__item navbar__link">C0 home<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a></div><div class="theme-layout-navbar-right navbar__items navbar__items--right"><a href="https://github.com/Stell0/ns8-czero" target="_blank" rel="noopener noreferrer" class="navbar__item navbar__link">GitHub<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a><div class="toggle_vylO colorModeToggle_DEke"><button class="clean-btn toggleButton_gllP toggleButtonDisabled_aARS" type="button" disabled="" title="system mode" aria-label="Switch between dark and light mode (currently system mode)"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP lightToggleIcon_pyhR"><path fill="currentColor" d="M12,9c1.65,0,3,1.35,3,3s-1.35,3-3,3s-3-1.35-3-3S10.35,9,12,9 M12,7c-2.76,0-5,2.24-5,5s2.24,5,5,5s5-2.24,5-5 S14.76,7,12,7L12,7z M2,13l2,0c0.55,0,1-0.45,1-1s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S1.45,13,2,13z M20,13l2,0c0.55,0,1-0.45,1-1 s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S19.45,13,20,13z M11,2v2c0,0.55,0.45,1,1,1s1-0.45,1-1V2c0-0.55-0.45-1-1-1S11,1.45,11,2z M11,20v2c0,0.55,0.45,1,1,1s1-0.45,1-1v-2c0-0.55-0.45-1-1-1C11.45,19,11,19.45,11,20z M5.99,4.58c-0.39-0.39-1.03-0.39-1.41,0 c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0s0.39-1.03,0-1.41L5.99,4.58z M18.36,16.95 c-0.39-0.39-1.03-0.39-1.41,0c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0c0.39-0.39,0.39-1.03,0-1.41 L18.36,16.95z M19.42,5.99c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06c-0.39,0.39-0.39,1.03,0,1.41 s1.03,0.39,1.41,0L19.42,5.99z M7.05,18.36c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06 c-0.39,0.39-0.39,1.03,0,1.41s1.03,0.39,1.41,0L7.05,18.36z"></path></svg><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP darkToggleIcon_wfgR"><path fill="currentColor" d="M9.37,5.51C9.19,6.15,9.1,6.82,9.1,7.5c0,4.08,3.32,7.4,7.4,7.4c0.68,0,1.35-0.09,1.99-0.27C17.45,17.19,14.93,19,12,19 c-3.86,0-7-3.14-7-7C5,9.07,6.81,6.55,9.37,5.51z M12,3c-4.97,0-9,4.03-9,9s4.03,9,9,9s9-4.03,9-9c0-0.46-0.04-0.92-0.1-1.36 c-0.98,1.37-2.58,2.26-4.4,2.26c-2.98,0-5.4-2.42-5.4-5.4c0-1.81,0.89-3.42,2.26-4.4C12.92,3.04,12.46,3,12,3L12,3z"></path></svg><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP systemToggleIcon_QzmC"><path fill="currentColor" d="m12 21c4.971 0 9-4.029 9-9s-4.029-9-9-9-9 4.029-9 9 4.029 9 9 9zm4.95-13.95c1.313 1.313 2.05 3.093 2.05 4.95s-0.738 3.637-2.05 4.95c-1.313 1.313-3.093 2.05-4.95 2.05v-14c1.857 0 3.637 0.737 4.95 2.05z"></path></svg></button></div><div class="navbarSearchContainer_Bca1"><div class="navbar__search searchBarContainer_NW3z" dir="ltr"><svg aria-hidden="true" class="searchIcon_T3tP" focusable="false" viewBox="0 0 16 16"><path fill="currentColor" d="M6.02945 10.20327a4.17382 4.17382 0 1 1 4.17382-4.17382 4.15609 4.15609 0 0 1-4.17382 4.17382Zm9.69195 4.2199-4.8225-4.82338A5.88021 5.88021 0 0 0 12.058 6.02856 6.00467 6.00467 0 1 0 9.59979 10.8989l4.82338 4.82338a.89729.89729 0 0 0 1.29912 0 .89749.89749 0 0 0-.00087-1.29909Z"></path></svg><input placeholder="Search" aria-label="Search" class="navbar__search-input searchInput_YFbd" value=""><div class="loadingRing_RJI3 searchBarLoadingRing_YnHq"><div></div><div></div><div></div><div></div></div></div></div></div></div><div role="presentation" class="navbar-sidebar__backdrop"></div></nav><div id="__docusaurus_skipToContent_fallback" class="theme-layout-main main-wrapper mainWrapper_z2l0"><div class="docsWrapper_hBAB"><button aria-label="Scroll back to top" class="clean-btn theme-back-to-top-button backToTopButton_sjWU" type="button"></button><div class="docRoot_UBD9"><aside class="theme-doc-sidebar-container docSidebarContainer_YfHR"><div class="sidebarViewport_aRkj"><div class="sidebar_njMd"><nav aria-label="Docs sidebar" class="menu thin-scrollbar menu_SIkG"><ul class="theme-doc-sidebar-menu menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-1 menu__list-item"><a class="menu__link" href="/ns8-czero/docs/"><span class="linkLabel_WmDU">Start here</span></a></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="true" href="/ns8-czero/docs/user-guide/"><span class="categoryLinkLabel_W154">Use C0</span></a></div><ul class="menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/user-guide/"><span class="linkLabel_WmDU">Using C0 knowledge</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/full-documents/"><span class="linkLabel_WmDU">Complete current source documents</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/structured-tables/"><span class="linkLabel_WmDU">Generic structured tables</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/llm-wiki/"><span class="linkLabel_WmDU">Create and maintain an LLM Wiki</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/wiki-maintenance/"><span class="linkLabel_WmDU">Recurring LLM Wiki maintenance</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/automatic-sources/"><span class="linkLabel_WmDU">Automatic sources</span></a></li></ul></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="true" href="/ns8-czero/docs/byoa/"><span class="categoryLinkLabel_W154">Connect an assistant</span></a></div><ul class="menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/byoa/"><span class="linkLabel_WmDU">Connect an AI assistant to C0</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/chatgpt/"><span class="linkLabel_WmDU">Connect ChatGPT to C0</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/plugin/"><span class="linkLabel_WmDU">Package C0 workflows for ChatGPT web</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/api-keys/"><span class="linkLabel_WmDU">Personal API keys</span></a></li></ul></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/administration/"><span class="categoryLinkLabel_W154">Install and administer</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/projects/"><span class="categoryLinkLabel_W154">Run a research project</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/development/"><span class="categoryLinkLabel_W154">Develop with C0</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" href="/ns8-czero/docs/retrieval-benchmark/"><span class="categoryLinkLabel_W154">Evaluate retrieval</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-1 menu__list-item"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret menu__link--active" role="button" aria-expanded="true" href="/ns8-czero/docs/documentation-review/"><span class="categoryLinkLabel_W154">Plans and historical records</span></a></div><ul class="menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/documentation-review/"><span class="linkLabel_WmDU">Documentation review — 8 November 2026</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/cross-space-references-plan/"><span class="linkLabel_WmDU">Secure cross-space references</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/c0-agent-memory-baseline/"><span class="linkLabel_WmDU">c0-agent-memory-baseline</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/m14-readiness/"><span class="linkLabel_WmDU">m14-readiness</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/m14-release-notes/"><span class="linkLabel_WmDU">m14-release-notes</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-2 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/support-integration-plan/"><span class="linkLabel_WmDU">C0 UI and documentation refactor</span></a></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-2 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" tabindex="0" href="/ns8-czero/docs/CONS_S01_PLAN/"><span class="categoryLinkLabel_W154">Consolidation plans</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-2 menu__list-item"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret menu__link--active" role="button" aria-expanded="true" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/BASELINE/"><span class="categoryLinkLabel_W154">Ingestion pipeline</span></a></div><ul class="menu__list"><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/BASELINE/"><span class="linkLabel_WmDU">M0 baseline evidence — 2 November 2026</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/CONTRACTS/"><span class="linkLabel_WmDU">M0 extraction contracts</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/M1/"><span class="linkLabel_WmDU">M1 — durable extraction execution</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link menu__link--active" aria-current="page" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/M10/"><span class="linkLabel_WmDU">M10 — measurement and guarded rollout</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/M2/"><span class="linkLabel_WmDU">M2 — PDF units and complete publication</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/M3/"><span class="linkLabel_WmDU">M3 — bounded parallel extraction</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/M4/"><span class="linkLabel_WmDU">M4 — DOCX, Markdown, plain text and crawler Markdown</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/M5/"><span class="linkLabel_WmDU">M5 — current structure and section chunks</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/M6/"><span class="linkLabel_WmDU">M6 — optional local page OCR</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/M7/"><span class="linkLabel_WmDU">M7 — current-owned, space-scoped reuse</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/M8/"><span class="linkLabel_WmDU">M8 — exact selective context</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/M9/"><span class="linkLabel_WmDU">M9 — progress, diagnostics and controlled recovery</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/PLAN/"><span class="linkLabel_WmDU">C0 ingestion pipeline — implementation plan</span></a></li><li class="theme-doc-sidebar-item-link theme-doc-sidebar-item-link-level-3 menu__list-item"><a class="menu__link" tabindex="0" href="/ns8-czero/docs/ingestion-pipeline/ROLLOUT/"><span class="linkLabel_WmDU">Disposable ingestion pilot and recovery</span></a></li></ul></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-2 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" tabindex="0" href="/ns8-czero/docs/knowledge-compilation/PLAN/"><span class="categoryLinkLabel_W154">Knowledge compilation</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-2 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" tabindex="0" href="/ns8-czero/docs/projects/WIKIPLANT_COMPATIBILITY/"><span class="categoryLinkLabel_W154">WikiPlant</span></a></div></li><li class="theme-doc-sidebar-item-category theme-doc-sidebar-item-category-level-2 menu__list-item menu__list-item--collapsed"><div class="menu__list-item-collapsible"><a class="categoryLink_byQd menu__link menu__link--sublist menu__link--sublist-caret" role="button" aria-expanded="false" tabindex="0" href="/ns8-czero/docs/history/AGENTS/"><span class="categoryLinkLabel_W154">Archive</span></a></div></li></ul></li></ul></nav></div></div></aside><main class="docMainContainer_TBSr"><div class="container padding-top--md padding-bottom--lg"><div class="row"><div class="col docItemCol_VOVn"><div class="docItemContainer_Djhp"><article><nav class="theme-doc-breadcrumbs breadcrumbsContainer_Z_bl" aria-label="Breadcrumbs"><ul class="breadcrumbs"><li class="breadcrumbs__item"><a aria-label="Home page" class="breadcrumbs__link" href="/ns8-czero/docs/"><svg viewBox="0 0 24 24" class="breadcrumbHomeIcon_YNFT"><path d="M10 19v-5h4v5c0 .55.45 1 1 1h3c.55 0 1-.45 1-1v-7h1.7c.46 0 .68-.57.33-.87L12.67 3.6c-.38-.34-.96-.34-1.34 0l-8.36 7.53c-.34.3-.13.87.33.87H5v7c0 .55.45 1 1 1h3c.55 0 1-.45 1-1z" fill="currentColor"></path></svg></a></li><li class="breadcrumbs__item"><span class="breadcrumbs__link">Plans and historical records</span></li><li class="breadcrumbs__item"><span class="breadcrumbs__link">Ingestion pipeline</span></li><li class="breadcrumbs__item breadcrumbs__item--active"><span class="breadcrumbs__link">M10 — measurement and guarded rollout</span></li></ul></nav><div class="tocCollapsible_ETCw theme-doc-toc-mobile tocMobile_ITEo"><button type="button" class="clean-btn tocCollapsibleButton_TO0P">On this page</button></div><div class="theme-doc-markdown markdown"><header><h1>M10 — measurement and guarded rollout</h1></header>
+<p>Implementation and deterministic/disposable acceptance are complete; model/held-out
+answer quality remains open by operator decision. Building on accepted M1–M9,
+this implementation provides reproducible measurements, destructive disposable
+recovery, genuine-predecessor native upgrade/reindex proof and operator rollback
+instructions. It does not enable a production default or change an installation.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="extraction-measurements">Extraction measurements<a href="#extraction-measurements" class="hash-link" aria-label="Direct link to Extraction measurements" title="Direct link to Extraction measurements" translate="no">​</a></h2>
+<p>Run <code>scripts/benchmark-ingestion.py</code> with an explicit loopback PostgreSQL
+administrator URL in <code>CZERO_EVAL_DATABASE_URL</code> and a new private <code>--output</code>.
+The runner creates/drops only its own randomly named databases; measurement
+children refuse every other database name. Every input is checked against the
+frozen M0 original/expected-text manifest before execution. No model is called.</p>
+<p>Compare the legacy whole-document handler with one/two/four queued workers,
+each with disabled result caching and with a prewarmed current owner in the same
+space. Rotate arm order between repetitions. Default five repetitions report
+median and nearest-rank P95; a one-pass <code>--smoke</code> result is explicitly exploratory.
+&quot;Cold&quot; means disabled output reuse, not flushed operating-system/disk caches.
+Continuous bounded one-shot drains exclude the native timer&#x27;s wake-up delay.</p>
+<p>Record upload, manifest/preflight, extraction/publication and verified end-to-end
+time, CPU seconds, 50 ms sampled process-tree RSS, explicitly labelled lifetime
+RSS, SQL statement count/aggregate elapsed time, database/table size and raw
+asynchronous PostgreSQL block/tuple/IO counters. These are observations, not a
+fabricated CPU quota, exact memory peak, synchronous IO attribution or billing
+estimate. Local OCR reports no provider charge; unavailable cost remains null.
+Whole text/hash, character count, source locations and every search-chunk span
+must match the independent canonical originals. Tiny inputs remain in the matrix.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="retrieval-comparison">Retrieval comparison<a href="#retrieval-comparison" class="hash-link" aria-label="Direct link to Retrieval comparison" title="Direct link to Retrieval comparison" translate="no">​</a></h2>
+<p><code>scripts/benchmark-selective-context.py --prepare</code> freezes source/corpus/rubric/
+driver hashes, four questions, matched interfaces and bounded resources without
+calling a model or database. <code>--fixture-check</code> exercises real Reader-scoped MCP
+and independent database/evidence grading with deterministic parent-side outputs;
+it explicitly cannot establish model quality.</p>
+<p>The separately authorized model comparison reuses the existing isolated Codex
+app-server driver, with actual read-only tools and one exact document generation
+for both arms. Each episode gets a fresh model workspace/process and Reader
+grant/client. Parent-side guards reject writes and other spaces. Original body,
+labels, grader and other questions stay outside the agent workspace. Actual
+selected text must be observed and exact cited chunks must cover every required
+span. Correct prose without observed evidence earns no evidence credit. Record
+actual calls, context bytes, reported tokens, latency and all failures. Prose
+entailment still needs independent review; lexical labels alone cannot accept it.
+No ChatGPT installation or native Codex-discovery acceptance is implied.</p>
+<p>Default comparison: eight <code>gpt-6-astra</code>/high turns through codex-cli 0.166.0,
+each bounded to eight calls, 180 seconds, 262144 context bytes and 16384 observed
+tokens. Token limits are checked from reported usage, not a billing quote.
+Model execution requires the explicit authorization in c0-evaluate-tools.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="recovery-and-upgrade">Recovery and upgrade<a href="#recovery-and-upgrade" class="hash-link" aria-label="Direct link to Recovery and upgrade" title="Direct link to Recovery and upgrade" translate="no">​</a></h2>
+<p><code>scripts/verify-ingestion-restart.py</code> refuses containers without its disposable
+name/label, reviewed immutable PostgreSQL image and exact loopback port binding.
+It targets the inspected immutable container ID. A separate database container
+keeps restart/fault injection away from all ordinary acceptance databases.
+The proof interrupts an uncommitted result, restarts PostgreSQL, verifies rollback
+and a previously successful unit, expires only the interrupted synthetic lease,
+rejects its stale completion, and starts a fresh actual worker process. It checks
+one complete current publication, exact body/locations/original and cleared staging.</p>
+<p>The existing Debian native update retains the genuine installed <code>31b0c85</code> image
+trio and its seeded source/identity/files/settings/schedule proof. No documentation
+image is substituted as a predecessor. At the end of native acceptance, explicit
+retained-original reindex is exercised on the restored two/four-worker OCR
+fixtures: same complete body/original, warm current reuse, fresh exact IDs, old
+citations 410, one current generation and real retired-original GC. Only the
+fixture&#x27;s retired cleanup intent is advanced; production cleanup delay stays
+unchanged. Artifact grading requires both reindex markers. Earlier tests keep
+their strict corpus/indexing assertions and failed evidence remains preserved.</p>
+<p>See <a class="" href="/ns8-czero/docs/ingestion-pipeline/ROLLOUT/">rollout and rollback</a>. Producer proof, immutable Core publication,
+released-consumer pin/lock/image proof and disposable opt-in pilot are separate
+gates. No stable module release or live deployment is part of this authorization.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="earlier-development-checkpoint">Earlier development checkpoint<a href="#earlier-development-checkpoint" class="hash-link" aria-label="Direct link to Earlier development checkpoint" title="Direct link to Earlier development checkpoint" translate="no">​</a></h2>
+<p>Eight measurement/grader controls, 65 existing/new strict evidence controls and
+two actual two/four-worker reindex fixtures pass. The MCP fixture control covers
+all eight question/interface pairs, with exact original evidence and no mutations.
+The earlier 280-background-record development corpus observes 96878 versus
+17775 serialized result bytes at two calls per fixture;
+these deterministic outputs are not model-quality or measured answer claims.
+Before any model turn, the final corpus uses 100 unrelated background records
+to fit the declared observed-token ceiling; the earlier corpus/report stays
+preserved. The rubric/questions and safety/evidence requirements are unchanged.
+The first extraction smoke checks whole, one/four-worker cold and two-worker warm
+plain text with exact body/locations/spans. Full repeated measurements, full
+failure/native/consumer gates and actual model results remain unaccepted here.</p>
+<p>The actual independent PostgreSQL restart proof passes rollback, preserved
+success, stale-token rejection, fresh worker process, exact original/body/
+locations, single publication and staging cleanup. Only page 2 has two attempts;
+the other four retain one. Its original cleanup failure exposed a stale
+administrator connection after restart; the shared disposable-database helper
+now pre-pings before dropping its owned database, and the successful repeat
+records cleanup completion. Earlier failed observations are retained.</p>
+<p>The operator explicitly chose to keep model-quality acceptance open on
+2026-11-03. No model turns are run for this task. Continue deterministic,
+protocol, recovery, native and released-consumer work; do not count fixture
+outputs as a substitute or use this candidate to change the production default.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="compatibility-measurement-checkpoint">Compatibility measurement checkpoint<a href="#compatibility-measurement-checkpoint" class="hash-link" aria-label="Direct link to Compatibility measurement checkpoint" title="Direct link to Compatibility measurement checkpoint" translate="no">​</a></h2>
+<p>Frozen source <code>f46c3bf</code> passes the independent PostgreSQL interruption proof and
+all eight actual MCP fixture controls. The final 100-background-record fixture
+observes median serialized result bytes of 39,099 (whole) and 17,647 (selective),
+with every required original span/citation verified and no mutations. This is a
+protocol/evidence control; model-quality acceptance remains false. The original
+M10 implementation <code>4e13aec</code> passes all 2,742 complete local cases without skips.
+Those sources/reports remain frozen and do not accept a changed successor.</p>
+<p>The first repeated matrix on the ordinary acceptance PostgreSQL server stops on
+a five-second content-lock wait during two-worker warm setup. A targeted repeat
+passes without changing code; no cause or reliability pass is inferred from it.
+A dedicated disposable measurement PostgreSQL server removes competing database
+work. Its original matrix passes 36 trials, then exposes a real M5 compatibility
+regression: optional structure rejects the frozen valid large Markdown body.
+Both failed matrices, their successful observations and private errors remain.</p>
+<p>The M5 successor bounds derivation early and preserves the complete valid body
+with null structure and effective fixed chunks when only optional metadata is
+too large. Parser/integrity failures still block publication. The M10 successor
+preserves that behavior alongside OCR/cache/context and reports requested versus
+effective chunk profiles, derivative availability and full search-chunk coverage.
+Current compatibility/OCR/cache/context/grader controls pass 38 cases. A new
+frozen-source complete matrix and recovery/protocol proofs remain required.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="executed-repeated-extraction-measurement">Executed repeated extraction measurement<a href="#executed-repeated-extraction-measurement" class="hash-link" aria-label="Direct link to Executed repeated extraction measurement" title="Direct link to Executed repeated extraction measurement" translate="no">​</a></h2>
+<p>Frozen <a href="https://github.com/Stell0/ns8-czero/tree/f31b81e0ab9a349b23382874ea685c65e038a038" target="_blank" rel="noopener noreferrer" class="">source <code>f31b81e</code></a> completes <strong>210 of 210 trials</strong>: six frozen originals, seven arms and five rotated repetitions. All complete-body/hash, character-count, location, exact chunk-span and full chunk-coverage controls pass. <a href="https://github.com/Stell0/ns8-czero/blob/main/docs/ingestion-pipeline/MEASUREMENTS.json" target="_blank" rel="noopener noreferrer" class="">All 42 groups</a> record median/P95 latency, upload/preflight/enqueue components, throughput, CPU, sampled process-tree RSS, SQL count/elapsed sums, database growth, profiles and cache observations. Raw successful observations stay private with SHA-256 <code>f300ea2fb91ed8d0d91114a5cffec1a162c8a9e2f903eb56471f512681c08542</code>.</p>
+<table><thead><tr><th>Original</th><th style="text-align:right">Whole</th><th style="text-align:right">Cold 1 worker</th><th style="text-align:right">Cold 2 workers</th><th style="text-align:right">Cold 4 workers</th><th style="text-align:right">Warm 2 workers</th></tr></thead><tbody><tr><td>readable-100.pdf</td><td style="text-align:right">0.409</td><td style="text-align:right">36.484</td><td style="text-align:right">25.191</td><td style="text-align:right">12.950</td><td style="text-align:right">5.134</td></tr><tr><td>blank-pages.pdf</td><td style="text-align:right">0.395</td><td style="text-align:right">2.282</td><td style="text-align:right">1.586</td><td style="text-align:right">1.261</td><td style="text-align:right">0.622</td></tr><tr><td>structured.docx</td><td style="text-align:right">0.398</td><td style="text-align:right">1.185</td><td style="text-align:right">1.211</td><td style="text-align:right">1.194</td><td style="text-align:right">0.840</td></tr><tr><td>fenced.md</td><td style="text-align:right">0.336</td><td style="text-align:right">0.415</td><td style="text-align:right">0.397</td><td style="text-align:right">0.391</td><td style="text-align:right">0.113</td></tr><tr><td>plain.txt</td><td style="text-align:right">0.303</td><td style="text-align:right">0.429</td><td style="text-align:right">0.415</td><td style="text-align:right">0.378</td><td style="text-align:right">0.131</td></tr><tr><td>multipart.md</td><td style="text-align:right">0.332</td><td style="text-align:right">2.112</td><td style="text-align:right">1.443</td><td style="text-align:right">1.135</td><td style="text-align:right">0.706</td></tr></tbody></table>
+<p>Values are P50 extraction/publication seconds. For queued arms, this includes manifest/preflight/enqueue plus draining and publication; the separately reported manifest component overlaps it. End-to-end additionally includes upload and verified readback. Do not add component medians. Five observations make nearest-rank P95 the largest observed value; they do not establish a confidence bound. Whole parsing is fastest for the readable synthetic PDF. Warm reuse helps small Markdown/text in this corpus. No general throughput improvement or production default change follows from these observations.</p>
+<p>The dedicated disposable PostgreSQL server has 2 GiB memory, 4 GiB combined memory/swap and 256 tasks. The host has 16 logical CPUs (AMD Ryzen 7 6800U) and approximately 12 GiB RAM. Other local validation and automated browsers overlap some trials; CPU/IO are shared. The CPU-quota waiver is unchanged. Cold disables output reuse, OS/disk caches are uncontrolled, warm setup is outside measured execution, and native timer waiting is excluded. PostgreSQL IO counters are asynchronous; SQL elapsed sums are not synchronous IO attribution. OCR is disabled in this matrix and reported cost remains null.</p>
+<p><code>multipart.md</code> is a single large original in this extraction matrix; external multipart publication is separately tested. Its effective profile is fixed with null optional structure after the M5 repair. Every queued arm preserves its complete canonical body and exact source locations. Unit identities never become external publication-part receipts.</p>
+<p>Separate actual interruption proof at the same frozen source passes rollback, successful-unit preservation, stale-token rejection, a fresh worker, exact original/body/locations, one publication and staging cleanup. Attempts are <code>[1,2,1,1,1]</code>, and its owned database is removed successfully. The eight actual MCP fixture pairs pass all evidence/citation and no-mutation controls at the same source: median serialized results are 39,099 versus 17,647 bytes. Model tokens remain null and model-quality acceptance remains false.</p>
+<p>The current successor has identical Core/app Python runtime and benchmark-driver bytes to this measured source. Its Core package tree also remains identical to the M9 release-source candidate. Current-source CI/native proof, independent Core publication, released-consumer adoption and disposable pilot closeout remain separate; model quality stays open by operator decision.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="managed-delivery-inputs">Managed delivery inputs<a href="#managed-delivery-inputs" class="hash-link" aria-label="Direct link to Managed delivery inputs" title="Direct link to Managed delivery inputs" translate="no">​</a></h2>
+<p>Register the native extraction helper/fixture/grader and OCR/image parser/audit
+inputs consumed by managed publisher and audit scripts. Keep the existing 201
+comparison records and baseline revision unchanged; each new entry records its
+actual identity at that immutable baseline (null when absent). No customization
+or unresolved comparison is marked resolved. The generated-consumer check derives
+publisher file inputs and local audit imports, requires every helper to be
+present, and executes the copied strict two/four-worker reindex grader. Managed
+sync and generated-fork checks pass 39 cases. Historical released-Core consumer
+fixtures retain their frozen pins and independent acceptance purpose.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="preserved-native-failure-diagnostics">Preserved native failure diagnostics<a href="#preserved-native-failure-diagnostics" class="hash-link" aria-label="Direct link to Preserved native failure diagnostics" title="Direct link to Preserved native failure diagnostics" translate="no">​</a></h2>
+<p>M6 main source <code>39dc9cc</code>, <a href="https://github.com/Stell0/ns8-czero/actions/runs/41707953625" target="_blank" rel="noopener noreferrer" class="">run 41707953625</a>,
+passes its local and Debian checks but fails Rocky during initial four-worker
+fixture setup, after a successful two-worker marker. The generic payload-free
+command failure does not identify its cause. Subsequent browser failures lack
+fixtures that the interrupted setup would create. Its actual downloaded outputs
+remain private and frozen; no successful later source accepts this failed main.
+M7 exact <code>0b3732f</code> separately passes both complete native distributions.</p>
+<p>Native commands now report only a closed operation phase, validated worker count
+and recognized exception type from the fixed fixture marker. Raw command/output,
+exception messages, source bodies, configuration and credentials stay hidden.
+All existing assertions and stage/resource/reindex requirements remain strict.
+Privacy-negative, evidence and generated-consumer controls pass 62 cases; current
+M10 full/native evidence remains required. This improves diagnosis and does not
+claim to resolve the earlier unknown cause or waive the final main gate.</p>
+<p>A separate deterministic control reproduces a fixture handoff race at both worker
+counts: an ordinary worker claims the just-uploaded legacy job before the native
+queue receives it. The native fixture now holds the existing ordinary-worker
+advisory lock only across upload/reindex and handoff. The control invokes a real
+ordinary worker in that gap, then runs a real health job after release and checks
+complete nine-unit OCR publication plus fresh reindex/410/current cleanup.
+Choose the native pool setting before seeding, so an enabled timer cannot process
+a four-worker fixture using the previous two-worker setting.</p>
+<p>Manual reindex acceptance pauses its already-active extraction timer/service,
+then restores the timer in <code>finally</code>; ordinary jobs remain enabled. Two focused
+controls verify restoration on success and private failure. Combined privacy,
+strict-evidence and generated-consumer controls pass 64 cases. Core/app/benchmark
+bytes and Core package tree stay frozen. This fixes the independently reproduced
+fixture race; it does not establish the cause of failed M6 main <code>39dc9cc</code>.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="current-complete-producer-verification">Current complete producer verification<a href="#current-complete-producer-verification" class="hash-link" aria-label="Direct link to Current complete producer verification" title="Direct link to Current complete producer verification" translate="no">​</a></h2>
+<p>Frozen source <code>b079768378119aa5d5278fb04fed2b4c48e3fd4a</code> passes all <strong>2,754</strong>
+local Python/database/packaging cases without skips in 1,946.39 seconds, including
+the strict fixture diagnostics and handoff/health/reindex controls. This exact
+source retains the independent package/predecessor isolation with empty
+<code>PYTHONPATH</code>; earlier full reports remain separate.</p>
+<p>The measurement source proof hashes complete Core Python runtime files under
+<code>packages/czero-core/src/czero_core</code> and app Python runtime files under
+<code>app/src/czero_app</code>. Those files and benchmark drivers remain byte-identical to
+measured <code>f31b81e</code>; website presentation is outside that hash inventory. M8&#x27;s
+Reader-guidance presentation repair needs its own browser/native proof and does
+not change the extraction or MCP execution measured by the frozen matrix.
+Current-source CI/native, independent publication, released-consumer and final
+main gates remain required; this local result does not accept a changed source.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="consumer-preparation-checkpoint">Consumer preparation checkpoint<a href="#consumer-preparation-checkpoint" class="hash-link" aria-label="Direct link to Consumer preparation checkpoint" title="Direct link to Consumer preparation checkpoint" translate="no">​</a></h2>
+<p>The application candidate selects <code>core-v0.37.0</code>, immutable Git commit
+<code>37ce3cec4c8de2778f90792b7abd9202d5357791</code>, with <code>&gt;=0.37.0,&lt;0.38.0</code> and matching
+patch-only updater bounds. Resolving through uv changes only Core in the lock;
+the historical standalone fork fixture stays frozen. The actual image probe
+requires schema <code>0030_explicit_reindex</code>. The committed Core package tree equals
+the locked tag, so the reference publisher selects released source explicitly.</p>
+<p>A clean Git consumer install passes 2,754 complete Python/database/package cases
+without skips in 2,047.85 seconds and all 21 actual browser workflows in 267.85
+seconds. The local application image passes the closed runtime/license audit,
+exact installed Git source/schema check, four packaged parsers and local OCR with
+networking disabled. Eight actual MCP fixture comparisons also pass against that
+consumer: every required span/citation is observed and state stays unchanged;
+median serialized bytes remain 39,099 versus 17,647, with model quality false.
+Core/app Python hashes still equal the frozen 210-trial measurement source.
+These local results do not replace final exact-source CI/native acceptance.</p>
+<p>The first independent artifact publisher
+<a href="https://github.com/Stell0/ns8-czero/actions/runs/41745977134" target="_blank" rel="noopener noreferrer" class="">41745977134</a> stops
+before upload: its runner lacks Poppler for the new external-package OCR probe
+(six package checks pass, two fail). The already signed Core tag remains frozen;
+no artifacts are published or replaced by that failed run. Maintenance
+<a href="https://github.com/Stell0/ns8-czero/pull/68" target="_blank" rel="noopener noreferrer" class="">PR68</a> adds the same parser runtime as
+full acceptance and an explicit existing-tag retry with exact-source/full/native/
+version checks and unchanged no-clobber checksums. Its 167 focused controls pass;
+its current-source full/native acceptance and actual publisher retry remain
+separate gates. No Core package bytes change for this infrastructure repair.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="immutable-core-publication-and-final-consumer-candidate">Immutable Core publication and final consumer candidate<a href="#immutable-core-publication-and-final-consumer-candidate" class="hash-link" aria-label="Direct link to Immutable Core publication and final consumer candidate" title="Direct link to Immutable Core publication and final consumer candidate" translate="no">​</a></h2>
+<p>Maintenance <a href="https://github.com/Stell0/ns8-czero/pull/68" target="_blank" rel="noopener noreferrer" class="">PR68</a> regularly merges
+as <code>2096f118db3d6ba48b9e5eeaa78c04c65ee8a25e</code> after exact <code>532485d</code> passes
+<a href="https://github.com/Stell0/ns8-czero/actions/runs/41746485159" target="_blank" rel="noopener noreferrer" class="">full/native 41746485159</a>,
+independent artifact grading and exact-source full promotion verification.
+Its 2,747 Python/database/package cases, 21 browser workflows, 219 Node 24 controls,
+21 Robot dry runs, both native distributions and five scans pass. The original
+failed publisher/source evidence remains preserved.</p>
+<p><a href="https://github.com/Stell0/ns8-czero/releases/tag/core-v0.37.0" target="_blank" rel="noopener noreferrer" class="">Core 0.37.0</a> is
+immutably published from <code>37ce3cec4c8de2778f90792b7abd9202d5357791</code> by
+<a href="https://github.com/Stell0/ns8-czero/actions/runs/41754099289" target="_blank" rel="noopener noreferrer" class="">publisher 41754099289</a>.
+The repaired workflow runs from accepted <code>2096f11</code>, resolves the existing signed
+tag to the original Core source, rechecks full/native/version proof and passes
+all eight independent artifact/clean-install/migration/rebuild cases in 53.86
+seconds. The tag is never moved. The downloaded public wheel, source archive
+and checksum manifest match the prepared exact-source artifacts byte for byte:</p>
+<ul>
+<li class="">Wheel SHA-256: <code>57f4cd1ba359bbbd88bca910e9ec18f7c9e3632f05e5971301e4463b297c5176</code>.</li>
+<li class="">Source archive SHA-256: <code>eb9f4cdc05c698ced6901b07eef38a8fcccf5ebea1767613f8548a2d73ebc888</code>.</li>
+</ul>
+<p>Core package tree <code>720902f5bfdc3774d93660e8b968943498e15288</code> is frozen. The final
+consumer candidate retains that exact tree, immutable Git lock and matching
+patch-only updater bounds on accepted original main <code>2096f11</code>. Its 49 focused
+measurement, native fixture, generated-fork, evidence and publication controls
+pass after rebasing; all 34 changed files pass the public contribution checker.
+The earlier 2,754-case consumer suite, 21 consumer browsers, eight MCP fixtures and
+actual consumer image audits remain recorded above; final exact-source full/native
+and actual merged-main consumer publication still require their own evidence.
+Model quality stays open by operator decision, and no installed baseline changes.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="accepted-released-consumer-pr">Accepted released-consumer PR<a href="#accepted-released-consumer-pr" class="hash-link" aria-label="Direct link to Accepted released-consumer PR" title="Direct link to Accepted released-consumer PR" translate="no">​</a></h2>
+<p><a href="https://github.com/Stell0/ns8-czero/pull/69" target="_blank" rel="noopener noreferrer" class="">PR69</a> regularly merges as
+<code>84a0bcd09de6e2f5b4d263c7509c977488505415</code>. Its exact <code>b22d7c9</code> passes
+<a href="https://github.com/Stell0/ns8-czero/actions/runs/41754721407" target="_blank" rel="noopener noreferrer" class="">full 41754721407</a>,
+independent downloaded artifact audit and exact-source full promotion proof:
+2,760 Python/database/package cases without skips, 21 actual browsers, 219
+Node 24.21.0 controls, 21 Robot dry runs and five scans. The separate exact-head
+released-Git consumer run passes all 2,760 cases in 1,988.46 seconds, including
+the actual downloaded public wheel/source archive, complete migrations and
+canonical rebuild checks at the frozen source epoch.</p>
+<p>Native Debian passes 21 cases and Rocky 26/three expected skips. All eight native browser
+workflows, eight privacy guards, 32 accessibility contexts, OCR and two/four-worker
+resource/restore proofs pass. Strict grading requires both explicit reindex
+markers on each distribution: nine warm units, complete original/body, fresh
+exact IDs, retired citations 410, one current generation and retired-original GC.
+The actual published app digest is independently pulled and passes closed
+runtime/license, exact Git Core 0.37.0/schema 0030 and network-disabled parser/OCR
+checks. The native installed digests match those accepted immutable candidates.</p>
+<p>Earlier pending wording above records frozen development checkpoints. M10 code
+and deterministic/disposable released-consumer PR acceptance are complete;
+actual merged-main <code>41761803984</code>, canonical publication, independent artifact
+audit/full promotion and six fresh canonical registry identities pass. Model
+quality is deliberately open; the production default, installed baseline,
+schedules and stable NS8 module release remain unchanged.</p>
+<p><a id="accepted-main-publication" class="anchorTargetStickyNavbar_Vzrq"></a></p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="accepted-main-publication--4-november-2026">Accepted main publication — 4 November 2026<a href="#accepted-main-publication--4-november-2026" class="hash-link" aria-label="Direct link to Accepted main publication — 4 November 2026" title="Direct link to Accepted main publication — 4 November 2026" translate="no">​</a></h2>
+<p>Actual merged source <code>84a0bcd09de6e2f5b4d263c7509c977488505415</code> passes
+<a href="https://github.com/Stell0/ns8-czero/actions/runs/41761803984" target="_blank" rel="noopener noreferrer" class="">full 41761803984</a>,
+independent downloaded native/artifact grading and exact-source full promotion
+verification. CI passes 2,760 Python/database/package cases without skips in
+1,344.55 seconds, 21 browser workflows in 216.81 seconds, 219 Node 24.21.0
+controls, 21 Robot dry runs and five security scans. Native Debian passes 21,
+Rocky 26/three expected skips; all eight native browser workflows, eight privacy
+guards and 32 accessibility contexts pass. Strict reports contain all four two/four-worker
+reindex markers, plus actual OCR, resource, backup/restore and no-backfill proof.</p>
+<p>The actual primary publisher selects released Core. An independent pull of its
+immutable app digest verifies the closed runtime/license inventory, installed
+Git Core source <code>37ce3cec4c8de2778f90792b7abd9202d5357791</code>, version 0.37.0,
+schema <code>0030_explicit_reindex</code>, four isolated parsers and local OCR with networking
+disabled. Native installed app/database digests match the accepted manifest.
+The separate exact-head consumer suite also verifies the downloaded public Core
+wheel/source archive, clean installs, complete migrations and canonical rebuilds.</p>
+<p>The immutable candidate tag for <strong>all three images</strong> is
+<code>ci-84a0bcd09de6e2f5b4d263c7509c977488505415-41761803984-1</code> in <code>ghcr.io/stell0</code>:</p>
+<table><thead><tr><th>Image</th><th>Accepted digest</th></tr></thead><tbody><tr><td>czero</td><td><code>sha256:f2616bf43bca8f56630436f17743cf65ba55cce083a87e6d6daec09009e23374</code></td></tr><tr><td>czero-app</td><td><code>sha256:0632942458be82e0b2635a62144a83044c6d076c4537ba29a05ff1441d24f4f3</code></td></tr><tr><td>czero-postgres</td><td><code>sha256:c83dbf91f5680edadcc1bc5cf6c69a5e501e7f2a4757ea37390c779d7add426b</code></td></tr></tbody></table>
+<p>Canonical publication copies those digests to <code>main</code> and <code>latest</code>. Six fresh
+registry manifest/config reads independently verify both aliases for each image,
+including exact content digests and revision <code>84a0bcd</code>. The module retains its
+immutable candidate sibling references. Keep these source/image identities frozen;
+a later documentation commit is not a new runtime candidate or deployment.</p>
+<p>M2–M10 <strong>implementation and deterministic/disposable acceptance are complete</strong>.
+M10 model/held-out answer-quality acceptance remains <strong>open by operator decision</strong>.
+No model sessions or answer non-inferiority claim are made. The 210 extraction
+trials and eight MCP fixture controls retain their stated limits; readable PDF
+whole parsing remains faster in this synthetic corpus. The new path stays opt-in,
+ordinary imports remain unchanged, and no default-on or live rollout follows.
+No production import/reindex, external schedule or stable NS8 module release is
+performed. The installed app 0.54.0/Core 0.35.0/schema 0022/source <code>31b0c85</code> baseline,
+failed/private evidence, older frozen candidates and both operator waivers remain
+preserved. See <a class="" href="/ns8-czero/docs/ingestion-pipeline/ROLLOUT/">disposable recovery and rollback</a>.</p></div><footer class="theme-doc-footer docusaurus-mt-lg"><div class="row margin-top--sm theme-doc-footer-edit-meta-row"><div class="col noPrint_WFHX"><a href="https://github.com/Stell0/ns8-czero/edit/main/docs/ingestion-pipeline/M10.md" target="_blank" rel="noopener noreferrer" class="theme-edit-this-page"><svg fill="currentColor" height="20" width="20" viewBox="0 0 40 40" class="iconEdit_Z9Sw" aria-hidden="true"><g><path d="m34.5 11.7l-3 3.1-6.3-6.3 3.1-3q0.5-0.5 1.2-0.5t1.1 0.5l3.9 3.9q0.5 0.4 0.5 1.1t-0.5 1.2z m-29.5 17.1l18.4-18.5 6.3 6.3-18.4 18.4h-6.3v-6.2z"></path></g></svg>Edit this page</a></div><div class="col lastUpdated_JAkA"></div></div></footer></article><nav class="docusaurus-mt-lg pagination-nav" aria-label="Docs pages"><a class="pagination-nav__link pagination-nav__link--prev" href="/ns8-czero/docs/ingestion-pipeline/M1/"><div class="pagination-nav__sublabel">Previous</div><div class="pagination-nav__label">M1 — durable extraction execution</div></a><a class="pagination-nav__link pagination-nav__link--next" href="/ns8-czero/docs/ingestion-pipeline/M2/"><div class="pagination-nav__sublabel">Next</div><div class="pagination-nav__label">M2 — PDF units and complete publication</div></a></nav></div></div><div class="col col--3"><div class="tableOfContents_bqdL thin-scrollbar theme-doc-toc-desktop"><ul class="table-of-contents table-of-contents__left-border"><li><a href="#extraction-measurements" class="table-of-contents__link toc-highlight">Extraction measurements</a></li><li><a href="#retrieval-comparison" class="table-of-contents__link toc-highlight">Retrieval comparison</a></li><li><a href="#recovery-and-upgrade" class="table-of-contents__link toc-highlight">Recovery and upgrade</a></li><li><a href="#earlier-development-checkpoint" class="table-of-contents__link toc-highlight">Earlier development checkpoint</a></li><li><a href="#compatibility-measurement-checkpoint" class="table-of-contents__link toc-highlight">Compatibility measurement checkpoint</a></li><li><a href="#executed-repeated-extraction-measurement" class="table-of-contents__link toc-highlight">Executed repeated extraction measurement</a></li><li><a href="#managed-delivery-inputs" class="table-of-contents__link toc-highlight">Managed delivery inputs</a></li><li><a href="#preserved-native-failure-diagnostics" class="table-of-contents__link toc-highlight">Preserved native failure diagnostics</a></li><li><a href="#current-complete-producer-verification" class="table-of-contents__link toc-highlight">Current complete producer verification</a></li><li><a href="#consumer-preparation-checkpoint" class="table-of-contents__link toc-highlight">Consumer preparation checkpoint</a></li><li><a href="#immutable-core-publication-and-final-consumer-candidate" class="table-of-contents__link toc-highlight">Immutable Core publication and final consumer candidate</a></li><li><a href="#accepted-released-consumer-pr" class="table-of-contents__link toc-highlight">Accepted released-consumer PR</a></li><li><a href="#accepted-main-publication--4-november-2026" class="table-of-contents__link toc-highlight">Accepted main publication — 4 November 2026</a></li></ul></div></div></div></div></main></div></div></div><footer class="theme-layout-footer footer"><div class="container container-fluid"><div class="footer__links text--center"><div class="footer__links"><a href="https://stell0.github.io/ns8-czero/" target="_blank" rel="noopener noreferrer" class="footer__link-item">C0 home<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a><span class="footer__link-separator">·</span><a href="https://github.com/Stell0/ns8-czero/issues" target="_blank" rel="noopener noreferrer" class="footer__link-item">Report a documentation issue<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a></div></div></div></footer></div>
+</body>
+</html>
