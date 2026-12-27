@@ -67,6 +67,18 @@ def render(plan,language):
     return title,body,ranges
 
 
+def draft_binding(client,operation,generation):
+    schema=client.operations[operation]['input_schema']
+    body=schema['properties']['data']
+    if '$ref' in body:
+        body=schema['$defs'][body['$ref'].removeprefix('#/$defs/')]
+    if 'draft_generation' in body['properties']:
+        return {'draft_generation':generation}
+    if generation!=1:
+        raise C0Error('report_draft_generation_requires_core_upgrade')
+    return {}
+
+
 def save_report(client,plan):
     """Resume identical lost responses using stored draft/member revisions."""
     validate_plan(plan);stored=client.call('project_get');manifest=stored['data']['manifest']
@@ -77,23 +89,30 @@ def save_report(client,plan):
         return client.call(name,data={**values,'lease':lease,'idempotency_key':sha([name,lease,values])})
     prepared=mutation('project_report_prepare',{'report_type':plan['report_type'],'local_date':plan['local_date']})
     header=next(row for row in prepared['records'] if row['type_name'].endswith('report_v1'))
+    generation=header['data']['draft_generation']
+    # Prepare can replay the receipt for a draft that has since been replaced.
+    current=client.call('project_record_get',kind='report_v1',identity=plan['report_type']+':'+plan['local_date'])
+    if (current['id'],current['data']['draft_generation'])!=(header['id'],generation):
+        raise C0Error('report_draft_generation_conflict')
     if header['data']['saved_status']=='saved' and not header['data']['draft_open']:
         return client.call('project_report_get',report_type=plan['report_type'],local_date=plan['local_date'])
+    finalize_binding=draft_binding(client,'project_report_finalize',generation)
+    member_binding=draft_binding(client,'project_report_member_set',generation) if ranges else {}
     wiki=client.call('wiki_pages_upsert',data={'slug':'project-reports/'+plan['report_type']+'/'+plan['local_date'],
         'title':title,'body':body,'metadata':{'c0_project':{'project_id':client.space_id,'report_reference':header['id'],
             'language':manifest['language']}},'idempotency_key':sha(['project-report-wiki',header['id'],body])})
     members=listing(client,'project_records_list','objects',kind='report_member_v1')
     for entry,start,end in ranges:
         previous=next((row for row in members if row['data']['report_reference']==header['id']
-            and row['data']['draft_generation']==header['data']['draft_generation']
+            and row['data']['draft_generation']==generation
             and row['data']['result_reference']==entry['result_reference']),None)
         values={'result_reference':entry['result_reference'],'disposition':entry['disposition'],'location':'main',
             'wiki_revision_id':wiki['content']['id'],'start_byte':start,'end_byte':end,
             'reason':entry['reason'],'assessment_ref':entry['assessment_ref']}
         if previous and all(previous['data'].get(key)==value for key,value in values.items()):continue
         mutation('project_report_member_set',{'report_reference':header['id'],'data':values,
-            'expected_revision':previous['revision'] if previous else 0})
-    mutation('project_report_finalize',{'report_reference':header['id'],'wiki_revision_id':wiki['content']['id']})
+            'expected_revision':previous['revision'] if previous else 0,**member_binding})
+    mutation('project_report_finalize',{'report_reference':header['id'],'wiki_revision_id':wiki['content']['id'],**finalize_binding})
     verified=client.call('project_report_get',report_type=plan['report_type'],local_date=plan['local_date'])
     if verified['report']['data']['wiki_revision_id']!=wiki['content']['id']:
         raise C0Error('project_report_readback_mismatch')

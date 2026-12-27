@@ -3,6 +3,7 @@
 import base64,json
 from uuid import UUID
 from sqlalchemy import text
+from .current_content import check_retired
 from .receipts import snapshot
 
 # Explicit columns exclude authentication, storage paths, search vectors and jobs.
@@ -74,15 +75,18 @@ class ProjectExports:
             elif kind in ('document_text','wiki_text'):
                 try:
                     if type(resource_id) is not str:raise ValueError()
-                    UUID(resource_id)
+                    identifier=UUID(resource_id)
                     if type(after) is not str or not after.isascii() or (after and not after.isdecimal()) or len(after)>8:raise ValueError()
                     start=int(after or '0')
                 except (ValueError,TypeError):raise ValueError('invalid_export_text_selection') from None
-                table='c0_documents' if kind=='document_text' else 'c0_wiki_revisions'
+                table,retired_kind=('c0_documents','document') if kind=='document_text' else ('c0_wiki_revisions','wiki_revision')
                 current=(" AND EXISTS(SELECT 1 FROM c0_source_versions v JOIN c0_sources s ON s.current_version_id=v.id WHERE v.id=c0_documents.version_id AND s.space_id=c0_documents.space_id)" if kind=='document_text' else '')
                 part=connection.execute(text('SELECT id,length(body) AS total_chars,substring(body FROM :start FOR 32768) AS body FROM '+table+
-                    ' WHERE space_id=:space AND id=CAST(:id AS uuid)'+current),{**params,'id':resource_id,'start':start+1}).mappings().one_or_none()
-                if part is None or start>part['total_chars']:raise ValueError('export_text_not_found')
+                    ' WHERE space_id=:space AND id=CAST(:id AS uuid)'+current),{**params,'id':identifier,'start':start+1}).mappings().one_or_none()
+                if part is None:
+                    check_retired(connection,self._space_id,retired_kind,identifier)
+                    raise ValueError('export_text_not_found')
+                if start>part['total_chars']:raise ValueError('export_text_not_found')
                 end=start+len(part['body']);rows=[{'id':str(part['id']),'start_char':start,'end_char':end,'total_chars':part['total_chars'],'body':part['body']}]
                 following=str(end) if end<part['total_chars'] else ''
             else:

@@ -9,7 +9,7 @@ from sqlalchemy import text
 from .identity import PermissionDenied, Role
 from .objects import ObjectService, ObjectConflict, ObjectNotFound, page
 from .object_schema import bounded_json, validate_record
-from .project_schema import PREFIX, SCHEMAS, TOPIC_INPUT, normalize_manifest, identifier, next_occurrence, project_unique_fields
+from .project_schema import PREFIX, SCHEMAS, TOPIC_INPUT, normalize_manifest, identifier, next_occurrence, project_unique_fields, record
 from .receipts import mutate, snapshot
 from .spaces import SpaceBound
 from .project_workflows import ProjectWorkflows
@@ -368,7 +368,12 @@ class ProjectService(ProjectExports, ProjectReleases, ProjectMaintenance, Projec
             'authorization_ref':authorization_ref},idempotency_key,execute,admin=True)
 
     def source_status(self, actor, connector_id, external_id):
-        identifier(connector_id);identifier(external_id)
+        identifier(connector_id)
+        external_id_schema = SCHEMAS['source_sync_v1']['properties']['external_id']
+        try:
+            validate_record(record(external_id=external_id_schema), {'external_id': external_id})
+        except ValueError:
+            raise ValueError('invalid_project_identifier') from None
         with self.database.engine.connect() as connection:
             self._authorize(connection,actor)
             return snapshot(self._find(connection,'source_sync_v1',connector_id+':'+external_id))

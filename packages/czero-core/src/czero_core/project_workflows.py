@@ -235,6 +235,7 @@ class ProjectWorkflows:
                 report=self._find(connection,'report_v1',run['workflow_type']+':'+run['local_cycle_date'])
                 values=self._saved_report(connection,report)
                 if (str(report['id']) not in references or values['source_run_id']!=run['run_id']
+                        or values['source_config_version']!=run['config_version']
                         or values['draft_open']):raise ValueError('workflow_saved_report_required')
             saved=self._save(connection,current,'checkpoint_v1',identity,
                 {'run_id':run['run_id'],'config_version':run['config_version'],'phase':phase,'status':status,

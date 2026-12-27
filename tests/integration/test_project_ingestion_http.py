@@ -17,6 +17,7 @@ from c0_ingest.state import atomic, read
 from c0_projects.cli import bootstrap
 from c0_projects.model import Item, source_config, sha
 from c0_projects.publish import save_snapshot,parts, sync_part, approved, verify_snapshot
+from czero_core.identity import PermissionDenied
 from test_ingestion_samples_http import sample_connection
 from test_knowledge_http import knowledge_http
 from test_mcp_http import transport
@@ -35,6 +36,88 @@ def setup(config):
     bootstrap(client,{'sources':[definition]},'synthetic explicit source approval')
     assert approved(client,definition)['data']['definition_hash']==sha(definition)
     return client,definition
+
+
+@pytest.fixture
+def saved_part_statuses(sample_connection, tmp_path):
+    config, _ = sample_connection
+    client, definition = setup(config)
+    try:
+        part = next(parts(Item('documents', 'part.md', 'Source receipt', b'Synthetic source receipt.')))
+        sync_part(client, part, tmp_path / 'receipt.json', definition_hash=sha(definition), stage_only=True)
+        generated = client.call('project_source_status_get', connector_id='documents', external_id=part.external_id)
+        values = {key: value for key, value in generated['data'].items() if key != 'key'}
+        saved = [generated]
+        for external_id in ('x' * 128, 'archive/part: café+%2F'):
+            receipt = client.call('project_source_status_set', data={
+                'data': {**values, 'external_id': external_id},
+                'idempotency_key': sha(['custom-part-receipt', external_id]),
+            })
+            stored = client.call('project_record_get', kind='source_sync_v1', identity='documents:' + external_id)
+            assert stored['id'] == receipt['id']
+            assert stored['data']['external_id'] == external_id
+            saved.append(receipt)
+        yield config['space_id'], client, saved
+    finally:
+        client.close()
+
+
+def assert_same_part_status(received, saved):
+    assert received['id'] == saved['id']
+    assert received['revision'] == saved['revision']
+    assert received['data'] == saved['data']
+
+
+def test_source_status_core_round_trips_saved_part_ids(saved_part_statuses, knowledge_http):
+    space_id, _, receipts = saved_part_statuses
+    app, owner_token, *_ = knowledge_http
+    auth = app.state.auth
+    owner = auth.access.resolve(auth.oidc.verify_access_token(owner_token))
+    project = app.state.projects.in_space(space_id)
+    for external_id in ('', 'x' * 129, None, '\x00'):
+        with pytest.raises(ValueError, match='^invalid_project_identifier$'):
+            project.source_status(owner, 'documents', external_id)
+    external_id = receipts[-1]['data']['external_id']
+    with pytest.raises(ValueError, match='^invalid_project_identifier$'):
+        project.source_status(owner, 'invalid/connector', external_id)
+    for saved in receipts:
+        received = project.source_status(owner, 'documents', saved['data']['external_id'])
+        assert_same_part_status(received, saved)
+    with pytest.raises(PermissionDenied):
+        app.state.projects.in_space(uuid4()).source_status(owner, 'documents', external_id)
+
+
+def test_source_status_rest_round_trips_saved_part_ids(saved_part_statuses, knowledge_http):
+    space_id, _, receipts = saved_part_statuses
+    app, owner, member, *_ = knowledge_http
+    path = '/api/v1/project/source-status'
+
+    async def check():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                               headers={'Authorization': 'Bearer ' + owner}) as rest:
+            lookup = {'space_id': space_id, 'connector_id': 'documents'}
+            for external_id in ('', 'x' * 129):
+                invalid = await rest.get(path, params={**lookup, 'external_id': external_id})
+                assert invalid.status_code == 422 and invalid.json() == {'detail': 'invalid_project_request'}
+            custom = {**lookup, 'external_id': receipts[-1]['data']['external_id']}
+            wrong_connector = await rest.get(path, params={**custom, 'connector_id': 'invalid/connector'})
+            assert wrong_connector.status_code == 422
+            denied = await rest.get(path, params=custom, headers={'Authorization': 'Bearer ' + member})
+            assert denied.status_code == 403 and denied.json() == {'detail': 'forbidden'}
+            for saved in receipts:
+                response = await rest.get(path, params={**lookup, 'external_id': saved['data']['external_id']})
+                assert response.status_code == 200
+                assert_same_part_status(response.json(), saved)
+
+    asyncio.run(check())
+
+
+def test_source_status_mcp_round_trips_saved_part_ids(saved_part_statuses):
+    _, client, receipts = saved_part_statuses
+    for saved in receipts:
+        received = client.call('project_source_status_get', connector_id='documents',
+                               external_id=saved['data']['external_id'])
+        assert_same_part_status(received, saved)
 
 
 def test_source_repeat_changed_and_lost_publication_reply_preserve_versions(sample_connection,knowledge_http,tmp_path,monkeypatch):

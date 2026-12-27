@@ -53,6 +53,9 @@ an already completed phase conflicts. Incomplete observations retain separate
 fenced records so a recovered phase can later succeed. Partial/blocked phases
 release their lease. References must be actual same-space stored resources;
 queued source extraction cannot satisfy a successful reference check.
+A successful daily or weekly report checkpoint requires a saved report whose
+source run and source configuration version match that run, even when the
+logical run ID persists across a configuration change.
 
 Recovery order:
 

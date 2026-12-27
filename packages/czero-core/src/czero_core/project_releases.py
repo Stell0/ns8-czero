@@ -5,6 +5,7 @@ import hashlib,json,re
 from uuid import UUID
 from zoneinfo import ZoneInfo
 from sqlalchemy import text
+from .current_content import check_retired
 from .project_workflows import data_of,receipt,digest
 
 def release_version(value):
@@ -20,7 +21,9 @@ class ProjectReleases:
             JOIN c0_source_versions v ON v.id=d.version_id AND v.space_id=d.space_id
             JOIN c0_sources s ON s.id=v.source_id AND s.space_id=v.space_id
             WHERE v.space_id=:space AND v.id=CAST(:id AS uuid) AND NOT s.deleted'''),{'space':self._space_id,'id':version_id}).mappings().one_or_none()
-        if (not row or row['state']!='ready' or row['metadata'].get('source_type')!='workflow_release_metadata'
+        if row is None:
+            check_retired(connection, self._space_id, 'source_version', UUID(version_id))
+        if (row is None or row['state']!='ready' or row['metadata'].get('source_type')!='workflow_release_metadata'
                 or row['metadata'].get('repository')!=repository):raise ValueError('release_metadata_not_ready_or_bound')
         if hashlib.sha256(row['body'].encode()).hexdigest()!=row['text_hash']:raise ValueError('release_metadata_hash_mismatch')
         try:metadata=json.loads(row['body'])

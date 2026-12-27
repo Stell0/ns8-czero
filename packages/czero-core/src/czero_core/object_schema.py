@@ -21,8 +21,9 @@ def bounded_json(value, *, maximum=65536, object_root=True):
     if object_root and type(value) is not dict:
         raise ValueError('invalid_json_object')
     nodes = 0
+    contains_nul = False
     def visit(node, depth):
-        nonlocal nodes
+        nonlocal nodes, contains_nul
         nodes += 1
         if depth > 16 or nodes > 4096:
             raise ValueError('json_too_complex')
@@ -30,27 +31,36 @@ def bounded_json(value, *, maximum=65536, object_root=True):
             for key, item in node.items():
                 if type(key) is not str:
                     raise ValueError('invalid_json_key')
+                contains_nul = contains_nul or '\0' in key
                 visit(item,depth+1)
         elif type(node) is list:
             for item in node: visit(item,depth+1)
-        elif type(node) not in (str,int,float,bool,type(None)):
+        elif type(node) is str:
+            contains_nul = contains_nul or '\0' in node
+        elif type(node) not in (int,float,bool,type(None)):
             raise ValueError('invalid_json_value')
     visit(value,0)
     try:
         encoded = json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False)
-        if len(encoded.encode('utf-8')) > maximum or '\u0000' in encoded:
+        if len(encoded.encode('utf-8')) > maximum:
             raise ValueError('json_too_large')
-        # PostgreSQL rejects U+0000 and malformed Unicode; catch before SQL.
-        if '\\u0000' in encoded or any(0xD800<=ord(c)<=0xDFFF for c in encoded):
+        # Equivalent Unicode keys can merge when JSON is decoded.
+        if contains_nul:
             raise ValueError('invalid_json_value')
-        # Ensure input strings have no unpaired surrogate even when escaped.
-        encoded.encode('utf-8'); value = json.loads(encoded)
+        value = json.loads(encoded)
+
+        # PostgreSQL JSONB requires the decoded keys and values to be valid UTF-8.
         def unicode_check(node):
-            if isinstance(node,str): node.encode('utf-8')
-            elif isinstance(node,dict):
-                for k,v in node.items(): k.encode('utf-8'); unicode_check(v)
-            elif isinstance(node,list):
-                for v in node: unicode_check(v)
+            if isinstance(node, str):
+                node.encode('utf-8')
+            elif isinstance(node, dict):
+                for key, item in node.items():
+                    unicode_check(key)
+                    unicode_check(item)
+            elif isinstance(node, list):
+                for item in node:
+                    unicode_check(item)
+
         unicode_check(value)
         return value
     except (TypeError,OverflowError,UnicodeError):

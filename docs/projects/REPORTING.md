@@ -67,39 +67,63 @@ report phase, or claim a separate `report_publication` run to report incomplete
 research without falsely completing its daily/weekly run.
 
 1. `project_report_prepare` / POST `/reports/prepare` creates/resumes a draft.
-   Explicit amendments require `amend: true` and its current expected revision.
+   Explicit amendments require `amend: true` and the current expected revision.
+   Keep the returned `draft_generation` with the draft. Lease takeover can resume
+   the same generation. An amendment advances it.
 2. Store readable Wiki Markdown in the project language. Metadata `c0_project`
    contains `project_id`, actual `report_reference` UUID and `language`.
 3. `project_report_member_set` / POST `/reports/members` records each actual
    result UUID, included/deferred disposition, main/appendix location, exact
    Wiki revision UUID and UTF-8 byte range, reason and assessment reference.
+   Send the prepared `draft_generation` as a top-level request field.
    Entries must contain substantive text; semantic assessment remains external.
    Main Markdown must link saved appendices using their exact
    `page_id=<uuid>&revision=<number>` target.
 4. `project_report_finalize` / POST `/reports/finalize` verifies saved Wiki
-   content/hashes and every member. Every completed unreported result through
+   content/hashes and every member. Send the prepared `draft_generation`.
+   A fresh verification of an already saved report also requires a matching
+   source run at its report phase or a current `report_publication` lease.
+   Every completed unreported result through
    that local date must have an entry or explicit deferral. Concurrently completed
    results cannot disappear between inventory and save. Deferred evidence remains
    due in later reports. Excess bounded inventory fails explicitly.
 5. `project_report_get` / GET `/reports` reads a chosen local date or the latest
    saved report, immutable Wiki identity, paginated members and delivery states.
+   An authorized read returns `410 content_superseded` when the saved main Wiki
+   revision has retired. A Wiki edit that retains the body and its UUID but
+   advances the page revision number also expires the report pin.
 
 Reports preserve individual membership, saved history, content hash and actual
 Wiki page/revision identities. Saved appendix references remain pinned even if a
 later revision changes their interpretation. Monitoring expected/completed counts
 and incomplete coverage are separate from persistence. A successful report save
 cannot make failed monitoring successful. Daily/weekly successful report-phase
-checkpoints require the actual saved report reference.
+checkpoints require a saved report for the run's acknowledged configuration.
+After re-claiming the same cycle under a changed configuration, amend and save
+the report for that configuration before completing the report phase.
+
+On Core versions that advertise `draft_generation`, fresh member/finalize
+requests may omit it only for the first draft. Existing receipts still replay
+under current authorization and their original request fields, including any
+explicit generation.
 
 ## Independent publication observations
 
 `project_report_delivery_observe` / POST `/reports/delivery` runs under a current
 report-publication lease. Record external_result started before invoking a host,
-then succeeded/failed/uncertain with actual external/evidence references and
-operator_report, runner_report or sdk_simulation attribution. Unknown outcomes
-require reconciliation before another invocation. Failed attempts back off from
-30seconds to one hour, at most five attempts; retries reuse the saved report and
-never rerun research. Fencing rejects stale owners.
+then report `succeeded`, `failed` or `uncertain` with actual external/evidence
+references and attribution from `operator_report`, `runner_report` or
+`sdk_simulation`. Use the `report_version` and `attempt_count` from the started
+receipt. A new lease holder can reconcile that same attempt. An observation for
+an earlier attempt cannot change the active attempt or its history. Unknown
+outcomes require reconciliation before another invocation. Failed attempts back
+off from 30 seconds to one hour, up to five attempts. A retry reuses the saved
+report without repeating research.
+
+For legacy requests on updated Core, an omitted `attempt_count` can address only
+the first attempt of the selected version. An omitted `report_version` can
+address only report version 1 for an external-result outcome. Exact receipt
+replays use the original fields and current authorization.
 
 Notification and human_read are separate observations requiring evidence; they
 cannot be inferred from HTTP200, queued work, SAVED or external publication.
@@ -123,11 +147,14 @@ languages require explicit localized headings. Sections prioritize new learnings
 goal changes, connections, events, uncertainties, completed research, queued/
 deferred work, monitoring failures and brief operational details.
 
-The immutable plan can resume lost replies with deterministic replay keys. It
-never overwrites a conflicting Wiki slug or generates research prose. Oversized
-reports fail with a request to save bounded appendices through the direct API;
-content is never truncated. Private job authentication and space-binding checks
-remain unchanged. External result publication is a separate host operation.
+The immutable plan can resume lost replies with deterministic replay keys.
+The SDK checks that the prepared receipt still names the current draft before
+writing the Wiki and forwards `draft_generation` when the server advertises it.
+The SDK requires updated Core to publish an amended draft. Older servers lack
+a transaction-level check if an amendment races the SDK's first-draft writes.
+A conflicting Wiki slug stops the SDK, and oversized plans require bounded
+appendices through the direct API. External result publication is a separate
+host operation.
 
 M5 verification is recorded in PLAN.md. Synthetic SDK/provider outcomes and
 disposable native fixtures do not establish actual external-agent or unattended

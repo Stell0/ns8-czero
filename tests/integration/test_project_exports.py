@@ -1,12 +1,58 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 from uuid import uuid4
 import pytest
+from czero_core.current_content import ContentSuperseded
 from czero_core.identity import PermissionDenied
 from czero_core.project_exports import KINDS
 from test_access import access,identity,record_unadmitted,account_named
 from test_projects import project,topic
-from test_sources import sources
+from test_sources import execute, sources, upload
 from test_project_evidence import evidence,page
+
+
+def replace_export_text(kind, owner, knowledge, source_fixture):
+    body = 'Current café 東京 fragment.'
+    if kind == 'wiki_text':
+        old = knowledge.create_page(owner, 'export-' + uuid4().hex, 'Synthetic export',
+            'Original Wiki fragment.', idempotency_key=uuid4().hex)
+        new = knowledge.update_page(owner, old['id'], 'Synthetic export', body,
+            expected_revision=1, idempotency_key=uuid4().hex)
+        return old['content']['id'], new['content']['id'], body
+    source = source_fixture[0]
+    old = upload(source_fixture, b'Original document fragment.')
+    execute(source_fixture, 'source.extract', old['id'])
+    old_document = source.document(owner, old['id'])
+    new = upload(source_fixture, body.encode(), source_id=old['source_id'], expected_revision=1)
+    execute(source_fixture, 'source.extract', new['id'])
+    new_document = source.document(owner, new['id'])
+    return str(old_document['id']), str(new_document['id']), body
+
+
+@pytest.mark.parametrize('kind', ['document_text', 'wiki_text'])
+def test_exact_export_distinguishes_retired_and_unavailable_text(evidence, project, kind):
+    service, owner, _, knowledge, _, source_fixture = evidence
+    old, current, body = replace_export_text(kind, owner, knowledge, source_fixture)
+    other, manifest = project[3]()
+    other.initialize(owner, manifest, authorization_ref='synthetic:other-project', idempotency_key='other')
+
+    result = service.export_page(owner, kind, resource_id=current, after='8')
+    assert result['rows'] == [{'id':current, 'body':body[8:], 'start_char':8,
+        'end_char':len(body), 'total_chars':len(body)}]
+    assert not result['next_cursor']
+    with pytest.raises(ValueError, match='^export_text_not_found$'):
+        service.export_page(owner, kind, resource_id=current, after=str(len(body) + 1))
+    with pytest.raises(ValueError, match='^invalid_export_text_selection$'):
+        service.export_page(owner, kind, resource_id=old, after='-1')
+    with pytest.raises(ValueError, match='^export_text_not_found$'):
+        service.export_page(owner, kind, resource_id=str(uuid4()))
+    for foreign in (old, current):
+        with pytest.raises(ValueError, match='^export_text_not_found$'):
+            other.export_page(owner, kind, resource_id=foreign)
+    wrong_kind = 'wiki_text' if kind == 'document_text' else 'document_text'
+    with pytest.raises(ValueError, match='^export_text_not_found$'):
+        service.export_page(owner, wrong_kind, resource_id=old)
+    with pytest.raises(ContentSuperseded, match='^content_superseded$'):
+        service.export_page(owner, kind, resource_id=old)
 
 
 def test_export_pagination_history_fragments_and_explicit_exclusions(evidence):
@@ -19,7 +65,6 @@ def test_export_pagination_history_fragments_and_explicit_exclusions(evidence):
     following=service.export_page(owner,'wiki_pages',limit=1,after=first['next_cursor'])
     assert {row['id'] for row in first['rows']+following['rows']}=={one['id'],second['id']} and not following['next_cursor']
     revisions=service.export_page(owner,'wiki_revisions')['rows'];assert len(revisions)==2 and all('body' not in row for row in revisions)
-    with pytest.raises(ValueError):service.export_page(owner,'wiki_text',resource_id=one['content']['id'])
     content=service.export_page(owner,'wiki_text',resource_id=changed['content']['id'])['rows'][0]
     assert content['body'].startswith('# Changed') and content['end_char']==content['total_chars']
     version,_=source('A'*50000+'é'*30000)
