@@ -15,10 +15,11 @@ from sqlalchemy import text
 
 from czero_core.oauth_grants import pkce_challenge
 from test_auth_http import application, ORIGIN
-from test_cimd_http import cimd_http, certificates, Harness, URL, approve
+from test_cimd_http import cimd_http, certificates, Harness, URL, approve, document
 from test_oauth_server_http import CALLBACK, RESOURCE
 
 pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
+MIXED_HTTPS_CLIENT_ID = 'HtTpS://' + URL.removeprefix('https://')
 
 
 def parameters(**updates):
@@ -49,18 +50,28 @@ def headers(profile):
     return {'Origin': ORIGIN, 'X-C0-CSRF': profile['csrf_token']}
 
 
-def test_new_reader_gets_signin_visible_approval_then_explicit_consent_and_real_token(cimd_http, monkeypatch, certificates):
+@pytest.mark.parametrize('authorize_method', ['GET', 'POST'])
+@pytest.mark.parametrize('public_id', [URL, MIXED_HTTPS_CLIENT_ID], ids=['lowercase', 'mixed-case'])
+def test_new_reader_gets_signin_visible_approval_then_explicit_consent_and_real_token(
+        cimd_http, monkeypatch, certificates, authorize_method, public_id):
     async def check():
         app, owner, registry = cimd_http
         registry.access.admit_readers = True
         async with Harness(monkeypatch, certificates) as harness:
             app.state.cimd.fetcher = harness.fetcher
+            harness.body = document(public_id)
             async with browser(app) as user, browser(app) as admin:
-                raw, verifier = parameters()
-                response = await user.get('/oauth/authorize', params=raw)
+                raw, verifier = parameters(client_id=public_id)
+                form = {'params': raw} if authorize_method == 'GET' else {'data': raw}
+                response = await user.request(authorize_method, '/oauth/authorize', **form)
                 assert response.status_code == 302 and urlsplit(response.headers['location']).path == '/oauth/connect'
                 assert all(flag in response.headers['set-cookie'] for flag in ('HttpOnly', 'Secure', 'SameSite=lax'))
                 assert raw['state'] not in response.headers['location'] and not harness.requests
+                with registry.access.database.engine.connect() as connection:
+                    pending = connection.execute(text(
+                        "SELECT metadata_url, parameters->>'client_id' FROM c0_client_onboarding WHERE issuer=:issuer"
+                    ), {'issuer': registry.access.issuer}).one()
+                assert tuple(pending) == (public_id, public_id)
                 response = await user.get('/oauth/connect')
                 assert response.status_code == 302 and urlsplit(response.headers['location']).path == '/auth/login'
                 profile = await signin(user, code='unit-only-forbidden-code', target='/oauth/connect')
@@ -83,13 +94,17 @@ def test_new_reader_gets_signin_visible_approval_then_explicit_consent_and_real_
                     assert connection.execute(text('SELECT count(*) FROM c0_oauth_grants WHERE account_id=:id'), {'id': profile['id']}).scalar_one() == 0
                 consent = await user.get('/oauth/consent/request')
                 assert consent.status_code == 200 and consent.json()['eligible_scopes'] == ['c0:read']
+                assert consent.json()['client_id'] == public_id
+                assert registry.approval(public_id)['metadata_url'] == public_id
+                other_spelling = URL if public_id == MIXED_HTTPS_CLIENT_ID else MIXED_HTTPS_CLIENT_ID
+                assert registry.clients._lookup(other_spelling) is None
                 result = await user.post('/oauth/consent',
                     json={'draft_id': consent.json()['draft_id'], 'approve': True, 'scopes': ['c0:read']},
                     headers=headers(profile))
                 assert result.status_code == 200
                 callback = parse_qs(urlsplit(result.json()['redirect_uri']).query)
                 assert callback['state'] == [raw['state']]
-                result = await user.post('/oauth/token', data={'grant_type': 'authorization_code', 'client_id': URL,
+                result = await user.post('/oauth/token', data={'grant_type': 'authorization_code', 'client_id': public_id,
                     'redirect_uri': CALLBACK, 'code': callback['code'][0], 'code_verifier': verifier, 'resource': RESOURCE})
                 assert result.status_code == 200 and result.json()['scope'] == 'c0:read'
                 pair = result.json()
@@ -414,4 +429,26 @@ def test_self_service_rechecks_account_block_after_metadata_io(cimd_http, monkey
                 with access.database.engine.connect() as connection:
                     assert connection.execute(text('SELECT count(*) FROM c0_oauth_grants WHERE account_id=:id'),
                                               {'id': UUID(profile['id'])}).scalar_one() == 0
+    asyncio.run(check())
+
+
+def test_mixed_case_client_metadata_must_match_the_exact_handoff_id(cimd_http, monkeypatch, certificates):
+    async def check():
+        app, _, registry = cimd_http
+        async with Harness(monkeypatch, certificates) as harness:
+            app.state.cimd.fetcher = harness.fetcher
+            harness.body = document(URL)
+            async with browser(app) as user:
+                raw, _ = parameters(client_id=MIXED_HTTPS_CLIENT_ID)
+                response = await user.get('/oauth/authorize', params=raw)
+                assert response.status_code == 302 and urlsplit(response.headers['location']).path == '/oauth/connect'
+                assert not harness.requests
+                profile = await signin(user, target='/oauth/connect')
+                denied = await user.post('/oauth/connect/request', json={}, headers=headers(profile))
+                assert denied.status_code == 503 and denied.json() == {'detail': 'metadata_rejected'}
+                assert denied.headers['cache-control'] == 'no-store'
+                assert len(harness.requests) == 1
+                assert registry.clients._lookup(MIXED_HTTPS_CLIENT_ID) is None
+                assert registry.clients._lookup(URL) is None
+                assert (await user.get('/oauth/consent/request')).status_code == 400
     asyncio.run(check())
