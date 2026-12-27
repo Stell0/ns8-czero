@@ -99,6 +99,31 @@ def test_large_unicode_text_has_complete_hashable_parts_and_byte_offsets():
     assert len(list(parts(item)))==1
 
 
+@pytest.mark.parametrize('over_limit', [False, True], ids=['exact-cap', 'over-cap'])
+def test_wikiplant_export_preserves_identity_at_batch_byte_limit(tmp_path, over_limit):
+    root = tmp_path / 'export'
+    (root / 'data' / 'nested').mkdir(parents=True)
+    (root / 'INSTANCE.json').write_text(json.dumps({'instance_id': 'synthetic-legacy'}))
+    paths = ['data/a.md', 'data/nested/b.md']
+    max_bytes = 16 * 1024 * 1024
+    for path in paths:
+        (root / path).write_bytes(b'x' * max_bytes)
+    if over_limit:
+        (root / 'data' / 'z.md').write_bytes(b'z')
+
+    batch = collect(config('wikiplant_export', root='export', max_bytes=max_bytes), root=tmp_path)
+
+    assert batch.status == ('partial' if over_limit else 'complete')
+    assert batch.errors == (['source_batch_limit'] if over_limit else [])
+    assert batch.cursor['offset'] == 2 and batch.cursor['complete'] is (not over_limit)
+    assert [len(item.content) for item in batch.items] == [max_bytes, max_bytes]
+    assert [item.external_id for item in batch.items] == ['synthetic-legacy:' + path for path in paths]
+    assert [item.provenance for item in batch.items] == [
+        {'relative_path': path, 'source_type': 'wikiplant_export', 'legacy_instance_id': 'synthetic-legacy',
+         'legacy_path': path} for path in paths
+    ]
+
+
 def test_dns_rebinding_mixed_private_answers_are_denied():
     records=[(2,1,6,'',('8.8.8.8',443)),(2,1,6,'',('127.0.0.1',443))]
     with patch('socket.getaddrinfo',return_value=records):

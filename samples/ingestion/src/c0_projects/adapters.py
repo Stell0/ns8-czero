@@ -434,7 +434,10 @@ def wikiplant_export(config, *, root, **kwargs):
         if not legacy: raise ValueError()
     except (ValueError,TypeError): raise C0Error('invalid_wikiplant_export_identity') from None
     selected={**config,'paths':config.get('paths') or ['data'],'include':config['include'] or ['*']}
-    batch=local_files(selected,root=root)
+    try:
+        batch=local_files(selected,root=root)
+    except BatchLimit as error:
+        batch=error.batch
     batch.items=[Item(item.connector_id,legacy+':'+item.external_id,item.title,item.content,item.media_type,
         provenance={**item.provenance,'source_type':'wikiplant_export','legacy_instance_id':legacy,'legacy_path':item.external_id}) for item in batch.items]
     return batch
