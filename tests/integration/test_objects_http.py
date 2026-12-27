@@ -79,6 +79,37 @@ def test_signed_rest_objects_types_batches_references_and_events(application):
     asyncio.run(check())
 
 
+def test_signed_rest_objects_round_trip_printable_nul_escape(application):
+    async def check():
+        app, owner, _, _, database, _ = application
+        name = 'http-escape-' + uuid4().hex
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                               headers={'Authorization': 'Bearer ' + owner}) as client:
+            try:
+                registered = await client.post('/api/v1/object-types', json={
+                    'name': name, 'label': 'JSON documentation', 'schema': SCHEMA,
+                })
+                assert registered.status_code == 201
+                original = {'name': r'JSON spells NUL as \u0000.'}
+                created = await client.post('/api/v1/objects', json={'type_name': name, 'data': original})
+                assert created.status_code == 201
+                path = '/api/v1/objects/' + created.json()['id']
+                assert (await client.get(path)).json()['data'] == original
+
+                revised = {'name': r'This example contains two backslashes: \\u0000.'}
+                updated = await client.put(path, json={'data': revised, 'expected_revision': 1})
+                assert updated.status_code == 200 and updated.json()['revision'] == 2
+                assert (await client.get(path)).json()['data'] == revised
+
+                denied = await client.put(path, json={'data': {'name': 'actual \0 here'}, 'expected_revision': 2})
+                assert denied.status_code == 422 and denied.json() == {'detail': 'invalid_json_value'}
+                assert (await client.get(path)).json() == updated.json()
+            finally:
+                cleanup(database, [name])
+
+    asyncio.run(check())
+
+
 def test_roles_revocation_and_cookie_csrf_protect_object_writes(application):
     async def check():
         app,owner,member,*_=application; db=application[4]; name='http-roles-'+uuid4().hex
