@@ -11,6 +11,8 @@ import AnnotationPanel from '../components/AnnotationPanel.vue'
 const route = useRoute(),
   router = useRouter(),
   { t } = useI18n()
+const listPageSize = 50
+const maxListOffset = 100_000
 interface Item {
   id: string
   label?: string
@@ -35,6 +37,7 @@ const endpoint = computed(() =>
   kind.value === 'records' ? 'objects' : kind.value,
 )
 const offset = computed(() => Math.max(0, Number(route.query.offset) || 0))
+const nextOffset = computed(() => offset.value + listPageSize)
 const id = computed(() => String(route.params.id || ''))
 const types = useResource(
   () => 'object-types',
@@ -68,7 +71,7 @@ const list = useResource(
   () => `${kind.value}:${selectedType.value}:${offset.value}`,
   async () => {
     const params = new URLSearchParams({
-      limit: '50',
+      limit: String(listPageSize),
       offset: String(offset.value),
     })
     if (kind.value === 'records') params.set('type_name', selectedType.value)
@@ -206,14 +209,17 @@ function referencePath(kind: string, id: string) {
         <NeButton
           kind="secondary"
           :disabled="offset === 0"
-          @click="goToListOffset(offset - 50)"
+          @click="goToListOffset(offset - listPageSize)"
         >
           {{ t('common.previous') }}
         </NeButton>
         <NeButton
           kind="secondary"
-          :disabled="list.data.value.length !== 50"
-          @click="goToListOffset(offset + 50)"
+          :disabled="
+            list.data.value.length !== listPageSize ||
+            nextOffset > maxListOffset
+          "
+          @click="goToListOffset(nextOffset)"
         >
           {{ t('common.next') }}
         </NeButton>

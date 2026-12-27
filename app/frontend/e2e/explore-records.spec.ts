@@ -348,3 +348,66 @@ test('Records pagination clears when access to the selected space is lost', asyn
     [privateSpace, '50'],
   ])
 })
+
+for (const lastOffset of [100_000, 99_975]) {
+  test(`Records stops at the last reachable full page from offset ${lastOffset - 50}`, async ({
+    page,
+  }) => {
+    await withTypeCatalog(page)
+    const requests: (string | null)[][] = []
+    const previousOffset = lastOffset - 50
+    await page.route('**/api/v1/objects?**', (route) => {
+      const { searchParams } = new URL(route.request().url())
+      const offset = searchParams.get('offset')
+      requests.push([
+        searchParams.get('space_id'),
+        searchParams.get('type_name'),
+        offset,
+      ])
+      if (Number(offset) > 100_000)
+        return route.fulfill({
+          status: 422,
+          json: { detail: 'invalid_paging' },
+        })
+      return route.fulfill({ json: { objects: fullPage } })
+    })
+
+    const main = page.getByRole('main')
+    const rows = main.getByRole('link', { name: /^Record \d+$/ })
+    const previous = main.getByRole('button', { name: 'Previous', exact: true })
+    const next = main.getByRole('button', { name: 'Next', exact: true })
+
+    await page.goto(
+      `/explore/records?space_id=${privateSpace}&type=inventory&offset=${previousOffset}`,
+    )
+    await expect(rows).toHaveCount(50)
+    await next.click()
+    await expect(page).toHaveURL(
+      (url) =>
+        url.searchParams.get('space_id') === privateSpace &&
+        url.searchParams.get('type') === 'inventory' &&
+        url.searchParams.get('offset') === String(lastOffset),
+    )
+    await expect(rows).toHaveCount(50)
+    await expect(next).toBeDisabled()
+    await expect(previous).toBeEnabled()
+    await previous.click()
+    await expect(page).toHaveURL(
+      (url) =>
+        url.searchParams.get('space_id') === privateSpace &&
+        url.searchParams.get('type') === 'inventory' &&
+        url.searchParams.get('offset') === String(previousOffset),
+    )
+    await expect(rows).toHaveCount(50)
+    await expect(next).toBeEnabled()
+    expect(requests.slice(0, 2)).toEqual([
+      [privateSpace, 'inventory', String(previousOffset)],
+      [privateSpace, 'inventory', String(lastOffset)],
+    ])
+    for (const [space, type, offset] of requests) {
+      expect(space).toBe(privateSpace)
+      expect(type).toBe('inventory')
+      expect([String(previousOffset), String(lastOffset)]).toContain(offset)
+    }
+  })
+}
