@@ -62,8 +62,8 @@ class Runner:
         if 'run' in result: self.run=result['run']
         return result
 
-    def mutate(self, name, data):
-        key=uuid4().hex
+    def mutate(self, name, data, *, key=None):
+        key=key or uuid4().hex
         self.state['pending']={'operation':name,'key':key,'fingerprint':digest(data),**({'action':data['action']} if 'action' in data else {}),
             **({'request_id':data['request_id']} if 'request_id' in data else {}),
             **({'claim':data} if name=='compilation_run_claim' else {}),
@@ -86,13 +86,20 @@ class Runner:
         return {'status':self.call('compilation_status_get',{'run_id':self.state['run_id']} if self.state.get('run_id') else {}),
             'local':{k:v for k,v in self.state.items() if k != 'binding_hash'},'writes_c0':0}
 
-    def recover(self):
+    def _reconciled(self, outcome, *, compiled=False):
+        self.state.pop('pending', None)
+        self.state.pop('recovery_of', None)
+        self.state.pop('recovery_project_lease', None)
+        self.save()
+        return {'outcome':outcome,'compiled':compiled}
+
+    def recover(self, *, project_lease=None):
         from czero_core.compilation_client import verify_pending
         space,policy=self.setup()
         if not policy['data']['enabled']: return {'outcome':'disabled','compiled':False,'writes_c0':0}
         if space['role'] not in ('editor','admin'): raise C0Error('editor_required')
         pending=self.state.get('pending',{}); model=self.state.get('model',{})
-        original=self.state.get('recovery_of') or pending
+        original=self.state.get('recovery_of', pending)
         if original.get('operation')=='compilation_run_claim' and original.get('claim'):
             saved=self.call('compilation_run_claim',{'data':{'data':original['claim'],'idempotency_key':original['key']}})
             if 'run' in saved:
@@ -110,38 +117,111 @@ class Runner:
         report=self.inspect()
         run=next((r for r in report['status']['runs'] if r['id']==self.state.get('run_id')),None)
         if not run: return {'outcome':'reconcile_required','compiled':False}
-        task=(self.call('compilation_tasks_get',{'task_id':self.state['task_id']})
-            if self.state.get('task_id') else None)
-        publication=task and task['state'] in ('applied_pending_verify','succeeded') and original.get('operation') in ('compile_plan','verify_pending')
-        receipt=(model.get('state')=='returned' and model.get('request_id') in run['data']['calls']
-            and (not original or original.get('operation')=='compilation_run_checkpoint'
-                and original.get('action')=='return_model' and original.get('request_id')==model.get('request_id')))
-        if not publication and not receipt: return {'outcome':'reconcile_required','compiled':False}
-        # Preserve the uncertain original intent while acquiring a current fence.
-        self.state['recovery_of']=original;self.save()
-        result=self.mutate('compilation_run_claim',{'kind':run['kind'],'cycle_key':run['cycle_key'],
-            'lease_owner':run['lease_owner'],'policy_revision':policy['revision'],'task_limit':1,
-            **({'project_lease':run['data']['project_lease']} if run['data'].get('project_lease') else {})})
+        verifying = original.get('operation') in ('compile_plan','verify_pending')
+        task_id = self.state.get('task_id')
+        task = self.call('compilation_tasks_get', {'task_id':task_id}) if verifying and task_id else None
+        publication = task.get('publication') if task and task['state'] in ('applied_pending_verify','succeeded') else None
+        plan_hash = original.get('plan_hash')
+        if original.get('operation') == 'compile_plan':
+            plan_hash = plan_hash or self.state.get('plan_hash')
+            if not plan_hash:
+                return {'outcome':'reconcile_required','compiled':False}
+        if publication and plan_hash and publication['plan_hash'] != plan_hash:
+            return {'outcome':'reconcile_required','compiled':False}
+        request_id = model.get('request_id')
+
+        async def publication_call(name, arguments):
+            result = await self.async_call(name, arguments)
+            if (name == 'compilation_tasks_get'
+                    and (result.get('publication') or {}).get('plan_hash') != publication['plan_hash']):
+                raise C0Error('compilation_publication_mismatch')
+            return result
+
+        def model_checkpoint(intent):
+            return (intent.get('operation') == 'compilation_run_checkpoint'
+                and intent.get('action') in ('return_model','uncertain_model','reconcile_returned')
+                and intent.get('request_id') == request_id)
+
+        def matching_return(call):
+            return (call.get('state') == 'returned'
+                and call.get('external_reference_hash') == model['external_reference_hash']
+                and 'observed_tokens' in call and call['observed_tokens'] == model['observed_tokens'])
+
+        def model_receipt_intent(intent):
+            return (intent.get('operation') == 'model_receipt' and intent.get('request_id') == request_id)
+
+        saved_claim = pending.get('claim') or {}
+        pending_claim = (pending.get('operation') == 'compilation_run_claim'
+            and (saved_claim.get('kind'), saved_claim.get('cycle_key')) == (run['kind'], run['cycle_key']))
+        if publication and task['state'] == 'succeeded':
+            if pending and pending.get('operation') not in ('compile_plan','verify_pending') and not pending_claim:
+                return {'outcome':'reconcile_required','compiled':False}
+            saved = asyncio.run(verify_pending(publication_call, self.client.space_id, task['id'],
+                None, None, idempotency_key=None))
+            return self._reconciled(saved['outcome'], compiled=saved['outcome']=='succeeded')
+        observed = run['data']['calls'].get(request_id)
+        receipt = (model.get('state') == 'returned' and observed is not None
+            and model.get('external_reference_hash') and 'observed_tokens' in model
+            and (not original or model_checkpoint(original) or model_receipt_intent(original))
+            and (not pending or model_checkpoint(pending) or pending_claim))
+        if not publication and not receipt:
+            return {'outcome':'reconcile_required','compiled':False}
+        # A committed receipt can be read after the recovery fence has closed.
+        if receipt and observed['state'] == 'returned':
+            if matching_return(observed):
+                return self._reconciled('reconciled_pending_analysis')
+            return {'outcome':'reconcile_required','compiled':False}
+        # Preserve the original operation or the journaled provider receipt across claim interruptions.
+        self.state['recovery_of'] = original or {'operation':'model_receipt', 'request_id':request_id}
+        host_lease = (project_lease or (saved_claim.get('project_lease') if pending_claim else None)
+            or self.state.get('recovery_project_lease') or run['data'].get('project_reconciliation_lease')
+            or run['data'].get('project_lease'))
+        if host_lease:
+            self.state['recovery_project_lease'] = host_lease
+        claim = {'kind':run['kind'], 'cycle_key':run['cycle_key'], 'lease_owner':run['lease_owner'],
+            'policy_revision':policy['revision'], 'task_limit':1,
+            **({'project_lease':host_lease} if host_lease else {})}
+        claim_key = pending['key'] if pending_claim and saved_claim == claim else None
+        try:
+            result = self.mutate('compilation_run_claim', claim, key=claim_key)
+        except C0Error as error:
+            if claim_key is None or error.code != 'compilation_conflict':
+                raise
+            # A conflict alone does not establish that the previously issued fence expired.
+            status = self.call('compilation_status_get', {'run_id':run['id']})
+            current = next((row for row in status['runs'] if row['id'] == run['id']), None)
+            if (not current or current.get('lease_valid') is not False or current['state'] != 'running'
+                    or current['lease_owner'] != claim['lease_owner']
+                    or current['policy_revision'] != claim['policy_revision']
+                    or status['policy']['revision'] != claim['policy_revision'] or not status['policy']['data']['enabled']):
+                raise
+            result = self.mutate('compilation_run_claim', claim)
+        if receipt and matching_return(result.get('run', {}).get('data', {}).get('calls', {}).get(request_id, {})):
+            return self._reconciled('reconciled_pending_analysis')
         if result['outcome']!='claimed':
-            self.state['pending']=pending;self.save()
+            if pending and not pending_claim:
+                self.state['pending'] = pending
+                self.save()
             return {'outcome':'reconcile_required','compiled':False}
         if publication:
-            key=uuid4().hex;self.state['pending']={'operation':'verify_pending','key':key};self.save()
-            saved=asyncio.run(verify_pending(self.async_call,self.client.space_id,task['id'],self.lease,
+            key = uuid4().hex
+            self.state['pending'] = {'operation':'verify_pending', 'key':key, 'plan_hash':publication['plan_hash']}
+            self.save()
+            saved=asyncio.run(verify_pending(publication_call,self.client.space_id,task['id'],self.lease,
                 self.run['revision'],idempotency_key=key))
-            self.state.pop('pending',None);self.state.pop('recovery_of',None);self.save()
-            return {'outcome':saved['outcome'],'compiled':saved['outcome']=='succeeded'}
-        observed=self.run['data']['calls'][model['request_id']]
-        if observed['state']=='started': self.checkpoint('uncertain_model',request_id=model['request_id'])
-        observed=self.run['data']['calls'][model['request_id']]
-        if observed['state']=='uncertain':
-            self.checkpoint('reconcile_returned',request_id=model['request_id'],
-                observed_tokens=model['observed_tokens'],external_reference_hash=model['external_reference_hash'])
-        elif observed['state']!='returned' or observed.get('external_reference_hash')!=model['external_reference_hash']:
-            self.state['pending']=pending;self.save()
+            return self._reconciled(saved['outcome'], compiled=saved['outcome']=='succeeded')
+        observed = self.run['data']['calls'][request_id]
+        if observed['state'] == 'started':
+            self.checkpoint('uncertain_model', request_id=request_id)
+            observed = self.run['data']['calls'][request_id]
+        if observed['state'] == 'uncertain':
+            self.checkpoint('reconcile_returned', request_id=request_id,
+                observed_tokens=model['observed_tokens'], external_reference_hash=model['external_reference_hash'])
+        elif not matching_return(observed):
+            self.state['pending'] = pending
+            self.save()
             return {'outcome':'reconcile_required','compiled':False}
-        self.state.pop('pending',None);self.state.pop('recovery_of',None);self.save()
-        return {'outcome':'reconciled_pending_analysis','compiled':False}
+        return self._reconciled('reconciled_pending_analysis')
 
     def setup(self):
         missing=REQUIRED-set(self.client.operations)
@@ -310,7 +390,8 @@ class Runner:
             self.checkpoint('fail',task_id=task['id'],expected_task_revision=task['revision'],error_code='unsupported_evidence')
             return {'outcome':preview['outcome'],'compiled':False}
         key=uuid4().hex
-        self.state['pending']={'operation':'compile_plan','key':key,'fingerprint':digest(data)};self.save()
+        self.state['pending']={'operation':'compile_plan','key':key,'fingerprint':digest(data),
+            'plan_hash':preview['plan_hash']};self.save()
         saved=asyncio.run(compile_plan(self.async_call,self.client.space_id,data,apply=True,idempotency_key=key))
         self.state.pop('pending',None);self.save()
         return {'outcome':saved['outcome'],'compiled':saved['outcome']=='succeeded'}
@@ -397,10 +478,14 @@ class Runner:
         if result['outcome']!='claimed':
             if occurrence and result['outcome']=='completed_bounded':
                 done[kind]=occurrence;self.state['completed']=done;self.save()
+            if result['outcome']=='retry_exhausted' and kind in ('manual','bootstrap'):
+                self.state.pop('cycle', None)
+                self.save()
             return {'outcome':result['outcome'],'compiled':False}
         if any(c['state'] in ('started','uncertain','reserved') for c in self.run['data']['calls'].values()):
             return {'outcome':'reconcile_required','run_id':self.run['id'],'compiled':False}
-        if not result['tasks']:
+        recovery_only = self.run['data'].get('recovery_only', False)
+        if not result['tasks'] and not recovery_only:
             result=self.mutate('compilation_discover',{'lease':self.lease,'expected_revision':self.run['revision'],'limit':1})
         outcome={'outcome':'no_work','compiled':False}
         for selected in result.get('tasks',[])[:1]:
@@ -409,7 +494,9 @@ class Runner:
             if task['state']=='applied_pending_verify':
                 from czero_core.compilation_client import verify_pending
                 key=uuid4().hex
-                self.state['pending']={'operation':'verify_pending','key':key,'fingerprint':digest([task['id'],self.lease,self.run['revision']])};self.save()
+                self.state['pending']={'operation':'verify_pending','key':key,
+                    'fingerprint':digest([task['id'],self.lease,self.run['revision']]),
+                    'plan_hash':(task.get('publication') or {}).get('plan_hash')};self.save()
                 saved=asyncio.run(verify_pending(self.async_call,self.client.space_id,task['id'],self.lease,
                     self.run['revision'],idempotency_key=key))
                 self.state.pop('pending',None);self.save()
@@ -436,7 +523,7 @@ class Runner:
             task=self.call('compilation_tasks_get',{'task_id':task['id']})
             outcome=(self.assessment(task,decision) if task['purpose']=='source_assessment'
                 else self.knowledge(task,decision,usage_id,apply))
-        if kind=='weekly' and not self.project:
+        if kind=='weekly' and not self.project and not recovery_only:
             self.semantic(apply)
         tasks=[self.call('compilation_tasks_get',{'task_id':i}) for i in self.run['data']['task_ids']]
         settled=all(t['state'] in ('succeeded','no_change','assessed') for t in tasks)

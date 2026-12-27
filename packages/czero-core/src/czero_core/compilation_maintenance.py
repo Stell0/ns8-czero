@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
-from .compilation_schema import checked, digest
+from .compilation_schema import ACTIVE, checked, digest
 from .compilation_maintenance_schema import DISCOVER, ASSESS, SEMANTIC_SELECT, SEMANTIC_REVIEW
 from .current_content import ContentSuperseded
 from .documents import DocumentService
@@ -42,6 +42,14 @@ _HIDDEN_PART = """SELECT 1 FROM c0_objects r WHERE r.space_id=:space
         AND p.data->>'external_id'=r.data->>'parent_external_id')) LIMIT 1"""
 
 
+def project_source_query(logical_id):
+    """SQL for an enabled, tracked original. The logical ID is an internal SQL expression."""
+    return f"""SELECT 1 FROM c0_objects p JOIN c0_objects c
+      ON c.space_id=p.space_id AND c.type_name='c0_project_connector_v1'
+        AND c.data->>'connector_id'=p.data->>'connector_id'
+      WHERE p.space_id=:space AND p.id={logical_id} AND p.type_name='c0_project_source_snapshot_v1'
+        AND p.data->>'connector_id'=ANY(:connectors) AND c.data->'definition'->>'enabled'='true'"""
+
 
 class CompilationMaintenance:
     def _project_binding(self, connection, actor, run):
@@ -49,7 +57,7 @@ class CompilationMaintenance:
         from .projects import ProjectService, ProjectConflict, ProjectNotFound
         projects = ProjectService(self.database,self.access,clock=self.clock).in_space(self._space_id)
         manifest = projects._find(connection,'manifest_v1','manifest',required=False)
-        binding = run['data'].get('project_lease')
+        binding = run['data'].get('project_reconciliation_lease') or run['data'].get('project_lease')
         if manifest:
             from .space_automation import legacy_required
             if not legacy_required(connection, self._space_id, manifest):
@@ -74,12 +82,8 @@ class CompilationMaintenance:
     def _source_in_scope(self, connection, logical, manifest):
         if manifest is None:
             return True
-        return bool(connection.execute(text('''SELECT 1 FROM c0_objects p JOIN c0_objects c
-          ON c.space_id=p.space_id AND c.type_name='c0_project_connector_v1'
-            AND c.data->>'connector_id'=p.data->>'connector_id'
-          WHERE p.space_id=:space AND p.id=:id AND p.type_name='c0_project_source_snapshot_v1'
-            AND p.data->>'connector_id'=ANY(:connectors) AND c.data->'definition'->>'enabled'='true' '''),
-          {'space':self._space_id,'id':_uuid(logical),'connectors':manifest['connector_ids']}).scalar_one_or_none())
+        return bool(connection.execute(text(project_source_query(':id')),
+          {'space': self._space_id, 'id': _uuid(logical), 'connectors': manifest['connector_ids']}).scalar_one_or_none())
 
     def _cursor(self, connection, actor, profile, *, kind='inventory', create=False):
         row = connection.execute(text('''SELECT * FROM c0_compilation_runs WHERE space_id=:space
@@ -172,6 +176,16 @@ class CompilationMaintenance:
         self._sources(connection,task['source_bindings'])
         binding = task['source_bindings'][0]
         dependencies = self._dependency_inputs(connection,binding['logical_document_id'])
+        if len(dependencies)>20:  # The 21st row signals overflow even when a verified child owns it.
+            task['assessment'].pop('completed_input_hash', None)
+            task['assessment']['findings']=['target_overflow']
+            task.update(state='needs_review',error_code='target_overflow')
+            connection.execute(text('''UPDATE c0_compilation_tasks SET state='needs_review',error_code='target_overflow',
+                assessment=CAST(:data AS jsonb),revision=revision+1,updated_at=:now WHERE space_id=:space AND id=:id'''),
+                {'space':self._space_id,'id':task['id'],'data':_json(task['assessment']),'now':self.clock()})
+            connection.execute(text("UPDATE c0_compilation_sources SET state='partial' WHERE space_id=:space AND assessment_task_id=:id"),
+                {'space':self._space_id,'id':task['id']})
+            return False
         if any(not d['identities_current'] for d in dependencies):
             return False
         # New/edited targets outside the acknowledged child publications require another review.
@@ -230,8 +244,10 @@ class CompilationMaintenance:
                     return head,False
             elif same and (head['state']=='needs_review' or head['assessment']['input_hash']==fingerprint):
                 return head,False
-        active = connection.execute(text("SELECT count(*) FROM c0_compilation_tasks WHERE space_id=:space AND state IN ('queued','leased','planned','needs_review','deferred','uncertain','applied_pending_verify')"), {'space':self._space_id}).scalar_one()
-        if active>=config['max_outstanding_tasks']:
+        active = connection.execute(text('SELECT count(*) FROM c0_compilation_tasks WHERE space_id=:space AND state=ANY(:states)'),
+            {'space':self._space_id,'states':list(ACTIVE)}).scalar_one()
+        replaced = int(head is not None and head['state'] in ACTIVE)
+        if active-replaced>=config['max_outstanding_tasks']:
             return None,False
         if head:
             connection.execute(text("UPDATE c0_compilation_tasks SET state='superseded',revision=revision+1,updated_at=:now WHERE space_id=:space AND id=:id"),
@@ -395,7 +411,7 @@ class CompilationMaintenance:
             return {'outcome':'discovered_bounded','run':snapshot(run),'cursor':self._public_cursor(cursor),
                 'assessment_task_ids':tasks,'tasks':reserved,'next_eligible_at':snapshot(retry),
                 'complete_corpus_coverage':False}
-        return self._mutate(actor,'discover',data,idempotency_key,execute,lease=data['lease'],final_lease=True)
+        return self._mutate(actor,'discover',data,idempotency_key,execute,lease=data['lease'],final_lease_state='running')
 
     def assess(self, actor, data, *, idempotency_key):
         data=checked(ASSESS,data)
@@ -440,7 +456,7 @@ class CompilationMaintenance:
                 revision=revision+1,updated_at=:now WHERE space_id=:space AND id=:id'''),
                 {'space':self._space_id,'id':task['id'],'data':_json(task['assessment']),'now':self.clock()})
             complete=self._complete_assessment(connection,task)
-            if not complete:
+            if not complete and task['state']!='needs_review':
                 advancing=bool(data['status']=='partial' and merged!=task['assessment'].get('starting_ranges',[])
                     and set(data['findings'])<={'unread_context'})
                 if not advancing and (data['status']!='reviewed' or data['findings'] or not child_ids):
@@ -452,7 +468,7 @@ class CompilationMaintenance:
                 'task':snapshot(self._task(connection,task['id'])),'complete_corpus_coverage':False}
         def guard(connection,current):
             self._sources(connection,self._task(connection,data['task_id'])['source_bindings'])
-        return self._mutate(actor,'assessment_complete',data,idempotency_key,execute,lease=data['lease'],guard=guard,final_lease=True)
+        return self._mutate(actor,'assessment_complete',data,idempotency_key,execute,lease=data['lease'],guard=guard,final_lease_state='running')
 
     def semantic_select(self, actor, data, *, idempotency_key):
         data=checked(SEMANTIC_SELECT,data)
@@ -503,7 +519,7 @@ class CompilationMaintenance:
             run['data']['semantic']=selection
             run=self._save_run(connection,run)
             return {'outcome':'semantic_selected','run':snapshot(run),'selection':selection}
-        return self._mutate(actor,'semantic_select',data,idempotency_key,execute,lease=data['lease'],final_lease=True)
+        return self._mutate(actor,'semantic_select',data,idempotency_key,execute,lease=data['lease'],final_lease_state='running')
 
     def semantic_review(self, actor, data, *, idempotency_key):
         data=checked(SEMANTIC_REVIEW,data)
@@ -553,6 +569,11 @@ class CompilationMaintenance:
                     raise self.conflict()
                 if child['state'] not in ('succeeded','no_change') and data['status']=='reviewed': raise self.conflict()
                 self._support_task(connection,child)
+            if data['source_bindings']:
+                deferred = self._semantic_support_deferral(connection,run,data['page_id'],data['source_bindings'])
+                if deferred:
+                    return {**deferred,'selection':selection}
+                self._reserve_semantic_support(connection,current,run,data['page_id'],data['source_bindings'],'semantic_review')
             selection['reviews'][data['page_id']]={'status':data['status'],
                 'observed':{'kind':'page','id':data['page_id'],'revision':data['revision'],'content_id':data['content_id'],'content_hash':data['content_hash']},
                 'source_hash':digest(data['source_bindings']),
@@ -572,7 +593,7 @@ class CompilationMaintenance:
             self._sources(connection,data['source_bindings'])
             self._target(connection,{'id':data['page_id'],'revision':data['revision'],
                 'content_id':data['content_id'],'content_hash':data['content_hash']})
-        return self._mutate(actor,'semantic_review',data,idempotency_key,execute,lease=data['lease'],guard=guard,final_lease=True)
+        return self._mutate(actor,'semantic_review',data,idempotency_key,execute,lease=data['lease'],guard=guard,final_lease_state='running')
 
     def _semantic_current(self, connection, selection):
         for review in selection['reviews'].values():

@@ -42,12 +42,12 @@ def returned(fixture, run, request_id, **changes):
     return checkpoint(fixture,run,'return_model',request_id=request_id,observed_tokens=73,external_reference_hash='a'*64,**changes)
 
 
-def review(fixture, run, item, bindings, usage, **changes):
+def review(fixture, run, item, bindings, usage, *, key=None, **changes):
     service,owner,*_=fixture
     data={'lease':run['lease'],'expected_revision':run['run']['revision'],'page_id':item['page_id'],
         'revision':item['revision'],'content_id':item['wiki_revision_id'],'content_hash':item['content_hash'],
         'source_bindings':bindings,'usage_reservation_id':usage,'status':'reviewed','child_task_ids':[],**changes}
-    result=service.semantic_review(owner,data,idempotency_key=uuid4().hex)
+    result=service.semantic_review(owner,data,idempotency_key=key or uuid4().hex)
     return {**result,'lease':run['lease']}
 
 
@@ -78,6 +78,10 @@ def test_weekly_unchanged_terminal_creation_keeps_task_and_wiki_unchanged(compil
     with service.database.engine.connect() as connection:
         assert connection.execute(text('SELECT count(*) FROM c0_wiki_revisions WHERE space_id=:space'),{'space':service._space_id}).scalar_one()==1
         assert connection.execute(text('SELECT count(*) FROM c0_compilation_tasks WHERE space_id=:space'),{'space':service._space_id}).scalar_one()==1
+        debits = connection.execute(text("""SELECT operation FROM c0_compilation_events
+            WHERE space_id=:space AND kind='semantic_reserve' AND metrics->'document_ids'<>'[]'::jsonb"""),
+            {'space':service._space_id}).scalars().all()
+        assert debits == ['reserve_model']
     budgets=service.status(owner)['budgets']
     assert all(b['data']['requests']==1 and b['data']['observed_tokens']==73 for b in budgets)
 
@@ -117,6 +121,105 @@ def test_semantic_source_reservations_observe_document_caps(compiler,which):
         rows=connection.execute(text("SELECT metrics FROM c0_compilation_events WHERE space_id=:space AND kind='semantic_reserve'"),{'space':service._space_id}).scalars().all()
     assert set(i for row in rows for i in row['document_ids'])=={bindings[0]['logical_document_id']}
     assert set(i for row in rows for i in row['target_keys'])=={'page:'+item['page_id']}
+
+
+@pytest.mark.parametrize('which', ['daily_documents', 'weekly_documents'])
+def test_semantic_review_without_model_shares_document_budget(compiler, which):
+    service, owner, _, _, pages = compiler
+    original, _ = support(compiler)
+    distinct, _ = support(compiler, data=b'A distinct original for the second page.')
+    create_page(pages, title='Another selected page')
+    run, first = selected(compiler, **{which:1})
+    second, = [item for item in run['selection']['items'] if item != first]
+
+    saved = review(compiler, run, first, original, None, key='external-review')
+    assert saved['outcome'] == 'semantic_review_saved'
+    assert saved == review(compiler, run, first, original, None, key='external-review')
+    held = review(compiler, saved, second, distinct, None)
+    assert held['outcome'] == 'deferred_budget' and held['retryable']
+    assert held['next_eligible_at']
+    assert held['run'] == saved['run']
+    assert second['page_id'] not in held['selection']['reviews']
+    rejected, _ = reserve(compiler, saved, second, distinct)
+    assert rejected['outcome'] == 'deferred_budget'
+
+    completed = review(compiler, saved, second, original, None)
+    assert completed['selection']['state'] == 'complete'
+    for budget in service.status(owner)['budgets']:
+        assert budget['data']['requests'] == budget['data']['observed_tokens'] == 0
+    with service.database.engine.connect() as connection:
+        charges = connection.execute(text("""SELECT metrics FROM c0_compilation_events
+            WHERE space_id=:space AND kind='semantic_reserve' AND operation='semantic_review'"""),
+            {'space':service._space_id}).scalars().all()
+    assert len(charges) == 2
+    assert {doc for charge in charges for doc in charge['document_ids']} == {original[0]['logical_document_id']}
+    assert {target for charge in charges for target in charge['target_keys']} == {
+        'page:'+first['page_id'], 'page:'+second['page_id']}
+
+
+def test_semantic_review_reclaims_expired_day_and_week_windows(compiler):
+    service, owner, now, *_ = compiler
+    now[0] = now[0].replace(hour=23, minute=59, second=50)  # Sunday UTC
+    cycle = now[0].date().isoformat()
+    bindings, _ = support(compiler)
+    run, item = selected(compiler, daily_documents=1, weekly_documents=1)
+    now[0] += timedelta(seconds=20)
+    old_windows = (run['run']['day_budget_id'], run['run']['week_budget_id'])
+    with service.database.engine.connect() as connection:
+        assert connection.execute(text("""SELECT count(*) FROM c0_compilation_runs
+            WHERE space_id=:space AND id=ANY(CAST(:ids AS uuid[])) AND window_end<=:now"""),
+            {'space':service._space_id,'ids':list(old_windows),'now':now[0]}).scalar_one() == 2
+
+    held = review(compiler, run, item, bindings, None, key='expired-support')
+    assert held['outcome'] == 'deferred_budget' and held['retryable']
+    assert held['run'] == run['run'] and held['selection'] == run['selection']
+    assert held == review(compiler, run, item, bindings, None, key='expired-support')
+    with service.database.engine.connect() as connection:
+        assert connection.execute(text("""SELECT count(*) FROM c0_compilation_events
+            WHERE space_id=:space AND kind='semantic_reserve' AND operation='semantic_review'"""),
+            {'space':service._space_id}).scalar_one() == 0
+
+    reclaimed = claim(compiler, kind='weekly', cycle_key=cycle)
+    new_windows = (reclaimed['run']['day_budget_id'], reclaimed['run']['week_budget_id'])
+    assert all(new != old for new, old in zip(new_windows, old_windows))
+    completed = review(compiler, reclaimed, item, bindings, None, key='active-support')
+    assert completed['selection']['state'] == 'complete'
+    with service.database.engine.connect() as connection:
+        debits = connection.execute(text("""SELECT day_budget_id, week_budget_id FROM c0_compilation_events
+            WHERE space_id=:space AND kind='semantic_reserve' AND operation='semantic_review'"""),
+            {'space':service._space_id}).all()
+    assert [tuple(str(identifier) for identifier in row) for row in debits] == [new_windows]
+
+
+def test_semantic_review_reuses_model_support_after_editor_handoff(compiler):
+    from czero_core.spaces import SpaceService
+
+    service, owner, now, source, pages = compiler
+    account_key = uuid4()
+    record_unadmitted(service.access, account_key, 'weekly-editor')
+    account = account_named(service.access, owner, 'weekly-editor')
+    service.access.set_role(owner, account['id'], Role.EDITOR)
+    editor = service.access.resolve(identity(service.access, account_key, 'weekly-editor'))
+    SpaceService(service.database, service.access).set_grant(owner, service._space_id, editor.user_id,
+        Role.EDITOR, expected_revision=0, idempotency_key='weekly-editor-access')
+    successor = (service, editor, now, source, pages)
+
+    bindings, _ = support(compiler)
+    run, item = selected(compiler)
+    run, request = reserve(compiler, run, item, bindings)
+    settled = returned(compiler, run, request['request_id'])
+    now[0] += timedelta(minutes=6)
+    reclaimed = claim(successor, kind='weekly', cycle_key=now[0].date().isoformat(), lease_owner='successor')
+    assert reclaimed['lease']['fencing_generation'] > settled['lease']['fencing_generation']
+    assert reclaimed['run']['day_budget_id'] == settled['run']['day_budget_id']
+    assert reclaimed['run']['week_budget_id'] == settled['run']['week_budget_id']
+    assert review(successor, reclaimed, item, bindings, request['request_id'])['selection']['state'] == 'complete'
+    with service.database.engine.connect() as connection:
+        events = connection.execute(text("""SELECT kind, actor_id FROM c0_compilation_events
+            WHERE space_id=:space AND (kind='semantic_review'
+                OR (kind='semantic_reserve' AND metrics->'document_ids'<>'[]'::jsonb)) ORDER BY kind"""),
+            {'space':service._space_id}).all()
+    assert events == [('semantic_reserve', owner.user_id), ('semantic_review', editor.user_id)]
 
 
 def test_concurrent_task_and_semantic_calls_share_request_ceiling(compiler):

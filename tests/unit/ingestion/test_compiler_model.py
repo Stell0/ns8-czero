@@ -171,6 +171,40 @@ def test_codex_decoder_accepts_exact_startup_warning_and_normalizes_final_decisi
     assert actual=={k:v for k,v in decision().items() if k not in ('operation','arguments')}
 
 
+@pytest.mark.parametrize('usage,expected', [
+    ({'input_tokens':0,'output_tokens':0}, 0),
+    ({'input_tokens':0,'output_tokens':4}, 4),
+    ({'input_tokens':17,'output_tokens':0}, 17),
+    ({'input_tokens':17}, None),
+    ({'output_tokens':4}, None),
+    ({'cached_input_tokens':9}, None),
+    ({}, None),
+    (None, None),
+    ([], None),
+    ({'input_tokens':None,'output_tokens':4}, None),
+    ({'input_tokens':True,'output_tokens':4}, None),
+    ({'input_tokens':17,'output_tokens':False}, None),
+    ({'input_tokens':-1,'output_tokens':4}, None),
+    ({'input_tokens':17,'output_tokens':-1}, None),
+    ({'input_tokens':4.0,'output_tokens':4}, None),
+    ({'input_tokens':17,'output_tokens':'4'}, None),
+])
+def test_codex_decoder_reports_only_complete_usage(usage,expected):
+    value=events()
+    value[-1]['usage']=usage
+    result=model.decode_codex(value)
+    assert result['status']=='completed'
+    assert result['usage']=={'total_tokens':expected}
+    assert json.loads(result['output'][0]['content'][0]['text'])['no_change'] is True
+
+
+def test_codex_decoder_preserves_decision_without_usage():
+    value=events()
+    del value[-1]['usage']
+    result=model.decode_codex(value)
+    assert result['status']=='completed' and result['usage']=={'total_tokens':None}
+
+
 def test_codex_decoder_normalizes_only_allowed_read_tool_request():
     value=decision(operation='source_documents_get',arguments='{"logical_document_id":"disposable"}')
     result=model.decode_codex(events(value))

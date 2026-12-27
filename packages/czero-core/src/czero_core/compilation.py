@@ -125,7 +125,8 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
             raise CompilationConflict()
         return result
 
-    def _mutate(self, actor, operation, payload, request_key, execute, *, admin=False, lease=None, guard=None, final_lease=False):
+    def _mutate(self, actor, operation, payload, request_key, execute, *,
+                admin=False, lease=None, guard=None, final_lease_state=None, recovery=False):
         bounded_json(payload, maximum=65536)
         request_hash = digest(key(request_key))
         fingerprint = digest([operation, payload])
@@ -135,7 +136,7 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
                 require_scope(current, Role.READER)
                 self._enabled(connection, payload.get('policy_revision'))
             if lease is not None:
-                self._lease(connection, current, lease, replay_key=request_hash)
+                self._lease(connection, current, lease, replay_key=request_hash, recovery=recovery)
             if admin:
                 previous_policy = connection.execute(text('''SELECT policy_revision FROM c0_compilation_events
                     WHERE space_id=:space AND actor_id=:actor AND request_key=:key AND operation='policy_set' '''),
@@ -147,9 +148,9 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
                 WHERE space_id=:space AND actor_id=:actor AND request_key=:key AND operation='run_claim' '''),
                 {'space': self._space_id, 'actor': current.user_id, 'key': request_hash}).mappings().one_or_none()
             if operation == 'run_claim' and previous and previous['metrics'].get('lease_issued'):
-                self._lease(connection, current, {'run_id': str(previous['run_id']),
-                    'lease_owner': payload['lease_owner'], 'fencing_generation': previous['fencing_generation']})
-                run = self._run(connection, previous['run_id'])
+                run = self._lease(connection, current, {'run_id': str(previous['run_id']),
+                    'lease_owner': payload['lease_owner'], 'fencing_generation': previous['fencing_generation']},
+                    recovery=recovery)
                 for task_id in run['data']['task_ids']:
                     task = self._task(connection, task_id)
                     self._support_task(connection, task)
@@ -158,13 +159,33 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
             return current
         def checked_execute(connection, current):
             value = execute(connection, current)
-            if final_lease:
-                self._lease(connection,current,lease)
             self._event(connection, current, request_hash, fingerprint, operation, value['outcome'],
                 run=value.get('run'), task=value.get('task'), metrics={'lease_issued': bool(value.get('lease')), **value.pop('_event_metrics', {})})
             return value
+        def check_claim(connection, current, result):
+            if result.get('lease'):
+                # A claim receipt can reissue only a still-running fence.
+                self._lease(connection, current, result['lease'], recovery=recovery)
+            elif payload.get('project_lease'):
+                # Deferred or exhausted claims may have staged task settlement.
+                self._claim_project(connection, current, payload)
+        def final_check(connection, current, result):
+            if final_lease_state is not None:
+                expected_state = final_lease_state(result) if callable(final_lease_state) else final_lease_state
+                self._lease(connection, current, lease, expected_state=expected_state, recovery=recovery)
+            else:
+                check_claim(connection, current, result)
+        def final_replay_check(connection, current, result):
+            if lease is not None:
+                self._lease(connection, current, lease, replay_key=request_hash, recovery=recovery)
+            else:
+                check_claim(connection, current, result)
+        claim = operation == 'run_claim'
         return mutate(self.database, authorize, actor, 'compilation.' + operation, payload,
-            'compilation:' + request_hash, checked_execute, conflict=CompilationConflict, lock_objects=True)
+            'compilation:' + request_hash, checked_execute, conflict=CompilationConflict, lock_objects=True,
+            final_check=final_check if final_lease_state is not None or claim else None,
+            final_replay_check=final_replay_check if lease is not None or claim else None,
+            read_committed=True)
 
     def _event(self, connection, actor, request_hash, fingerprint, operation, outcome, *,
                run=None, task=None, kind=None, metrics=None, call_id=None):
@@ -353,7 +374,8 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
                         target_revision=EXCLUDED.target_revision,target_content_id=EXCLUDED.target_content_id,
                         target_hash=EXCLUDED.target_hash,source_revision=EXCLUDED.source_revision,
                         metadata_hash=EXCLUDED.metadata_hash,parts_hash=EXCLUDED.parts_hash,text_hash=EXCLUDED.text_hash,
-                        profile_version=EXCLUDED.profile_version,task_id=EXCLUDED.task_id,state='observed',updated_at=EXCLUDED.updated_at
+                        profile_id=EXCLUDED.profile_id,profile_version=EXCLUDED.profile_version,
+                        task_id=EXCLUDED.task_id,state='observed',updated_at=EXCLUDED.updated_at
                     WHERE c0_compilation_dependencies.managed_target_hash IS NULL
                       AND c0_compilation_dependencies.state='observed'
                       AND NOT EXISTS(SELECT 1 FROM c0_compilation_events e
@@ -370,13 +392,72 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
                      'end': entry.get('end_offset') if entry['chunk_id'] else None,
                      'profile': task['profile_id'], 'profile_version': task['profile_version'], 'task': task['id'], 'now': self.clock()})
 
-    def propose(self, actor, data, *, idempotency_key):
+    def _checked_proposal(self, data):
         data = checked(PROPOSAL, data)
         data.setdefault('target', None); data.setdefault('source_label', '')
         for binding in data['source_bindings']:
             binding['chunks'].sort(key=lambda c: c['chunk_id'])
         data['source_bindings'].sort(key=lambda s: s['logical_document_id'])
         self._check_bindings(data['source_bindings'])
+        return data
+
+    def _proposal_keys(self, connection, config, data):
+        target = data['target']
+        topic = 'page:' + target['id'] if target else data['topic_key']
+        target_key = topic if target else 'new:' + topic
+        if target:
+            creator = connection.execute(text('''SELECT t.topic_key,t.target_key FROM c0_compilation_dependencies d
+                JOIN c0_compilation_tasks t ON t.space_id=d.space_id AND t.id=d.task_id
+                WHERE d.space_id=:space AND d.target_kind='page' AND d.target_id=:id
+                  AND t.profile_id=:profile AND t.target_key LIKE 'new:%'
+                ORDER BY t.created_at,t.id LIMIT 1'''),
+                {'space': self._space_id, 'id': target['id'], 'profile': config['profile_id']}).mappings().one_or_none()
+            if creator:
+                topic, target_key = creator['topic_key'], creator['target_key']
+        group = 'review' if data['reason'] in ('contradiction', 'applicability_gap') else 'improvement'
+        family = digest([str(self._space_id), config['profile_id'], topic, target_key])
+        identity = digest([str(self._space_id), config['profile_id'], config['profile_version'], group, topic,
+            data['source_bindings'], target_key])
+        return topic, target_key, group, family, identity
+
+    def _task_by_proposal_key(self, connection, identity):
+        return connection.execute(text('SELECT * FROM c0_compilation_tasks WHERE space_id=:space AND dedup_key=:key'),
+            {'space': self._space_id, 'key': identity}).mappings().one_or_none()
+
+    def _proposal_family_head(self, connection, family):
+        # Logical lineage, not wall-clock/UUID order, identifies the current family head.
+        return connection.execute(text('''SELECT t.* FROM c0_compilation_tasks t
+            WHERE t.space_id=:space AND t.family_key=:family AND NOT EXISTS(
+                SELECT 1 FROM c0_compilation_tasks successor
+                WHERE successor.space_id=t.space_id AND successor.predecessor_id=t.id)
+            ORDER BY t.created_at DESC,t.id DESC LIMIT 1'''),
+            {'space': self._space_id, 'family': family}).mappings().one_or_none()
+
+    @staticmethod
+    def _held_reason(current, requested, group):
+        if 'contradiction' in (current, requested):
+            return 'contradiction'
+        return requested if group == 'review' else current
+
+    def match_proposal(self, actor, data):
+        # Reuse the canonical proposal identity without recording a mutation.
+        data = self._checked_proposal(data)
+        with self.database.engine.connect() as connection:
+            self._authorize(connection, actor)
+            config = self._enabled(connection, data['policy_revision'])['data']
+            _, _, group, family, identity = self._proposal_keys(connection, config, data)
+            task = self._task_by_proposal_key(connection, identity)
+            if task is None:
+                # A review hold can retain the original task's deduplication key.
+                head = self._proposal_family_head(connection, family)
+                if (head and head['state'] == 'needs_review' and head['profile_version'] == config['profile_version']
+                        and head['source_bindings'] == data['source_bindings'] and head['target'] == (data['target'] or {})
+                        and self._held_reason(head['reason'], data['reason'], group) == head['reason']):
+                    task = head
+            return {'task': snapshot({**task, 'publication': self._publication(connection, task['id'])}) if task else None}
+
+    def propose(self, actor, data, *, idempotency_key):
+        data = self._checked_proposal(data)
         def guard(connection, current):
             config = self._enabled(connection, data['policy_revision'])['data']
             if 'page' not in config['allowed_target_kinds']:
@@ -393,23 +474,8 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
             if label and (any(ord(c) < 32 for c in label) or not any(
                     normalize(label) in normalize(doc['title']) or normalize(label) in normalize(doc['body']) for _, _, doc in actual)):
                 raise ValueError('source_derived_compilation_label_required')
-            topic = 'page:' + data['target']['id'] if data['target'] else data['topic_key']
-            group = 'review' if data['reason'] in ('contradiction', 'applicability_gap') else 'improvement'
-            target_key = 'page:' + data['target']['id'] if data['target'] else 'new:' + topic
-            if data['target']:
-                creator = connection.execute(text('''SELECT t.topic_key,t.target_key FROM c0_compilation_dependencies d
-                    JOIN c0_compilation_tasks t ON t.space_id=d.space_id AND t.id=d.task_id
-                    WHERE d.space_id=:space AND d.target_kind='page' AND d.target_id=:id
-                      AND t.profile_id=:profile AND t.target_key LIKE 'new:%'
-                    ORDER BY t.created_at,t.id LIMIT 1'''),
-                    {'space': self._space_id, 'id': data['target']['id'], 'profile': config['profile_id']}).mappings().one_or_none()
-                if creator:
-                    topic, target_key = creator['topic_key'], creator['target_key']
-            family = digest([str(self._space_id), config['profile_id'], topic, target_key])
-            identity = digest([str(self._space_id), config['profile_id'], config['profile_version'], group, topic,
-                sorted(data['source_bindings'], key=lambda s: s['logical_document_id']), target_key])
-            previous = connection.execute(text('SELECT * FROM c0_compilation_tasks WHERE space_id=:space AND dedup_key=:key'),
-                {'space': self._space_id, 'key': identity}).mappings().one_or_none()
+            topic, target_key, group, family, identity = self._proposal_keys(connection, config, data)
+            previous = self._task_by_proposal_key(connection, identity)
             if previous:
                 stronger = data['reason'] == 'contradiction' and previous['reason'] != 'contradiction'
                 publication = self._publication(connection, previous['id'])
@@ -432,13 +498,7 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
                     return {'outcome': 'needs_review', 'task': snapshot(dict(previous))}
                 outcome = 'merged' if previous['state'] in ACTIVE and previous['state'] != 'needs_review' else previous['state']
                 return {'outcome': outcome, 'task': snapshot(dict(previous))}
-            # Logical lineage, not wall-clock/UUID order, identifies the current family head.
-            old = connection.execute(text('''SELECT t.* FROM c0_compilation_tasks t
-                WHERE t.space_id=:space AND t.family_key=:family AND NOT EXISTS(
-                    SELECT 1 FROM c0_compilation_tasks successor
-                    WHERE successor.space_id=t.space_id AND successor.predecessor_id=t.id)
-                ORDER BY t.created_at DESC,t.id DESC LIMIT 1'''),
-                {'space': self._space_id, 'family': family}).mappings().one_or_none()
+            old = self._proposal_family_head(connection, family)
             normalized_target = data['target'] or {}
             if not normalized_target and old:
                 publication = self._publication(connection, old['id'])
@@ -450,8 +510,7 @@ class CompilationService(CompilationMaintenance, CompilationPlans, CompilationRu
             same_support = old and old['profile_version'] == config['profile_version'] and old['source_bindings'] == data['source_bindings']
             if same_support and (old['state'] == 'needs_review' or group == 'review'):
                 # Cosmetic reason changes cannot remove a hold or reset attempts.
-                held_reason = ('contradiction' if 'contradiction' in (old['reason'], data['reason'])
-                    else data['reason'] if group == 'review' else old['reason'])
+                held_reason = self._held_reason(old['reason'], data['reason'], group)
                 if old['state'] != 'needs_review' or old['target'] != (data['target'] or {}) or held_reason != old['reason']:
                     old = connection.execute(text("""UPDATE c0_compilation_tasks SET state='needs_review',
                         reason=:reason,target=CAST(:target AS jsonb),plan_hash=NULL,revision=revision+1,updated_at=:now

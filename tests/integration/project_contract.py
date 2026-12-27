@@ -18,7 +18,7 @@ PROJECT_OPERATIONS = frozenset({
 DOCUMENT_OPERATIONS = frozenset({'source_documents_list','source_documents_get','source_version_document_get','source_document_outline_get','source_document_sections_get',
     'source_document_references_get','context_bundle_get'})
 COMPILATION_OPERATIONS = frozenset({'compilation_policy_get', 'compilation_policy_set',
-    'compilation_source_bindings_get', 'compilation_propose', 'compilation_tasks_list',
+    'compilation_source_bindings_get', 'compilation_propose', 'compilation_proposal_match', 'compilation_tasks_list',
     'compilation_tasks_get', 'compilation_run_claim', 'compilation_run_checkpoint',
     'compilation_status_get', 'compilation_dependencies_list',
     'compilation_target_bindings_get', 'compilation_plan_validate', 'compilation_apply', 'compilation_verify',

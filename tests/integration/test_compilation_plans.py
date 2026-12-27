@@ -1,7 +1,7 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 """Actual guarded SQL publication with deterministic original-only plans."""
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -15,8 +15,9 @@ from czero_core.current_content import ContentSuperseded
 from czero_core.wiki import WikiService, KnowledgeNotFound
 from czero_core.spaces import SpaceService
 from test_compilation import compiler as coordinator_fixture, enable, support, propose, claim, checkpoint
+from test_compilation import after_compiler_receipt, compilation_state
 from test_sources import sources, upload, execute
-from test_wiki import wiki
+from test_wiki import create_page, wiki
 from test_access import access
 
 
@@ -73,18 +74,20 @@ def apply(fixture, data, *, approval=True, request=None):
         idempotency_key=request or uuid4().hex)
 
 
-def verify(fixture, request, applied, **changes):
+def verify(fixture, request, applied, *, request_key=None, **changes):
     service, owner, *_ = fixture
     data = {'lease':request['lease'], 'expected_revision':applied['run']['revision'],
         'task_id':applied['task']['id'], 'expected_task_revision':applied['task']['revision'],
         'policy_revision':request['plan']['policy_revision'], 'plan_hash':applied['plan_hash'],
         'observations':applied['records'], 'source_bindings':request['plan']['source_bindings'], **changes}
-    return service.verify_plan(owner, data, idempotency_key=uuid4().hex)
+    return service.verify_plan(owner, data, idempotency_key=request_key or uuid4().hex)
 
 
 def counts(fixture):
-    with fixture[0].database.engine.connect() as c:
-        return {table:c.execute(text('SELECT count(*) FROM '+table)).scalar_one() for table in (
+    service = fixture[0]
+    with service.database.engine.connect() as c:
+        return {table: c.execute(text('SELECT count(*) FROM '+table+' WHERE space_id=:space'),
+            {'space': service._space_id}).scalar_one() for table in (
             'c0_wiki_pages','c0_wiki_revisions','c0_entities','c0_claims','c0_evidence_links','c0_relations',
             'c0_annotations','c0_compilation_events','c0_knowledge_events','c0_knowledge_receipts')}
 
@@ -126,8 +129,9 @@ def test_dry_run_atomic_apply_independent_readback_and_terminal_dedup(compiler):
     assert repeated['task']['id'] == saved['task']['id'] and repeated['outcome'] == 'succeeded'
     assert counts(compiler)['c0_wiki_revisions'] == before_repeat['c0_wiki_revisions']
     with service.database.engine.connect() as c:
-        stored = str(c.execute(text('SELECT result FROM c0_knowledge_receipts')).scalars().all())
-        stored += str(c.execute(text('SELECT metrics FROM c0_compilation_events')).scalars().all())
+        space = {'space': service._space_id}
+        stored = str(c.execute(text('SELECT result FROM c0_knowledge_receipts WHERE space_id=:space'), space).scalars().all())
+        stored += str(c.execute(text('SELECT metrics FROM c0_compilation_events WHERE space_id=:space'), space).scalars().all())
         assert 'Inventory evidence' not in stored and 'Derived navigation' not in stored and 'synthetic:review' not in stored
     checkpoint(compiler, {**result, 'lease':data['lease']}, 'finish')
 
@@ -181,11 +185,32 @@ def test_authored_edit_before_verification_and_replay_preserved(compiler):
 
 
 @pytest.mark.parametrize('stage', ['bundle','dependencies','checkpoint','event'])
-def test_failure_at_publication_stages_rolls_back_every_domain(compiler, monkeypatch, stage):
+@pytest.mark.parametrize('existing_target', [False, True], ids=['new-page', 'managed-page'])
+def test_failure_at_publication_stages_rolls_back_every_domain(compiler, monkeypatch, stage, existing_target):
     from czero_core.bundles import KnowledgeBundleService
-    service, *_ = compiler
+    from czero_core.compilation_client import navigation_plan
+
+    service, owner, _, sources, pages = compiler
+    wiki_service = pages[0]
     data, _ = candidate(compiler)
-    before = counts(compiler)
+    page = None
+    if existing_target:
+        first = apply(compiler, data)
+        verify(compiler, data, first)
+        page = wiki_service.get_page(owner, first['records'][0]['id'])
+        prior = service.list_dependencies(owner, target_id=page['id'])['dependencies']
+        assert any(d['state'] == 'current' and d['managed_target_hash'] for d in prior)
+        bindings, _ = support(compiler, data=b'An independent original for the managed page.')
+        binding = {k: v for k, v in record_binding('page', page).items() if k != 'record_hash'}
+        proposed = propose(compiler, bindings, target=binding)['task']
+        run = claim(compiler, cycle_key='inventory')
+        task = next(t for t in run['tasks'] if t['id'] == proposed['id'])
+        citation = sources[0].citation(owner, bindings[0]['chunks'][0]['chunk_id'])
+        plan = navigation_plan(service._space_id, task, page['title'], 'See the new original.',
+            [(citation, citation['body'])], current=page, managed=True)
+        data = {'lease': run['lease'], 'expected_revision': run['run']['revision'], 'plan': plan}
+
+    before, saved = counts(compiler), compilation_state(service)
     target, method = (KnowledgeBundleService,'_apply') if stage == 'bundle' else (
         type(service), {'dependencies':'_publish_dependencies','checkpoint':'_save_run','event':'_event'}[stage])
     original = getattr(target, method)
@@ -193,25 +218,79 @@ def test_failure_at_publication_stages_rolls_back_every_domain(compiler, monkeyp
         original(*args, **kwargs)
         raise RuntimeError('synthetic-interruption')
     monkeypatch.setattr(target, method, interrupted)
-    with pytest.raises(RuntimeError, match='synthetic-interruption'): apply(compiler, data)
+    with pytest.raises(RuntimeError, match='synthetic-interruption'):
+        apply(compiler, data)
     assert counts(compiler) == before
-    assert service.get_task(compiler[1], data['plan']['task_id'])['state'] == 'leased'
+    assert compilation_state(service) == saved
+    if page is not None:
+        assert wiki_service.get_page(owner, page['id']) == page
 
 
-def test_pending_verification_recovers_new_fence_without_second_publication(compiler):
+@pytest.mark.parametrize(('max_attempts', 'cycle'), [(3, 'inventory'), (1, 'inventory'), (1, 'new-cycle')])
+def test_pending_verification_recovers_new_fence_without_second_publication(compiler, max_attempts, cycle):
     service, owner, now, *_ = compiler
-    data, _ = candidate(compiler)
+    data, _ = candidate(compiler, max_attempts=max_attempts)
     saved = apply(compiler, data, request='uncertain-commit')
     before = counts(compiler)
     now[0] += timedelta(seconds=301)
-    with pytest.raises(CompilationConflict): apply(compiler, data, request='uncertain-commit')
-    resumed = claim(compiler, cycle_key='inventory', lease_owner='replacement')
-    assert resumed['tasks'][0]['state'] == 'applied_pending_verify'
-    task = resumed['tasks'][0]
+    with pytest.raises(CompilationConflict):
+        apply(compiler, data, request='uncertain-commit')
+    with pytest.raises(CompilationConflict):
+        verify(compiler, data, saved)
+
+    import asyncio
+    from czero_core.compilation_client import maintenance_step
+
+    async def call(name, arguments):
+        assert name == 'compilation_run_claim'
+        assert arguments['space_id'] == str(service._space_id)
+        return service.claim_run(owner, **arguments['data'])
+
+    async def analyze(*args):
+        pytest.fail('verification recovery invoked analysis')
+
+    resumed = asyncio.run(maintenance_step(call, service._space_id, {'kind':'manual',
+        'cycle_key':cycle, 'lease_owner':'replacement', 'policy_revision':1}, analyze,
+        reserved_tokens=10, idempotency_key='resume-committed-publication'))
+    assert resumed['outcome'] == 'claimed'
+    task, = resumed['tasks']
+    if max_attempts == 1 and cycle == 'inventory':
+        assert resumed['run']['attempts'] == 1
+        with pytest.raises(CompilationConflict):
+            service.discover(owner, {'lease':resumed['lease'], 'expected_revision':resumed['run']['revision'], 'limit':1},
+                idempotency_key='no-discovery-on-exhausted-run')
+    assert task['id'] == saved['task']['id'] and task['state'] == 'applied_pending_verify'
+    assert task['attempts'] == saved['task']['attempts']
     recovered = {**saved, 'run':resumed['run'], 'task':task}
-    verify(compiler, {**data, 'lease':resumed['lease']}, recovered)
+    with pytest.raises(CompilationConflict):
+        checkpoint(compiler, resumed, 'reserve_model', task, request_id=str(uuid4()), reserved_tokens=10)
+    verified = verify(compiler, {**data, 'lease':resumed['lease']}, recovered)
+    assert verified['task']['state'] == 'succeeded'
+    assert checkpoint(compiler, {**verified, 'lease':resumed['lease']}, 'finish')['outcome'] == 'completed_bounded'
     assert counts(compiler)['c0_wiki_revisions'] == before['c0_wiki_revisions']
-    assert service.get_task(owner, task['id'])['state'] == 'succeeded'
+    assert service.status(owner)['sources']['compiled'] == 1
+    deps = service.list_dependencies(owner, target_id=saved['records'][0]['id'])['dependencies']
+    assert deps and all(d['state'] == 'current' and d['last_verified_at'] for d in deps)
+    with service.database.engine.connect() as c:
+        events = dict(c.execute(text("""SELECT operation,count(*) FROM c0_compilation_events
+            WHERE space_id=:space AND operation IN ('apply','reserve_model','task_reserve') GROUP BY operation"""),
+            {'space': service._space_id}).all())
+    assert events == {'apply': 1, 'task_reserve': 1}
+
+
+def test_last_attempt_recovery_rechecks_published_output(compiler):
+    service, owner, now, *_ = compiler
+    data, _ = candidate(compiler, max_attempts=1)
+    saved = apply(compiler, data)
+    now[0] += timedelta(seconds=301)
+    resumed = claim(compiler, cycle_key='inventory', lease_owner='replacement')
+    task, = resumed['tasks']
+    page = saved['records'][0]
+    wiki = WikiService(service.database, service.access).in_space(service._space_id)
+    wiki.update_page(owner, page['id'], 'Authored', '# Current authored change',
+        expected_revision=page['revision'], idempotency_key='authored-after-recovery')
+    with pytest.raises(ContentSuperseded):
+        verify(compiler, {**data, 'lease':resumed['lease']}, {**saved, 'run':resumed['run'], 'task':task})
 
 
 @pytest.mark.parametrize('classification', ['uncertain','contradictory','unsupported'])
@@ -358,6 +437,49 @@ def test_exact_plan_review_of_authored_update_and_unchanged_managed_rerun(compil
     assert propose(compiler, task['source_bindings'], target={k:v for k,v in record_binding('page', page).items() if k != 'record_hash'})['outcome'] == 'succeeded'
 
 
+def test_all_compiler_editor_operations_require_both_delegated_scopes(compiler):
+    from czero_core.api_keys import ApiKeyService
+    from czero_core.operations import ScopeDenied
+
+    service, owner, *_ = compiler
+    request, _ = candidate(compiler)
+    applied = apply(compiler, request)
+    page = next(record for record in applied['records'] if record['kind'] == 'page')
+    bindings = request['plan']['source_bindings']
+    policy_revision = request['plan']['policy_revision']
+    fence = {'lease':request['lease'], 'expected_revision':applied['run']['revision']}
+    task = {'task_id':applied['task']['id'], 'expected_task_revision':applied['task']['revision']}
+    mutations = {
+        service.propose:{'policy_revision':policy_revision, 'origin':'manual', 'reason':'missing_concept',
+            'topic_key':'authority-check', 'source_bindings':bindings},
+        service.claim_run:{'policy_revision':policy_revision, 'kind':'manual',
+            'cycle_key':'inventory', 'lease_owner':'worker'},
+        service.checkpoint:{**fence, 'action':'finish'},
+        service.apply_plan:{**request, 'plan_hash':applied['plan_hash']},
+        service.verify_plan:{**fence, **task, 'policy_revision':policy_revision,
+            'plan_hash':applied['plan_hash'], 'observations':applied['records'], 'source_bindings':bindings},
+        service.discover:{**fence, 'limit':1},
+        service.assess:{**fence, **task, 'reviewed_source_ids':[bindings[0]['logical_document_id']],
+            'status':'reviewed', 'child_task_ids':[], 'findings':[]},
+        service.semantic_select:fence,
+        service.semantic_review:{**fence, 'page_id':page['id'], 'revision':page['revision'],
+            'content_id':page['content_id'], 'content_hash':page['content_hash'], 'source_bindings':bindings,
+            'usage_reservation_id':None, 'status':'reviewed', 'child_task_ids':[]},
+    }
+    keys = ApiKeyService(service.access, client_id='compiler-scopes', client_secret='synthetic',
+        resource='https://example.test/mcp')
+    for granted, missing in (('c0:read','c0:write'), ('c0:write','c0:read')):
+        key = keys.create(owner, name='Compiler scope check', scopes={granted}, space_ids=[str(service._space_id)])
+        actor = keys.verify(key['key'], resource=keys.resource).actor
+        for operation, data in mutations.items():
+            with pytest.raises(ScopeDenied) as denied:
+                operation(actor, data, idempotency_key=uuid4().hex)
+            assert denied.value.scope == missing, operation.__name__
+        with pytest.raises(ScopeDenied) as denied:
+            service.validate_plan(actor, request)
+        assert denied.value.scope == missing
+
+
 def test_apply_is_denied_after_policy_change_and_role_or_scope_loss(compiler):
     from czero_core.api_keys import ApiKeyService
     from czero_core.operations import ScopeDenied
@@ -429,12 +551,119 @@ def test_lease_must_still_be_live_after_bundle_before_commit(compiler, monkeypat
     assert counts(compiler) == before
 
 
-def test_two_writers_with_one_exact_request_commit_once(compiler):
+@pytest.mark.parametrize('late_work', ['locators', 'receipt'])
+def test_apply_rechecks_lease_after_publication_staging(compiler, monkeypatch, late_work):
+    service, _, now, *_ = compiler
+    data, _ = candidate(compiler)
+    before, saved = counts(compiler), compilation_state(service)
+    expires = now[0] + timedelta(seconds=300)
+    def expire():
+        now[0] = expires
+    if late_work == 'locators':
+        original = service._locators
+        def expire_after_locators(*args):
+            result = original(*args)
+            expire()
+            return result
+        monkeypatch.setattr(service, '_locators', expire_after_locators)
+        with pytest.raises(CompilationConflict):
+            apply(compiler, data, request='expired-after-locators')
+    else:
+        with after_compiler_receipt(service, expire), pytest.raises(CompilationConflict):
+            apply(compiler, data, request='expired-after-receipt')
+    assert now[0] == expires
+    assert counts(compiler) == before
+    assert compilation_state(service) == saved
+
+
+@pytest.mark.parametrize('recovery', [False, True], ids=['initial', 'recovery-only'])
+def test_verify_rechecks_lease_after_receipt_staging(compiler, monkeypatch, recovery):
+    service, _, now, *_ = compiler
+    data, _ = candidate(compiler, max_attempts=1)
+    applied = apply(compiler, data)
+    pages = counts(compiler)['c0_wiki_revisions']
+    if recovery:
+        now[0] = datetime.fromisoformat(applied['run']['lease_expiry'])
+        claimed = claim(compiler, cycle_key='inventory', lease_owner='replacement')
+        assert claimed['run']['data']['recovery_only']
+        task, = claimed['tasks']
+        data = {**data, 'lease': claimed['lease']}
+        applied = {**applied, 'run': claimed['run'], 'task': task}
+    before = compilation_state(service)
+    started = now[0]
+    expires = datetime.fromisoformat(applied['run']['lease_expiry'])
+    def expire():
+        now[0] = expires
+    with after_compiler_receipt(service, expire), pytest.raises(CompilationConflict):
+        verify(compiler, data, applied, request_key='verify-tail')
+    assert now[0] == expires
+    assert compilation_state(service) == before
+
+    now[0] = started
+    saved = verify(compiler, data, applied, request_key='verify-tail')
+    assert saved['task']['state'] == 'succeeded'
+    checkpoint(compiler, {**saved, 'lease': data['lease']}, 'finish')
+    committed = compilation_state(service)
+    assert verify(compiler, data, applied, request_key='verify-tail') == saved
+    assert compilation_state(service) == committed
+
+    read_outputs = service._read_outputs
+    reads = 0
+    def expire_after_locked_read(*args):
+        nonlocal reads
+        result = read_outputs(*args)
+        reads += 1
+        if reads == 2:
+            expire()
+        return result
+    monkeypatch.setattr(service, '_read_outputs', expire_after_locked_read)
+    with pytest.raises(CompilationConflict):
+        verify(compiler, data, applied, request_key='verify-tail')
+    assert reads == 2 and now[0] == expires
+    assert compilation_state(service) == committed
+    assert counts(compiler)['c0_wiki_revisions'] == pages
+
+
+@pytest.mark.parametrize('finish', [False, True], ids=['running', 'complete'])
+def test_apply_replay_rechecks_lease_after_guard_reads(compiler, monkeypatch, finish):
+    service, _, now, *_ = compiler
+    data, _ = candidate(compiler)
+    saved = apply(compiler, data, request='apply-replay-tail')
+    if finish:
+        verified = verify(compiler, data, saved)
+        checkpoint(compiler, {**verified, 'lease': data['lease']}, 'finish')
+
+    before = compilation_state(service)
+    assert apply(compiler, data, request='apply-replay-tail') == saved
+    expires = now[0] + timedelta(seconds=300)
+    read_outputs = service._read_outputs
+    reads = 0
+    def expire_after_locked_read(*args):
+        nonlocal reads
+        result = read_outputs(*args)
+        reads += 1
+        if reads == 2:
+            now[0] = expires
+        return result
+    monkeypatch.setattr(service, '_read_outputs', expire_after_locked_read)
+    with pytest.raises(CompilationConflict):
+        apply(compiler, data, request='apply-replay-tail')
+    assert reads == 2 and now[0] == expires
+    assert compilation_state(service) == before
+
+
+def test_two_writers_with_one_exact_request_commit_once(compiler, wiki):
     from concurrent.futures import ThreadPoolExecutor
+    unrelated = create_page(wiki, title='Unrelated shared page')
     data, _ = candidate(compiler)
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _:apply(compiler, data, request='concurrent'), range(2)))
-    assert results[0] == results[1] and counts(compiler)['c0_wiki_pages'] == 1
+    assert results[0] == results[1]
+    selected = counts(compiler)
+    assert selected['c0_wiki_pages'] == selected['c0_wiki_revisions'] == 1
+    page = compiler[4][0].get_page(compiler[1], results[0]['records'][0]['id'])
+    assert page['revision'] == 1 and record_binding('page', page) == results[0]['records'][0]
+    assert wiki[0].get_page(wiki[1], unrelated['id']) == unrelated
 
 
 def test_held_task_requires_explicit_manual_review_selection_and_plan_approval(compiler):
@@ -618,6 +847,70 @@ def test_proposals_preserve_managed_support_then_publication_replaces_only_coord
             {'space':service._space_id,'id':old_support}).scalar_one()=='partial'
 
 
+@pytest.mark.parametrize(('previous_targets','completion'), [(19,'verify'), (20,'verify'), (20,'assess'), (20,'finish')])
+def test_assessment_rechecks_current_target_limit_after_verifying_child(compiler, previous_targets, completion):
+    from czero_core.compilation_client import navigation_plan
+    from test_compilation_maintenance import assess, discover
+
+    service, owner, _, source, _ = compiler
+    enable(compiler, daily_pages=30)
+    bindings, _ = support(compiler, data=b'One original supporting multiple navigation topics.')
+    citation = source[0].citation(owner, bindings[0]['chunks'][0]['chunk_id'])
+
+    def apply_child(cycle, number):
+        child = propose(compiler, bindings, topic_key=f'fanout-{number}')['task']
+        run = claim(compiler, cycle_key=cycle, task_limit=2)
+        task = next(t for t in run['tasks'] if t['id'] == child['id'])
+        plan = navigation_plan(service._space_id, task, f'Navigation topic {number}',
+            'Consult the current original.', [(citation, citation['body'])],
+            reviewed_source_ids=[bindings[0]['logical_document_id']])
+        request = {'lease':run['lease'], 'expected_revision':run['run']['revision'], 'plan':plan}
+        return request, apply(compiler, request)
+
+    for number in range(previous_targets):
+        request, applied = apply_child('existing-targets', number)
+        verified = verify(compiler, request, applied)
+        assert verified['outcome'] == 'succeeded' and not verified['deferred']
+    checkpoint(compiler, {**verified, 'lease':request['lease']}, 'finish')
+
+    cycle = 'assessment-with-new-target'
+    run = discover(compiler, claim(compiler, cycle_key=cycle))
+    parent = next(t for t in run['tasks'] if t['purpose'] == 'source_assessment')
+    assert len(parent['assessment']['dependencies']) == previous_targets
+    if completion == 'finish':
+        earlier = assess(compiler, run, task=parent)
+        assert earlier['outcome'] == 'assessment_verified'
+        assert earlier['task']['assessment']['completed_input_hash']
+    request, applied = apply_child(cycle, previous_targets)
+    child_ids = [applied['task']['id']]
+    if completion == 'verify':
+        pending = assess(compiler, {**applied, 'lease':request['lease']}, task=parent, child_task_ids=child_ids)
+        assert pending['outcome'] == 'assessment_partial'
+        verified = verify(compiler, request, applied, expected_revision=pending['run']['revision'])
+    else:
+        verified = verify(compiler, request, applied)
+        active = {**verified, 'lease':request['lease']}
+        if completion == 'assess':
+            assessed = assess(compiler, active, task=parent, child_task_ids=child_ids)
+            assert assessed['outcome'] == 'assessment_partial'
+        else:
+            assert checkpoint(compiler, active, 'finish')['outcome'] == 'partial'
+            child_ids = []
+    assert verified['outcome'] == 'succeeded'
+    parent = service.get_task(owner, parent['id'])
+    assert parent['assessment']['child_task_ids'] == child_ids
+    if previous_targets == 20:
+        assert parent['state'] == 'needs_review'
+        assert parent['error_code'] == 'target_overflow'
+        assert parent['assessment']['findings'] == ['target_overflow']
+        assert 'completed_input_hash' not in parent['assessment']
+        assert service.status(owner)['sources']['compiled'] == 0
+    else:
+        assert parent['state'] == 'assessed'
+        assert parent['assessment']['completed_input_hash']
+        assert service.status(owner)['sources']['compiled'] == 1
+
+
 def test_changed_generation_resolves_retained_create_topic_to_current_page(compiler):
     from czero_core.compilation_client import navigation_plan
     service,owner,_,sources,_ = compiler
@@ -740,3 +1033,131 @@ def test_target_binding_reads_need_no_local_hashing_or_enabled_learning(compiler
         with service.database.engine.begin() as c:c.execute(text('DELETE FROM c0_spaces WHERE id=:id'),{'id':foreign})
     with pytest.raises(ValueError):service.target_bindings(owner,[{'kind':'sql','id':str(uuid4())}])
     with pytest.raises(ValueError):service.target_bindings(owner,selections*26)
+
+
+@pytest.mark.parametrize(('changed_output', 'expired_claim'), [(False, False), (True, False), (False, True)],
+    ids=['current-output', 'edited-output', 'expired-recovery-claim'])
+def test_runner_recovers_lost_final_verification_reply(compiler, tmp_path, changed_output, expired_claim, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from c0_compiler.runner import REQUIRED, Runner
+    from c0_ingest.client import C0
+    from c0_ingest.errors import C0Error
+    from c0_ingest.state import read
+    from czero_core import compilation_client
+    from czero_core.compilation_client import verify_pending
+    from czero_core.receipts import snapshot
+
+    service, owner, now, sources_fixture, _ = compiler
+    data, _ = candidate(compiler, max_attempts=1)
+    saved = apply(compiler, data)
+    task_id = saved['task']['id']
+    wiki = WikiService(service.database, service.access).in_space(service._space_id)
+    annotations = AnnotationService(service.database, service.access).in_space(service._space_id)
+    calls = []
+    verify_arguments = []
+
+    # Core 0.44 requires these arguments even for an already succeeded task.
+    async def released_verify(call, space_id, task_id, lease, expected_revision, *, idempotency_key):
+        verify_arguments.append((lease, expected_revision, idempotency_key))
+        return await verify_pending(call, space_id, task_id, lease, expected_revision, idempotency_key=idempotency_key)
+
+    monkeypatch.setattr(compilation_client, 'verify_pending', released_verify)
+
+    def lost_verify(**arguments):
+        result = service.verify_plan(owner, **arguments)
+        assert result['outcome'] == 'succeeded'
+        raise C0Error('lost_final_verification_reply')
+
+    claim_attempts = []
+    claimed = []
+    def interrupted_claim(data):
+        claim_attempts.append(data)
+        try:
+            reply = service.claim_run(owner, **data)
+        except CompilationConflict:
+            return C0.decode('compilation_run_claim', {'isError':True,
+                'content':[{'type':'text', 'text':'compilation_conflict'}]})
+        claimed.append(reply)
+        if expired_claim and len(claimed) == 1:
+            raise C0Error('lost_recovery_claim_reply')
+        return reply
+
+    operations = {
+        'spaces_get': lambda: {'id':str(service._space_id), 'name':'Recovery fixture', 'role':'admin', 'shared':False},
+        'compilation_policy_get': lambda: service.policy(owner),
+        'compilation_status_get': lambda **args: service.status(owner, **args),
+        'compilation_tasks_get': lambda task_id: service.get_task(owner, task_id),
+        'compilation_run_claim': interrupted_claim,
+        'compilation_verify': lambda data: lost_verify(**data),
+        'wiki_pages_get': lambda page_id: wiki.get_page(owner, page_id),
+        'knowledge_annotations_get': lambda kind,target_id,content_revision,namespace: annotations.get(owner,
+            ContentTarget(kind, target_id, content_revision), namespace),
+        'citations_get': lambda chunk_id: sources_fixture[0].citation(owner, chunk_id),
+        'compilation_source_bindings_get': lambda data: service.source_bindings(owner, **data),
+    }
+
+    def call(name, **arguments):
+        assert arguments.pop('space_id') == str(service._space_id)
+        calls.append(name)
+        return snapshot(operations[name](**arguments))
+
+    client = SimpleNamespace(space_id=str(service._space_id), operations=REQUIRED, call=call)
+    config = {'space_id':client.space_id, 'space_name':'Recovery fixture', 'state_dir':str(tmp_path),
+        'binding_hash':'verification-recovery-fixture', 'timeout_seconds':45, 'timezone':'UTC'}
+    runner = Runner(client, config)
+    runner.state.update(run_id=saved['run']['id'], task_id=task_id, cycle=saved['run']['cycle_key'],
+        pending={'operation':'compile_plan', 'key':'committed-publication', 'plan_hash':saved['plan_hash']})
+    runner.save()
+    with pytest.raises(ValueError, match='compilation_verification_requires_current_lease'):
+        asyncio.run(verify_pending(runner.async_call, client.space_id, task_id))
+    assert calls == ['compilation_tasks_get']
+    if expired_claim:
+        with pytest.raises(C0Error, match='lost_recovery_claim_reply'):
+            runner.recover()
+        original_claim, = claimed
+        run_id = original_claim['run']['id']
+        assert service.status(owner, run_id=run_id)['runs'][0]['lease_valid']
+        now[0] = datetime.fromisoformat(original_claim['run']['lease_expiry'])
+        assert not service.status(owner, run_id=run_id)['runs'][0]['lease_valid']
+        runner = Runner(client, config)
+    with pytest.raises(C0Error, match='lost_final_verification_reply'):
+        runner.recover()
+    if expired_claim:
+        first, replay, replacement = claim_attempts
+        assert first == replay
+        assert replacement['data'] == first['data'] and replacement['idempotency_key'] != first['idempotency_key']
+        assert claimed[1]['run']['id'] == original_claim['run']['id']
+        assert claimed[1]['lease']['fencing_generation'] == original_claim['lease']['fencing_generation'] + 1
+        assert claimed[1]['run']['attempts'] == original_claim['run']['attempts'] == 1
+    journal = read(runner.path)
+    assert journal['pending']['operation'] == 'verify_pending'
+    assert service.get_task(owner, task_id)['state'] == 'succeeded'
+
+    now[0] += timedelta(seconds=901)
+    if changed_output:
+        page = saved['records'][0]
+        wiki.update_page(owner, page['id'], 'Edited', '# Authored change', expected_revision=page['revision'],
+            idempotency_key='edit-after-lost-verification')
+    before = counts(compiler)
+    calls.clear()
+    verify_arguments.clear()
+    recovered = Runner(client, config)
+    if changed_output:
+        with pytest.raises(ValueError, match='compilation_readback_mismatch'):
+            recovered.recover()
+        assert read(runner.path) == journal
+    else:
+        assert recovered.recover() == {'outcome':'succeeded', 'compiled':True}
+        settled = read(runner.path)
+        assert 'pending' not in settled and 'recovery_of' not in settled
+        assert 'citations_get' in calls and 'compilation_source_bindings_get' in calls
+    assert verify_arguments == [(None, None, None)]
+    assert 'wiki_pages_get' in calls
+    assert not {'compilation_verify','compilation_run_claim','compilation_apply'} & set(calls)
+    assert counts(compiler) == before
+
+    if not changed_output:
+        assert recovered.execute('manual', apply=True)['outcome'] == 'retry_exhausted'
+        assert 'cycle' not in read(runner.path)

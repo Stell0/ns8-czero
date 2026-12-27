@@ -19,6 +19,15 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
 
+READ_WRITE_TOOLS = frozenset({
+    'cross_space_ref_create', 'space_automation_run',
+    'compilation_propose', 'compilation_run_claim', 'compilation_run_checkpoint',
+    'compilation_plan_validate', 'compilation_apply', 'compilation_verify',
+    'compilation_discover', 'compilation_assessment_complete',
+    'compilation_semantic_select', 'compilation_semantic_review',
+})
+
+
 class ApplicationRoute(httpcore2.AsyncNetworkBackend):
     def __init__(self, host, address):
         self.host, self.address, self.backend = host, address, httpcore2.AnyIOBackend()
@@ -603,8 +612,13 @@ async def check(value):
                 for tool in tools:
                     schemes = tool.meta.get('securitySchemes') if tool.meta else None
                     assert isinstance(schemes, list) and len(schemes) == 1, 'Installed tool OAuth metadata missing'
-                    assert schemes[0]['type'] == 'oauth2' and (schemes[0]['scopes'] == ['c0:write','c0:read'] if tool.name in ('cross_space_ref_create','space_automation_run') else len(schemes[0]['scopes']) == 1), 'Installed tool OAuth scheme invalid'
-                    scope = schemes[0]['scopes'][0]
+                    assert schemes[0]['type'] == 'oauth2', 'Installed tool OAuth scheme invalid'
+                    scopes = schemes[0]['scopes']
+                    if tool.name in READ_WRITE_TOOLS:
+                        assert scopes == ['c0:write','c0:read'], 'Installed tool Read + Write scopes invalid'
+                    else:
+                        assert len(scopes) == 1, 'Installed tool OAuth scope count invalid'
+                    scope = scopes[0]
                     assert scope in {'c0:read','c0:write','c0:admin'}, 'Installed tool OAuth scope invalid'
                     assert scope != 'c0:admin' or role == 'admin', 'Installed Admin tool discovery crossed role'
                     assert scope != 'c0:write' or role in {'editor','admin'}, 'Installed write tool discovery crossed role'

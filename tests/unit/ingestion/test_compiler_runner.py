@@ -340,6 +340,7 @@ def test_imported_task_lost_apply_recovers_by_verifying_without_new_inference(se
         assert runner.state.get('task_id')==task['id']
         client.tasks[task['id']].update(state='applied_pending_verify',revision=2,
             publication={'plan_hash':'a'*64,'records':[{'kind':'page','id':str(uuid4())}]})
+        runner.state['plan_hash']='a'*64  # Legacy journals record the preview hash outside pending.
         runner.state['pending']={'operation':'compile_plan','key':'original-apply-key','fingerprint':'b'*64}
         runner.save()
         raise C0Error('lost_apply_response')
@@ -406,12 +407,154 @@ def test_return_model_recovery_requires_matching_pending_request_identity(settin
         assert client.writes==[] and read(runner.path)['pending']==pending
 
 
+
+@pytest.mark.parametrize('deferred', [False, True], ids=['claimed', 'deferred-once'])
+def test_return_model_recovery_submits_current_successor_host_lease(settings, deferred, monkeypatch, capsys):
+    path, _ = settings
+    config = load(path)
+    client = Client(config)
+    original = {'run_id':'original-host', 'lease_owner':'original', 'fencing_generation':1}
+    successor = {'run_id':'successor-host', 'lease_owner':'next', 'fencing_generation':2}
+    request_id = str(uuid4())
+    client.run['data']['project_lease'] = original
+    client.run['data']['calls'][request_id] = {'state':'uncertain', 'task_id':None}
+    runner = Runner(client, config)
+    runner.state.update(run_id=client.run['id'], model={'state':'returned', 'request_id':request_id,
+        'response_id':'resp_actual', 'external_reference_hash':'a'*64, 'observed_tokens':73})
+    runner.save()
+
+    original_cycle = client.run['cycle_key']
+    if deferred:
+        client.claim_outcome = 'deferred_concurrency'
+        assert runner.recover(project_lease=successor)['outcome'] == 'reconcile_required'
+        first_claim, = client.writes
+        assert first_claim[1]['data']['data']['project_lease'] == successor
+        assert 'pending' not in read(runner.path)
+        monkeypatch.setattr(cli, 'C0', lambda _: client)
+        assert cli.main(['recover', '--config', str(path)]) == 2
+        assert json.loads(capsys.readouterr().out)['outcome'] == 'reconcile_required'
+        client.claim_outcome = 'claimed'
+        runner = Runner(client, config)
+        assert runner.recover()['outcome'] == 'reconciled_pending_analysis'
+        assert client.writes[-2][1]['data']['idempotency_key'] != first_claim[1]['data']['idempotency_key']
+    else:
+        assert runner.recover(project_lease=successor)['outcome'] == 'reconciled_pending_analysis'
+    claim, checkpoint = client.writes[-2:]
+    assert claim[1]['data']['data']['cycle_key'] == original_cycle
+    assert claim[1]['data']['data']['project_lease'] == successor
+    assert checkpoint[1]['data']['data']['action'] == 'reconcile_returned'
+    assert 'recovery_project_lease' not in read(runner.path)
+
+
+@pytest.mark.parametrize('failure', ['before-commit', 'after-commit', 'live-conflict'])
+def test_interrupted_recovery_claim_preserves_successor_and_model_receipt(settings, monkeypatch, failure):
+    path, _ = settings
+    config = load(path)
+    client = Client(config)
+    original = {'run_id':'original-host', 'lease_owner':'original', 'fencing_generation':1}
+    successor = {'run_id':'successor-host', 'lease_owner':'next', 'fencing_generation':2}
+    request_id = str(uuid4())
+    client.run['data']['project_lease'] = original
+    client.run['data']['calls'][request_id] = {'state':'uncertain', 'task_id':None}
+    runner = Runner(client, config)
+    runner.state.update(run_id=client.run['id'], model={'state':'returned', 'request_id':request_id,
+        'response_id':'resp_actual', 'external_reference_hash':'a'*64, 'observed_tokens':73})
+    runner.save()
+
+    call = client.call
+    claims = []
+    receipts = []
+    def interrupted_claim(name, **args):
+        if name != 'compilation_run_claim':
+            return call(name, **args)
+        claims.append(deepcopy(args))
+        assert args['data']['data']['project_lease'] == successor
+        if len(claims) == 1:
+            if failure != 'before-commit':
+                receipts.append(call(name, **args))
+            client.run['lease_valid'] = True
+            raise C0Error('recovery_claim_interrupted')
+        if failure == 'live-conflict':
+            raise C0Error('compilation_conflict', code='compilation_conflict')
+        return receipts[0] if receipts else call(name, **args)
+    monkeypatch.setattr(client, 'call', interrupted_claim)
+
+    with pytest.raises(C0Error, match='recovery_claim_interrupted'):
+        runner.recover(project_lease=successor)
+    restored = Runner(client, config)
+    if failure == 'live-conflict':
+        saved = read(restored.path)
+        with pytest.raises(C0Error, match='compilation_conflict'):
+            restored.recover()
+        assert len(claims) == 2 and claims[0] == claims[1]
+        assert read(restored.path) == saved
+        assert client.run['data']['calls'][request_id]['state'] == 'uncertain'
+        return
+    assert restored.recover() == {'outcome':'reconciled_pending_analysis', 'compiled':False}
+    assert len(claims) == 2 and claims[0] == claims[1]
+    assert client.run['data']['calls'][request_id]['state'] == 'returned'
+    journal = read(restored.path)
+    assert 'pending' not in journal and 'recovery_of' not in journal
+
+
+@pytest.mark.parametrize(('mismatch', 'usage'), [
+    (None, 73), (None, None), ('request_id', 73), ('external_reference_hash', 73), ('observed_tokens', 73),
+])
+def test_recover_lost_reconciliation_reply_reads_persisted_receipt(settings, monkeypatch, mismatch, usage):
+    path, _ = settings
+    config = load(path)
+    client = Client(config)
+    original = {'run_id':'original-host', 'lease_owner':'original', 'fencing_generation':1}
+    successor = {'run_id':'successor-host', 'lease_owner':'next', 'fencing_generation':2}
+    request_id = str(uuid4())
+    client.run['data']['project_lease'] = original
+    client.run['data']['calls'][request_id] = {'state':'uncertain', 'task_id':None}
+    runner = Runner(client, config)
+    runner.state.update(run_id=client.run['id'], model={'state':'returned', 'request_id':request_id,
+        'response_id':'resp_actual', 'external_reference_hash':'a'*64, 'observed_tokens':usage})
+    runner.save()
+
+    original_call = client.call
+    def lose_reply(name, **args):
+        reply = original_call(name, **args)
+        if name == 'compilation_run_checkpoint' and args['data']['data']['action'] == 'reconcile_returned':
+            client.run['data']['project_reconciliation_lease'] = successor
+            client.run['state'] = 'blocked'
+            client.claim_outcome = 'retry_exhausted'
+            raise C0Error('lost_reconciliation_reply')
+        return reply
+    monkeypatch.setattr(client, 'call', lose_reply)
+
+    with pytest.raises(C0Error, match='lost_reconciliation_reply'):
+        runner.recover(project_lease=successor)
+    persisted = read(runner.path)
+    assert persisted['pending']['action'] == 'reconcile_returned'
+    if mismatch == 'request_id':
+        persisted['pending']['request_id'] = str(uuid4())
+        runner.state['pending'] = persisted['pending']
+        runner.save()
+    elif mismatch:
+        client.run['data']['calls'][request_id][mismatch] = 'b'*64 if mismatch == 'external_reference_hash' else 74
+    writes = list(client.writes)
+
+    restored = Runner(client, config)
+    result = restored.recover()
+    journal = read(restored.path)
+    if mismatch:
+        assert result == {'outcome':'reconcile_required', 'compiled':False}
+        assert journal == persisted
+    else:
+        assert result == {'outcome':'reconciled_pending_analysis', 'compiled':False}
+        assert 'pending' not in journal and 'recovery_of' not in journal
+    assert client.writes == writes
+
+
 def test_second_recovery_interruption_preserves_original_publication_intent(settings,monkeypatch):
     from czero_core import compilation_client
     path,_=settings;config=load(path)
     selected=task('applied_pending_verify',publication={'plan_hash':'a'*64,'records':[]})
     client=Client(config,tasks=[selected]);runner=Runner(client,config)
-    original={'operation':'compile_plan','key':'original-apply-identity','fingerprint':'b'*64}
+    original={'operation':'compile_plan','key':'original-apply-identity','fingerprint':'b'*64,'plan_hash':'a'*64}
     runner.state.update(run_id=client.run['id'],task_id=selected['id'],pending=original)
     runner.save();calls=[]
     async def readback(call,space,task_id,lease,expected_revision,*,idempotency_key):
@@ -432,6 +575,53 @@ def test_second_recovery_interruption_preserves_original_publication_intent(sett
     assert 'pending' not in read(runner.path) and 'recovery_of' not in read(runner.path)
 
 
+@pytest.mark.parametrize('state', ['applied_pending_verify', 'succeeded'])
+def test_publication_recovery_preserves_journal_for_different_plan(settings, monkeypatch, state):
+    from czero_core import compilation_client
+
+    path, _ = settings
+    config = load(path)
+    selected = task(state, publication={'plan_hash':'f'*64, 'records':[]})
+    client = Client(config, tasks=[selected])
+    runner = Runner(client, config)
+    runner.state.update(run_id=client.run['id'], task_id=selected['id'], plan_hash='a'*64,
+        pending={'operation':'compile_plan', 'key':'original-apply-identity', 'fingerprint':'b'*64})
+    runner.save()
+    journal = read(runner.path)
+
+    async def verify(*args, **kwargs):
+        pytest.fail('verification readback for a different plan')
+    monkeypatch.setattr(compilation_client, 'verify_pending', verify)
+    assert runner.recover() == {'outcome':'reconcile_required', 'compiled':False}
+    assert read(runner.path) == journal
+    assert client.writes == []
+
+
+def test_read_only_recovery_detects_plan_change_during_readback(settings, monkeypatch):
+    path, _ = settings
+    config = load(path)
+    selected = task('succeeded', publication={'plan_hash':'a'*64, 'records':[], 'locators':[]})
+    client = Client(config, tasks=[selected])
+    runner = Runner(client, config)
+    runner.state.update(run_id=client.run['id'], task_id=selected['id'],
+        pending={'operation':'compile_plan', 'key':'original-apply-identity', 'plan_hash':'a'*64})
+    runner.save()
+    journal = read(runner.path)
+
+    call = client.call
+    def replace_after_read(name, **args):
+        result = call(name, **args)
+        if name == 'compilation_tasks_get':
+            client.tasks[selected['id']]['publication']['plan_hash'] = 'f'*64
+        return result
+    monkeypatch.setattr(client, 'call', replace_after_read)
+
+    with pytest.raises(C0Error, match='compilation_publication_mismatch'):
+        runner.recover()
+    assert read(runner.path) == journal
+    assert client.writes == []
+
+
 def test_imported_pending_verification_saves_intent_before_core_readback(settings,monkeypatch):
     from czero_core import compilation_client
     path,_=settings;config=load(path)
@@ -447,6 +637,32 @@ def test_imported_pending_verification_saves_intent_before_core_readback(setting
     with pytest.raises(C0Error,match='readback_reply_lost'):runner.execute('manual',apply=True)
     assert provider.calls==0
     assert read(runner.path)['pending']['operation']=='verify_pending'
+
+
+
+@pytest.mark.parametrize('pending', [True, False], ids=['verify', 'already-settled'])
+def test_weekly_recovery_does_not_discover_or_start_semantic_work(settings, monkeypatch, pending):
+    from czero_core import compilation_client
+    path, _ = settings
+    config = load(path)
+    selected = task('applied_pending_verify' if pending else 'succeeded')
+    client = Client(config, tasks=[selected])
+    client.run['data']['recovery_only'] = True
+    provider = Model()
+    runner = Runner(client, config, provider)
+    verified = []
+
+    async def verify(call, space, task_id, lease, expected_revision, *, idempotency_key):
+        verified.append(task_id)
+        client.tasks[task_id]['state'] = 'succeeded'
+        return {'outcome': 'succeeded'}
+
+    monkeypatch.setattr(compilation_client, 'verify_pending', verify)
+    result = runner.execute('weekly', apply=True)
+    assert result['outcome'] == 'completed_bounded' and result['compiled'] is pending
+    assert verified == ([selected['id']] if pending else [])
+    assert provider.calls == 0
+    assert [name for name, _ in client.writes] == ['compilation_run_claim', 'compilation_run_checkpoint']
 
 
 def test_lost_initial_claim_replays_exact_key_and_cycle_without_model(settings,monkeypatch):

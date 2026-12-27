@@ -42,7 +42,23 @@ def observation(corpus,index='Orion listener configuration',reason='missing_conc
 def counts(fixture):
     with fixture.db.engine.connect() as c:
         return {table:c.execute(text('SELECT count(*) FROM '+table+' WHERE space_id=:space'),
-                    {'space':fixture.space}).scalar_one() for table in (*TABLES,'c0_wiki_pages','c0_knowledge_events')}
+                    {'space':fixture.space}).scalar_one() for table in (*TABLES,'c0_wiki_pages','c0_knowledge_events','c0_knowledge_receipts')}
+
+
+async def repeat_page_feedback(fixture,call,names,calls,selected,task_id):
+    identifiers={'space_id':fixture.space,'task_id':task_id}
+    task=await call('compilation_tasks_get',identifiers)
+    before=counts(fixture)
+    calls.clear()
+    repeated=await feedback_after_answer(call,fixture.space,selected,answer_delivered=True,
+        operation_names=names,idempotency_key='fresh-episode-same-page')
+    assert counts(fixture)==before
+    assert [n for n,_ in calls]==['spaces_get','compilation_policy_get','compilation_source_bindings_get',
+        'compilation_proposal_match','compilation_tasks_get','wiki_pages_get']
+    assert calls[-2][1]['task_id']==task_id and calls[-1][1]['page_id']==selected['target']['id']
+    assert repeated=={'outcome':'existing','task_id':task_id,'task_revision':task['revision'],
+        'state':task['state'],'compiled':False}
+    assert (await call('compilation_tasks_get',identifiers))==task
 
 
 async def enable(fixture,mode='queue_only',expected_revision=0):
@@ -231,7 +247,7 @@ def test_current_wiki_authored_edits_expired_originals_and_cross_space_defer(tmp
             page=await fixture.request('POST','/api/v1/wiki/pages',{'slug':'authored-listener',
                 'title':source['title'],'body':'Authored listener procedure. '+source['title'],
                 'idempotency_key':'authored'},fixture.space)
-            selected={**observation(corpus),'reason':'incomplete_page','topic_key':'page:'+page['id']}
+            selected={**observation(corpus),'reason':'incomplete_page','topic_key':'observation/authored-listener'}
             async def episode(call,names,capability,calls):
                 before=counts(fixture)
                 unresolved=await feedback_after_answer(call,fixture.space,selected,answer_delivered=True,
@@ -242,6 +258,21 @@ def test_current_wiki_authored_edits_expired_originals_and_cross_space_defer(tmp
                 saved=await feedback_after_answer(call,fixture.space,selected,answer_delivered=True,
                     operation_names=names,idempotency_key='explicit-existing-target')
                 assert saved['outcome']=='proposed'
+                task=await call('compilation_tasks_get',{'space_id':fixture.space,'task_id':saved['task_id']})
+                assert task['topic_key']=='page:'+page['id'] and task['topic_key']!=selected['topic_key']
+                await repeat_page_feedback(fixture,call,names,calls,selected,saved['task_id'])
+                review={**selected,'reason':'applicability_gap'}
+                held=await feedback_after_answer(call,fixture.space,review,answer_delivered=True,
+                    operation_names=names,idempotency_key='hold-authored-task-for-review')
+                assert held['task_id']==saved['task_id'] and held['state']=='needs_review'
+                await repeat_page_feedback(fixture,call,names,calls,review,held['task_id'])
+
+                contradiction={**review,'reason':'contradiction'}
+                strengthened=await feedback_after_answer(call,fixture.space,contradiction,answer_delivered=True,
+                    operation_names=names,idempotency_key='strengthen-authored-review')
+                assert strengthened['outcome']=='proposed' and strengthened['task_id']==held['task_id']
+                assert strengthened['state']=='needs_review' and strengthened['task_revision']>held['task_revision']
+                await repeat_page_feedback(fixture,call,names,calls,contradiction,held['task_id'])
                 current=await call('wiki_pages_get',{'space_id':fixture.space,'page_id':page['id']})
                 assert current==page
                 changed=await fixture.request('PUT','/api/v1/wiki/pages/'+page['id'],{
@@ -361,6 +392,18 @@ def test_daily_common_compiler_consumes_feedback_and_own_publication_does_not_re
                 assert unchanged['outcome']=='existing' and unchanged['state']=='succeeded'
                 assert counts(fixture)==before and all(n!='compilation_propose' for n,_ in calls)
                 assert any(n=='wiki_pages_get' for n,_ in calls)
+                explicit={**selected,'reason':'incomplete_page','topic_key':'observation/managed-listener','target':{
+                    'kind':'page','id':page['id'],'revision':page['revision'],
+                    'content_id':page['content']['id'],'content_hash':page['content']['content_hash']}}
+                await repeat_page_feedback(fixture,call,names,calls,explicit,task['id'])
+                updated_support={**explicit,**observation(corpus,'Orion access procedure'),
+                    'topic_key':'observation/managed-listener'}
+                proposal=await feedback_after_answer(call,fixture.space,updated_support,answer_delivered=True,
+                    operation_names=names,idempotency_key='managed-page-with-different-support')
+                assert proposal['outcome']=='proposed' and proposal['task_id']!=task['id']
+                successor=await call('compilation_tasks_get',{'space_id':fixture.space,'task_id':proposal['task_id']})
+                assert successor['predecessor_id']==task['id'] and successor['target']==explicit['target']
+                await repeat_page_feedback(fixture,call,names,calls,updated_support,successor['id'])
                 status=await call('compilation_status_get',{'space_id':fixture.space})
                 assert status['dependencies']['observed']>0 and status['dependencies']['stale']==0
                 assert status['budgets'][0]['data']['requests']==0

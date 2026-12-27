@@ -1,7 +1,6 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 """Fenced, budgeted metadata observations; no external invocation or publication."""
-from datetime import date, timedelta
-from copy import deepcopy
+from datetime import timedelta
 import json
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -9,10 +8,25 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 
 from .current_content import ContentSuperseded
+from .compilation_maintenance import project_source_query
 from .compilation_schema import CLAIM, CHECKPOINT, LEASE, checked, digest
-from .project_schema import occurrence_on_day
+from .project_schema import occurrence_on_day, timestamp
 from .receipts import snapshot
 from .sources import _uuid
+
+
+_UNRESOLVED_CALLS = ('reserved', 'started', 'uncertain')
+_TASK_WITH_UNRESOLVED_CALL = """EXISTS(SELECT 1 FROM jsonb_each(old.data->'calls') call
+    WHERE call.value->>'task_id'=t.id::text AND call.value->>'state' IN ('reserved','started','uncertain'))"""
+_RUN_RELEASED = "(old.state<>'running' OR old.lease_expiry<=:now OR old.invocation_deadline<=:now)"
+_PROJECT_TASK_SCOPE = """AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(t.source_bindings) binding
+    WHERE NOT EXISTS(""" + project_source_query("CAST(binding->>'logical_document_id' AS uuid)") + "))"
+
+
+def _task_scope(manifest):
+    if manifest is None:
+        return '', {}
+    return _PROJECT_TASK_SCOPE, {'connectors': manifest['connector_ids']}
 
 
 def _json(value):
@@ -40,29 +54,34 @@ class CompilationRuns:
             raise self.notfound()
         return dict(row)
 
-    def _live(self, run, policy, epoch):
-        return bool(run['state'] == 'running' and run['policy_revision'] == policy['revision'] and
-            policy['data']['enabled'] and run['database_epoch'] == epoch and
-            run['lease_expiry'] is not None and run['lease_expiry'] > self.clock() and
-            run['invocation_deadline'] is not None and run['invocation_deadline'] > self.clock())
+    def _deadlines_live(self, run):
+        now = self.clock()
+        return (run['lease_expiry'] is not None and run['lease_expiry'] > now
+            and run['invocation_deadline'] is not None and run['invocation_deadline'] > now)
 
-    def _lease(self, connection, actor, lease, *, replay_key=None):
+    def _live(self, run, policy, epoch, *, expected_state='running'):
+        return (run['state'] == expected_state and run['policy_revision'] == policy['revision']
+            and policy['data']['enabled'] and run['database_epoch'] == epoch and self._deadlines_live(run))
+
+    def _lease(self, connection, actor, lease, *, replay_key=None, expected_state='running', recovery=False):
         lease = checked(LEASE, lease)
         run = self._run(connection, lease['run_id'])
         policy = self._enabled(connection)
-        live = self._live(run, policy, self._epoch(connection))
+        epoch = self._epoch(connection)
+        live = self._live(run, policy, epoch, expected_state=expected_state)
         if not live and replay_key and run['state'] in ('complete', 'partial', 'blocked'):
             # Lost final responses can replay only under their original unexpired fence.
             saved = connection.execute(text('''SELECT outcome FROM c0_compilation_events WHERE space_id=:space
                 AND actor_id=:actor AND request_key=:key AND run_id=:run'''),
                 {'space': self._space_id, 'actor': actor.user_id, 'key': replay_key, 'run': run['id']}).scalar_one_or_none()
-            live = bool(saved and run['policy_revision'] == policy['revision'] and
-                run['database_epoch'] == self._epoch(connection) and run['lease_expiry'] > self.clock()
-                and run['invocation_deadline'] > self.clock())
+            live = bool(saved and self._live(run, policy, epoch, expected_state=run['state']))
         if (not live or str(run['actor_id']) != str(actor.user_id) or run['lease_owner'] != lease['lease_owner']
-                or run['fencing_generation'] != lease['fencing_generation']):
+                or run['fencing_generation'] != lease['fencing_generation']
+                or (run['data'].get('recovery_only') and not recovery)):
             raise self.conflict()
         self._project_binding(connection, actor, run)
+        if not self._deadlines_live(run):
+            raise self.conflict()
         return run
 
     def _save_run(self, connection, run):
@@ -137,46 +156,131 @@ class CompilationRuns:
         return (len(documents) <= min(budget['data']['caps']['documents'], policy[prefix + 'documents'])
             and len(targets) <= min(budget['data']['caps']['pages'], policy[prefix + 'pages']))
 
+    def _semantic_support_deferral(self, connection, run, page_id, bindings):
+        support = {'purpose':'knowledge', 'target_key':'page:'+page_id, 'source_bindings':bindings}
+        budgets = [self._budget(connection, identifier) for identifier in (run['day_budget_id'], run['week_budget_id'])
+            if identifier is not None]
+        now = self.clock()
+        exhausted = [budget['window_end'] for budget in budgets if budget['window_end']<=now
+            or not self._reservation_fits(connection,budget,support,run['data']['policy'])]
+        if exhausted:
+            return {'outcome':'deferred_budget', 'run':snapshot(run),
+                'next_eligible_at':snapshot(max(now, *exhausted)), 'retryable':True}
+        return None
+
+    def _reserve_semantic_support(self, connection, actor, run, page_id, bindings, operation):
+        # Reuse the exact support debit for reviews and model calls in the same budget windows.
+        identity = digest(['semantic_support',str(run['id']),page_id,digest(bindings),
+            str(run['day_budget_id']),str(run['week_budget_id'])])
+        recorded = connection.execute(text('''SELECT 1 FROM c0_compilation_events WHERE space_id=:space
+            AND run_id=:run AND kind='semantic_reserve' AND request_key=:key LIMIT 1'''),
+            {'space':self._space_id,'run':run['id'],'key':identity}).scalar_one_or_none()
+        if not recorded:
+            self._event(connection,actor,identity,identity,operation,'reserved',run=run,kind='semantic_reserve',
+                metrics={'document_ids':[source['logical_document_id'] for source in bindings],
+                    'target_keys':['page:'+page_id]})
+
+    def _settle_exhausted_tasks(self, connection, space_cap, run_cap, manifest, now, inactive_run):
+        # Expired reservations with provider work or committed publications are recovered separately.
+        scope, params = _task_scope(manifest)
+        settled = connection.execute(text(f"""UPDATE c0_compilation_tasks t SET state='failed',error_code='retry_exhausted',
+            revision=t.revision+1,updated_at=:now FROM c0_compilation_runs old
+            WHERE t.space_id=:space AND old.space_id=t.space_id AND old.id=t.run_id
+              AND t.state IN ('leased','planned','deferred')
+              AND ((t.attempts>=:space_cap AND {_RUN_RELEASED})
+                OR (old.id=:inactive_run AND t.attempts>=:run_cap))
+              AND NOT {_TASK_WITH_UNRESOLVED_CALL} {scope} RETURNING t.run_id"""),
+            {'space': self._space_id, 'now': now, 'space_cap': space_cap, 'run_cap': run_cap,
+             'inactive_run': inactive_run, **params}).scalars().all()
+        prior_runs = set(settled) - {inactive_run}
+        if prior_runs:
+            connection.execute(text("""UPDATE c0_compilation_runs old SET state='blocked',revision=revision+1,
+                lease_expiry=LEAST(lease_expiry,:now),updated_at=:now
+                WHERE old.space_id=:space AND old.id=ANY(CAST(:ids AS uuid[]))
+                  AND old.state IN ('running','partial') AND old.attempts>=:cap
+                  AND NOT EXISTS(SELECT 1 FROM c0_compilation_tasks t WHERE t.space_id=old.space_id
+                    AND t.run_id=old.id AND t.state='applied_pending_verify')
+                  AND NOT EXISTS(SELECT 1 FROM jsonb_each(old.data->'calls') call
+                    WHERE call.value->>'state' IN ('reserved','started','uncertain'))"""),
+                {'space': self._space_id, 'ids': list(prior_runs), 'now': now, 'cap': space_cap})
+
+    def _can_recover(self, connection, run, config, manifest):
+        if any(c['state'] in _UNRESOLVED_CALLS for c in run['data']['calls'].values()):
+            return True
+        if 'page' not in config['allowed_target_kinds']:
+            return False
+        scope, params = _task_scope(manifest)
+        return connection.execute(text(f"""SELECT 1 FROM c0_compilation_tasks t
+            WHERE t.space_id=:space AND t.run_id=:run AND t.state='applied_pending_verify'
+              AND t.profile_id=:profile AND t.profile_version=:version {scope} LIMIT 1"""),
+            {'space': self._space_id, 'run': run['id'], 'profile': config['profile_id'],
+             'version': config['profile_version'], **params}).scalar_one_or_none() is not None
+
+    def _exhausted_run(self, connection, run, now):
+        if run['state'] != 'blocked':
+            run.update(state='blocked', lease_expiry=min(run['lease_expiry'], now))
+            run = self._save_run(connection, run)
+        return {'outcome': 'retry_exhausted', 'run': snapshot(run)}
+
     def _reserve_tasks(self, connection, actor, run, policy, limit, review_task_ids=()):
         # Reattach already reserved work before selecting new tasks; consumed debits survive.
-        owned = list(connection.execute(text('''SELECT * FROM c0_compilation_tasks WHERE space_id=:space
-            AND run_id=:run AND state IN ('leased','planned','uncertain','applied_pending_verify') ORDER BY created_at,id'''),
-            {'space': self._space_id, 'run': run['id']}).mappings())
-        candidates = [dict(t) for t in owned]
-        candidates += [dict(t) for t in connection.execute(text("SELECT * FROM c0_compilation_tasks WHERE space_id=:space AND id=ANY(CAST(:ids AS uuid[])) AND state='deferred' AND not_before<=:now AND attempts<:attempts ORDER BY not_before,id"), {'space': self._space_id, 'ids': run['data']['task_ids'], 'now': self.clock(), 'attempts': policy['max_attempts']}).mappings()]
+        recovery_only = run['data'].get('recovery_only', False)
+        manifest = self._project_binding(connection, actor, run)
+        unresolved = {c['task_id']: c for c in run['data']['calls'].values() if c['state'] in _UNRESOLVED_CALLS}
+        candidates = [dict(t) for t in connection.execute(text("""SELECT * FROM c0_compilation_tasks
+            WHERE space_id=:space AND run_id=:run AND state IN ('leased','planned','uncertain','applied_pending_verify')
+            ORDER BY created_at,id"""), {'space': self._space_id, 'run': run['id']}).mappings()]
+        if not recovery_only:
+            candidates += [dict(t) for t in connection.execute(text("""SELECT * FROM c0_compilation_tasks
+                WHERE space_id=:space AND id=ANY(CAST(:ids AS uuid[])) AND state='deferred'
+                  AND not_before<=:now AND attempts<:attempts ORDER BY not_before,id"""),
+                {'space': self._space_id, 'ids': run['data']['task_ids'], 'now': self.clock(),
+                 'attempts': policy['max_attempts']}).mappings()]
         if review_task_ids:
+            if recovery_only:
+                raise self.conflict()
             for identifier in review_task_ids:
                 review = self._task(connection, identifier)
                 if review['state'] != 'needs_review' and review['run_id'] != run['id']:
                     raise self.conflict()
-            candidates += [dict(t) for t in connection.execute(text('''SELECT * FROM c0_compilation_tasks
+            candidates += [dict(t) for t in connection.execute(text("""SELECT * FROM c0_compilation_tasks
                 WHERE space_id=:space AND id=ANY(CAST(:ids AS uuid[])) AND state='needs_review'
-                  AND attempts<:attempts ORDER BY id'''),
+                  AND attempts<:attempts ORDER BY id"""),
                 {'space': self._space_id, 'ids': list(review_task_ids), 'attempts': policy['max_attempts']}).mappings()]
         room = min(limit, policy['max_tasks_per_run'] - len(run['data']['task_ids']))
-        if room > 0 and not review_task_ids:
-            candidates += [dict(t) for t in connection.execute(text('''SELECT * FROM c0_compilation_tasks
-                WHERE space_id=:space AND (state IN ('queued','deferred') OR (state IN ('leased','planned','applied_pending_verify')
-                    AND EXISTS(SELECT 1 FROM c0_compilation_runs old WHERE old.space_id=c0_compilation_tasks.space_id
-                      AND old.id=c0_compilation_tasks.run_id AND (old.state<>'running'
-                        OR old.lease_expiry<=:now OR old.invocation_deadline<=:now)
-                      AND NOT EXISTS(SELECT 1 FROM jsonb_each(old.data->'calls') call
-                        WHERE call.value->>'task_id'=c0_compilation_tasks.id::text
-                          AND call.value->>'state' IN ('reserved','started','uncertain')))))
-                  AND not_before<=:now AND attempts<:attempts AND profile_id=:profile AND profile_version=:version
-                  AND NOT (id=ANY(CAST(:known AS uuid[])))
-                ORDER BY not_before,id LIMIT :limit FOR UPDATE SKIP LOCKED'''),
+        if room > 0 and not review_task_ids and not recovery_only:
+            scope, params = _task_scope(manifest)
+            candidates += [dict(t) for t in connection.execute(text(f"""SELECT t.* FROM c0_compilation_tasks t
+                WHERE t.space_id=:space AND (t.state IN ('queued','deferred') OR (
+                    t.state IN ('leased','planned','applied_pending_verify')
+                    AND EXISTS(SELECT 1 FROM c0_compilation_runs old WHERE old.space_id=t.space_id
+                      AND old.id=t.run_id AND {_RUN_RELEASED} AND NOT {_TASK_WITH_UNRESOLVED_CALL})))
+                  AND t.not_before<=:now AND (t.attempts<:attempts OR t.state='applied_pending_verify')
+                  AND t.profile_id=:profile AND t.profile_version=:version
+                  AND NOT (t.id=ANY(CAST(:known AS uuid[]))) {scope}
+                ORDER BY t.not_before,t.id LIMIT :limit FOR UPDATE OF t SKIP LOCKED"""),
                 {'space': self._space_id, 'now': self.clock(), 'attempts': policy['max_attempts'],
-                 'profile': policy['profile_id'], 'version': policy['profile_version'], 'limit': room, 'known': run['data']['task_ids']}).mappings()]
+                 'profile': policy['profile_id'], 'version': policy['profile_version'], 'limit': room,
+                 'known': run['data']['task_ids'], **params}).mappings()]
         reserved = []
         retry_at = None
-        manifest=self._project_binding(connection,actor,run)
         for task in candidates:
+            identifier = str(task['id'])
+            verifying = task['state'] == 'applied_pending_verify'
+            call = unresolved.get(identifier)
+            held = identifier in run['data']['task_ids']
+            changed = (task['fencing_generation'] != run['fencing_generation'] or task['run_id'] != run['id']
+                or task['state'] in ('deferred','needs_review') or not held)
+            reconciling = bool(call and (recovery_only or call.get('recovery_only') or
+                (changed and task['attempts'] >= policy['max_attempts'])))
+            if reconciling and not recovery_only:
+                call['recovery_only'] = True
+            if recovery_only and not (verifying or reconciling):
+                continue
             if task['profile_id']!=policy['profile_id'] or task['profile_version']!=policy['profile_version']:
                 continue
             if any(not self._source_in_scope(connection,s['logical_document_id'],manifest) for s in task['source_bindings']):
                 continue
-            held = str(task['id']) in run['data']['task_ids']
             if not held and (len(reserved) >= limit or len(run['data']['task_ids']) >= policy['max_tasks_per_run']):
                 break
             if 'page' not in policy['allowed_target_kinds']:
@@ -187,40 +291,77 @@ class CompilationRuns:
                 connection.execute(text("UPDATE c0_compilation_tasks SET state='conflict',error_code='source_unavailable',revision=revision+1,updated_at=:now WHERE space_id=:space AND id=:id"),
                         {'space': self._space_id, 'id': task['id'], 'now': self.clock()})
                 continue
-            budgets = [self._budget(connection, run['day_budget_id'])]
-            if run['week_budget_id'] is not None:
-                budgets.append(self._budget(connection, run['week_budget_id']))
-            exhausted = [b for b in budgets if not self._reservation_fits(connection, b, task, policy)]
-            if exhausted:
-                deadline = max(self.clock(), *(b['window_end'] for b in exhausted))
-                retry_at = max(retry_at, deadline) if retry_at else deadline
-                continue
-            # One task reservation observation per run fence and budget window.
-            identity = digest(['task_reserve', str(run['id']), str(task['id']), run['fencing_generation'],
-                str(run['day_budget_id']), str(run['week_budget_id'])])
-            uncertain = any(c['task_id'] == str(task['id']) and c['state'] == 'uncertain' for c in run['data']['calls'].values())
-            changed = (task['fencing_generation'] != run['fencing_generation'] or task['run_id'] != run['id'] or task['state'] in ('deferred','needs_review') or not held)
-            next_state = 'uncertain' if uncertain else task['state'] if task['state'] in ('planned','leased','applied_pending_verify') else 'leased'
-            if changed:
-                if task['attempts'] >= policy['max_attempts']:
-                    connection.execute(text("UPDATE c0_compilation_tasks SET state='failed',error_code='retry_exhausted',revision=revision+1 WHERE space_id=:space AND id=:id"),
-                        {'space': self._space_id, 'id': task['id']})
+            recovery = verifying or reconciling
+            if not recovery:
+                budgets = [self._budget(connection, run['day_budget_id'])]
+                if run['week_budget_id'] is not None:
+                    budgets.append(self._budget(connection, run['week_budget_id']))
+                exhausted = [b for b in budgets if not self._reservation_fits(connection, b, task, policy)]
+                if exhausted:
+                    deadline = max(self.clock(), *(b['window_end'] for b in exhausted))
+                    retry_at = max(retry_at, deadline) if retry_at else deadline
                     continue
-                task = dict(connection.execute(text('''UPDATE c0_compilation_tasks SET state=:state,run_id=:run,
-                    fencing_generation=:fence,policy_revision=:policy,attempts=attempts+1,revision=revision+1,updated_at=:now
-                    WHERE space_id=:space AND id=:id RETURNING *'''),
+            if changed:
+                if not recovery and task['attempts'] >= policy['max_attempts']:
+                    connection.execute(text("""UPDATE c0_compilation_tasks SET state='failed',error_code='retry_exhausted',
+                        revision=revision+1,updated_at=:now WHERE space_id=:space AND id=:id"""),
+                        {'space': self._space_id, 'id': task['id'], 'now': self.clock()})
+                    continue
+                next_state = task['state'] if task['state'] in ('planned','leased','applied_pending_verify') else 'leased'
+                if not verifying and call and (reconciling or call['state'] == 'uncertain'):
+                    next_state = 'uncertain'
+                task = dict(connection.execute(text("""UPDATE c0_compilation_tasks SET state=:state,run_id=:run,
+                    fencing_generation=:fence,policy_revision=:policy,attempts=attempts+:attempt,
+                    revision=revision+1,updated_at=:now WHERE space_id=:space AND id=:id RETURNING *"""),
                     {'space': self._space_id, 'id': task['id'], 'state': next_state, 'run': run['id'],
-                     'fence': run['fencing_generation'], 'policy': run['policy_revision'], 'now': self.clock()}).mappings().one())
+                     'fence': run['fencing_generation'], 'policy': run['policy_revision'], 'attempt': int(not recovery),
+                     'now': self.clock()}).mappings().one())
             if not held:
-                run['data']['task_ids'].append(str(task['id']))
-            recorded = connection.execute(text('SELECT 1 FROM c0_compilation_events WHERE space_id=:space AND actor_id=:actor AND request_key=:key'),
-                {'space': self._space_id, 'actor': actor.user_id, 'key': identity}).scalar_one_or_none()
-            if not recorded:
-                self._event(connection, actor, identity, identity, 'task_reserve', 'reserved', run=run, task=task,
-                    kind='task_reserve', metrics={'document_ids': [s['logical_document_id'] for s in task['source_bindings']],
-                        'target_keys': [task['target_key']] if task['purpose']=='knowledge' else []})
+                run['data']['task_ids'].append(identifier)
+            if not recovery:
+                # One task reservation observation per run fence and budget window.
+                identity = digest(['task_reserve', str(run['id']), identifier, run['fencing_generation'],
+                    str(run['day_budget_id']), str(run['week_budget_id'])])
+                recorded = connection.execute(text('SELECT 1 FROM c0_compilation_events WHERE space_id=:space AND actor_id=:actor AND request_key=:key'),
+                    {'space': self._space_id, 'actor': actor.user_id, 'key': identity}).scalar_one_or_none()
+                if not recorded:
+                    self._event(connection, actor, identity, identity, 'task_reserve', 'reserved', run=run, task=task,
+                        kind='task_reserve', metrics={'document_ids': [s['logical_document_id'] for s in task['source_bindings']],
+                            'target_keys': [task['target_key']] if task['purpose']=='knowledge' else []})
             reserved.append(snapshot(task))
         return reserved, retry_at
+
+    def _check_project_successor(self, connection, run, project, successor, now):
+        """A later live host can settle the old run's existing calls under its own lease."""
+        from .projects import ProjectService
+        projects = ProjectService(self.database, self.access, clock=self.clock).in_space(self._space_id)
+        original = projects._find(connection, 'run_v1', run['data']['project_lease']['run_id'], required=False)
+        if original is None:
+            raise self.conflict()
+        original = original['data']
+        later = projects._find(connection, 'run_v1', successor['run_id'])['data']
+        expired = (original['state'] == 'running' and original['lease_expiry']
+            and timestamp(original['lease_expiry']) <= now)
+        blocked = original['state'] == 'blocked' and original['error_code'] == 'workflow_retry_exhausted'
+        if (original['workflow_type'] != run['kind']
+                or original['config_version'] != run['data']['project_config_version']
+                or original['local_cycle_date'] >= later['local_cycle_date']
+                or original['attempt_count'] < project['research']['max_attempts']
+                or not (expired or blocked)):
+            raise self.conflict()
+
+    def _claim_project(self, connection, actor, data):
+        project_data = {}
+        if data.get('project_lease'):
+            from .projects import ProjectService
+            projects = ProjectService(self.database, self.access).in_space(self._space_id)
+            manifest = projects._find(connection, 'manifest_v1', 'manifest', required=False)
+            if manifest is None:
+                raise self.conflict()
+            project_data = {'project_lease': data['project_lease'],
+                'project_config_version': manifest['data']['version']}
+        project = self._project_binding(connection, actor, {'kind': data['kind'], 'data': project_data})
+        return project_data, project
 
     def claim_run(self, actor, data, *, idempotency_key):
         data = checked(CLAIM, data)
@@ -229,14 +370,10 @@ class CompilationRuns:
                 data.get('review_task_ids') and (data['kind'] != 'manual' or len(data['review_task_ids']) > data['task_limit'])):
             raise ValueError('explicit_manual_compilation_review_required')
         def execute(connection, current):
-            policy = deepcopy(self._enabled(connection, data['policy_revision'])); config = policy['data']; now = self.clock()
-            project_data = {}
-            if data.get('project_lease'):
-                from .projects import ProjectService
-                manifest=ProjectService(self.database,self.access).in_space(self._space_id)._find(connection,'manifest_v1','manifest',required=False)
-                if manifest is None: raise self.conflict()
-                project_data={'project_lease':data['project_lease'],'project_config_version':manifest['data']['version']}
-            project=self._project_binding(connection,current,{'kind':data['kind'],'data':project_data})
+            policy = self._enabled(connection, data['policy_revision'])
+            config = dict(policy['data'])
+            now = self.clock()
+            project_data, project = self._claim_project(connection, current, data)
             if project:
                 restrict_project_limits(config, project)
             if data['kind'] == 'retrieval' and not config['retrieval_feedback']:
@@ -246,21 +383,30 @@ class CompilationRuns:
                 AND kind=:kind AND cycle_key=:cycle'''),
                 {'space': self._space_id, 'kind': data['kind'], 'cycle': data['cycle_key']}).mappings().one_or_none()
             epoch = self._epoch(connection)
+            project_reconciliation = False
             if row:
                 run = dict(row)
-                if (bool(run['data'].get('project_lease'))!=bool(project_data) or project_data and (
-                        run['data']['project_lease']['run_id']!=project_data['project_lease']['run_id']
-                        or run['data']['project_config_version']!=project_data['project_config_version'])):
+                original_host = run['data'].get('project_lease')
+                successor = run['data'].get('project_reconciliation_lease')
+                supplied = project_data.get('project_lease')
+                if bool(original_host) != bool(supplied) or (supplied
+                        and run['data']['project_config_version'] != project_data['project_config_version']):
+                    raise self.conflict()
+                live = self._live(run, policy, epoch)
+                if supplied and supplied['run_id'] != original_host['run_id']:
+                    if not successor or successor['run_id'] != supplied['run_id']:
+                        if live or not any(c['state'] in _UNRESOLVED_CALLS for c in run['data']['calls'].values()):
+                            raise self.conflict()
+                        self._check_project_successor(connection, run, project, supplied, now)
+                    project_reconciliation = True
+                elif successor:
                     raise self.conflict()
                 if run['state'] == 'complete':
                     return {'outcome': 'completed_bounded', 'run': snapshot(run)}
-                live = self._live(run, policy, epoch)
-                if project_data and run['data']['project_lease']!=project_data['project_lease']:
-                    live=False
+                if supplied and (successor or original_host) != supplied:
+                    live = False
                 if live and (run['lease_owner'] != data['lease_owner'] or str(run['actor_id']) != str(current.user_id)):
                     raise self.conflict()
-                if not live and run['attempts'] >= config['max_attempts']:
-                    return {'outcome': 'retry_exhausted', 'run': snapshot(run)}
             else:
                 if data['kind'] in ('daily', 'weekly') and data['cycle_key'] != today:
                     # Only a saved independent Wiki schedule authorizes catch-up.
@@ -271,6 +417,16 @@ class CompilationRuns:
                             due(info['settings'],'wiki',now,since=info['effective_from'])):
                         raise ValueError('current_compilation_cycle_required')
                 run = None; live = False
+            recovery_only = project_reconciliation or bool(run and run['attempts'] >= config['max_attempts'])
+            if not live:
+                if project_reconciliation:
+                    if not any(c['state'] in _UNRESOLVED_CALLS for c in run['data']['calls'].values()):
+                        return self._exhausted_run(connection, run, now)
+                else:
+                    self._settle_exhausted_tasks(connection, policy['data']['max_attempts'],
+                        config['max_attempts'], project, now, run['id'] if run else None)
+                    if recovery_only and not self._can_recover(connection, run, config, project):
+                        return self._exhausted_run(connection, run, now)
             active = connection.execute(text("""SELECT count(*) AS count,
                     min(LEAST(lease_expiry,invocation_deadline)) AS next_eligible_at FROM c0_compilation_runs
                 WHERE space_id=:space AND state='running' AND lease_expiry>:now
@@ -295,7 +451,12 @@ class CompilationRuns:
                      'data': _json({'policy': config, 'task_ids': [], 'calls': {}, 'phase': 'discover', **project_data})}).mappings().one())
             else:
                 if not live:
-                    run['attempts'] += 1; run['fencing_generation'] += 1
+                    if recovery_only:
+                        run['data']['recovery_only'] = True
+                    else:
+                        run['data'].pop('recovery_only', None)
+                        run['attempts'] += 1
+                    run['fencing_generation'] += 1
                     run['invocation_deadline'] = now + timedelta(seconds=config['run_seconds'])
                     for call in run['data']['calls'].values():
                         if call['state'] == 'started':
@@ -305,8 +466,15 @@ class CompilationRuns:
                     week_budget_id=week['id'] if week else None,
                     lease_expiry=min(now + timedelta(seconds=config['lease_seconds']), run['invocation_deadline']))
                 run['data']['policy'] = config
-                run['data'].update(project_data)
-            tasks, retry_at = self._reserve_tasks(connection, current, run, config, data['task_limit'], data.get('review_task_ids', ()))
+                if project_reconciliation:
+                    run['data']['project_reconciliation_lease'] = supplied
+                else:
+                    run['data'].update(project_data)
+            tasks, retry_at = ([], None) if project_reconciliation else self._reserve_tasks(
+                connection, current, run, config, data['task_limit'], data.get('review_task_ids', ()))
+            if not live and recovery_only and not tasks and not any(
+                    c['state'] in _UNRESOLVED_CALLS for c in run['data']['calls'].values()):
+                return self._exhausted_run(connection, run, now)
             run = self._save_run(connection, run)
             lease = {'run_id': str(run['id']), 'lease_owner': run['lease_owner'], 'fencing_generation': run['fencing_generation']}
             result = {'outcome': 'deferred_budget' if not tasks and retry_at else 'claimed',
@@ -314,7 +482,7 @@ class CompilationRuns:
             if retry_at:
                 result.update(next_eligible_at=snapshot(retry_at), retryable=True)
             return result
-        return self._mutate(actor, 'run_claim', data, idempotency_key, execute)
+        return self._mutate(actor, 'run_claim', data, idempotency_key, execute, recovery=True)
 
     def _leased_task(self, connection, run, data, *, support=True):
         if 'task_id' not in data or 'expected_task_revision' not in data:
@@ -391,6 +559,31 @@ class CompilationRuns:
         self._semantic_call_support(connection, run, semantic)
         return semantic
 
+    def _settle_reconciled_task(self, connection, run, call):
+        policy = run['data']['policy']
+        # The call stays on its original run. If policy or host authority kept its
+        # task off the new fence, only settle that run's still-abandoned reservation.
+        connection.execute(text("""WITH resolution AS (
+            SELECT id, CASE
+                WHEN attempts>=:cap AND (:exhausted OR fencing_generation<:fence) THEN 'failed'
+                WHEN fencing_generation=:fence THEN 'leased'
+                WHEN profile_id<>:profile OR profile_version<>:version OR NOT :page_allowed THEN 'conflict'
+                ELSE 'deferred' END AS state
+            FROM c0_compilation_tasks
+            WHERE space_id=:space AND id=:id AND run_id=:run AND (
+                (fencing_generation=:fence AND state='uncertain') OR
+                (fencing_generation<:fence AND state IN ('uncertain','leased','planned')))
+            )
+            UPDATE c0_compilation_tasks t SET revision=t.revision+1,updated_at=:now,state=resolution.state,
+                error_code=CASE resolution.state WHEN 'failed' THEN 'retry_exhausted'
+                    WHEN 'conflict' THEN 'policy_changed' ELSE t.error_code END
+            FROM resolution WHERE t.space_id=:space AND t.id=resolution.id"""),
+            {'space': self._space_id, 'id': _uuid(call['task_id']), 'run': run['id'],
+             'fence': run['fencing_generation'],
+             'exhausted': bool(run['data'].get('recovery_only') or call.get('recovery_only')),
+             'cap': policy['max_attempts'], 'profile': policy['profile_id'], 'version': policy['profile_version'],
+             'page_allowed': 'page' in policy['allowed_target_kinds'], 'now': self.clock()})
+
     def checkpoint(self, actor, data, *, idempotency_key):
         data = checked(CHECKPOINT, data)
         action = data['action']
@@ -407,10 +600,14 @@ class CompilationRuns:
             fields[action] = {'semantic_page_id', 'source_bindings', 'request_id', 'reserved_tokens'}
         if set(data) != common | fields[action]:
             raise ValueError('invalid_compilation_checkpoint')
+        terminal_state = {'finish': 'complete', 'partial': 'partial'}.get(action)
+        recovery = action in ('fail_model', 'reconcile_returned', 'reconcile_failed', 'finish', 'partial')
         def guard(connection, current):
             if action not in ('planned', 'no_change', 'reserve_model', 'start_model', 'finish'):
                 return
             run = self._run(connection, data['lease']['run_id'])
+            if action == 'finish' and run['data'].get('project_reconciliation_lease'):
+                raise self.conflict()
             call = run['data']['calls'].get(data.get('request_id'))
             if semantic_reservation:
                 self._semantic_call(connection, run, data)
@@ -424,7 +621,7 @@ class CompilationRuns:
                 task = self._task(connection, identifier)
                 self._support_task(connection, task)
         def execute(connection, current):
-            run = self._lease(connection, current, data['lease'])
+            run = self._lease(connection, current, data['lease'], recovery=recovery)
             if run['revision'] != data['expected_revision']:
                 raise self.conflict()
             task = None
@@ -448,13 +645,9 @@ class CompilationRuns:
                     return {'outcome': 'deferred_budget', 'run': snapshot(run), 'task': snapshot(task),
                         'next_eligible_at': None, 'retryable': False}
                 if semantic:
-                    support = {'purpose':'knowledge', 'target_key':'page:'+data['semantic_page_id'],
-                        'source_bindings':data['source_bindings']}
-                    budgets = [self._budget(connection, identifier) for identifier in (run['day_budget_id'], run['week_budget_id']) if identifier is not None]
-                    exhausted = [budget for budget in budgets if not self._reservation_fits(connection,budget,support,run['data']['policy'])]
-                    if exhausted:
-                        return {'outcome':'deferred_budget', 'run':snapshot(run),
-                            'next_eligible_at':snapshot(max(self.clock(), *(budget['window_end'] for budget in exhausted))), 'retryable':True}
+                    deferred = self._semantic_support_deferral(connection,run,data['semantic_page_id'],data['source_bindings'])
+                    if deferred:
+                        return deferred
                 allowance = self._charge_model(connection, run, data['reserved_tokens'])
                 if allowance is not True:
                     return {'outcome': 'deferred_budget', 'run': snapshot(run),
@@ -466,14 +659,7 @@ class CompilationRuns:
                     'week_budget_id': str(run['week_budget_id']) if run['week_budget_id'] else None}
                 if semantic:
                     calls[data['request_id']]['semantic'] = semantic
-                    # Source debits share the selected page reservation and survive lease/window changes.
-                    support_key = digest(['semantic_support',str(run['id']),data['semantic_page_id'],semantic['source_hash'],
-                        str(run['day_budget_id']),str(run['week_budget_id'])])
-                    if not connection.execute(text('SELECT 1 FROM c0_compilation_events WHERE space_id=:space AND actor_id=:actor AND request_key=:key'),
-                            {'space':self._space_id,'actor':current.user_id,'key':support_key}).scalar_one_or_none():
-                        self._event(connection,current,support_key,support_key,'reserve_model','reserved',run=run,kind='semantic_reserve',
-                            metrics={'document_ids':[source['logical_document_id'] for source in data['source_bindings']],
-                                'target_keys':[support['target_key']]})
+                    self._reserve_semantic_support(connection,current,run,data['semantic_page_id'],data['source_bindings'],'reserve_model')
                 unique = digest([idempotency_key, 'call'])
                 self._event(connection, current, unique, unique, 'reserve_model', 'reserved', run=run, task=task,
                     kind='model_reserve', call_id=_uuid(data['request_id']), metrics={'reserved_tokens': data['reserved_tokens']})
@@ -485,7 +671,7 @@ class CompilationRuns:
                 if call['state'] != expected:
                     raise self.conflict()
                 if action == 'start_model':
-                    if call['day_budget_id'] != str(run['day_budget_id']):
+                    if call.get('recovery_only') or call['day_budget_id'] != str(run['day_budget_id']):
                         raise self.conflict()
                     call.update(state='started', deadline=(self.clock() + timedelta(seconds=run['data']['policy']['request_seconds'])).isoformat())
                 elif action == 'uncertain_model':
@@ -506,12 +692,11 @@ class CompilationRuns:
                         run['day_budget_id'], run['week_budget_id'] = _uuid(call['day_budget_id']), _uuid(call['week_budget_id']) if call['week_budget_id'] else None
                         self._charge_model(connection, run, call['reserved_tokens'], observed=0)
                         run['day_budget_id'], run['week_budget_id'] = original_budgets
-                    # Reconciliation frees only its matching uncertain task, never another run.
                     if call['task_id'] is not None:
-                        connection.execute(text("""UPDATE c0_compilation_tasks SET state='leased',revision=revision+1,updated_at=:now
-                        WHERE space_id=:space AND id=:id AND run_id=:run AND fencing_generation=:fence AND state='uncertain'"""),
-                        {'space': self._space_id, 'id': _uuid(call['task_id']), 'run': run['id'],
-                         'fence': run['fencing_generation'], 'now': self.clock()})
+                        self._settle_reconciled_task(connection, run, call)
+                    if run['data'].get('project_reconciliation_lease') and not any(
+                            c['state'] in _UNRESOLVED_CALLS for c in calls.values()):
+                        run['state'] = 'blocked'
             elif action in ('planned','no_change','defer','fail'):
                 state = {'planned': 'planned', 'no_change': 'no_change', 'defer': 'deferred', 'fail': 'deferred'}[action]
                 error = data.get('error_code', '')
@@ -538,22 +723,30 @@ class CompilationRuns:
                               AND observed_revision=:revision AND metadata_hash=:meta AND parts_hash=:parts"""),
                             {'space': self._space_id, 'id': _uuid(source['logical_document_id']), 'profile': task['profile_id'],
                              'revision': _uuid(source['revision_id']), 'meta': source['metadata_hash'], 'parts': source['parts_hash'], 'now': self.clock()})
-            elif action in ('finish', 'partial'):
+            elif action == 'partial' and run['data'].get('project_reconciliation_lease'):
+                run['state'] = 'partial'
+            elif terminal_state is not None:
+                incomplete_assessments = []
                 for identifier in run['data']['task_ids']:
                     assessed=self._task(connection,identifier)
-                    if assessed['state']=='assessed' and not self._complete_assessment(connection,assessed) and action=='finish':
-                        raise self.conflict()
-                unfinished = connection.execute(text("""SELECT count(*) FROM c0_compilation_tasks t WHERE t.space_id=:space AND t.run_id=:run
+                    if assessed['state']=='assessed' and not self._complete_assessment(connection,assessed):
+                        incomplete_assessments.append(assessed)
+                if action=='finish' and incomplete_assessments:
+                    if any(task['error_code']=='target_overflow' for task in incomplete_assessments):
+                        run['state']='partial'
+                        return {'outcome':'partial','run':snapshot(self._save_run(connection,run))}
+                    raise self.conflict()
+                unfinished = connection.execute(text("""SELECT count(*) FROM c0_compilation_tasks t WHERE t.space_id=:space AND t.id=ANY(CAST(:ids AS uuid[]))
                     AND t.state NOT IN ('no_change','succeeded','assessed') AND NOT(t.state='superseded'
                       AND t.purpose='source_assessment' AND EXISTS(SELECT 1 FROM c0_compilation_sources cs
                         JOIN c0_compilation_tasks done ON done.space_id=cs.space_id AND done.id=cs.assessment_task_id
                         WHERE cs.space_id=t.space_id AND cs.profile_id=t.profile_id AND done.state='assessed'
                           AND done.source_bindings=t.source_bindings AND done.assessment ? 'completed_input_hash'))"""),
-                    {'space': self._space_id, 'run': run['id']}).scalar_one()
+                    {'space': self._space_id, 'ids': run['data']['task_ids']}).scalar_one()
                 unresolved = any(c['state'] in ('reserved','started','uncertain') for c in calls.values())
                 if action == 'finish' and (unfinished or unresolved or run['data'].get('semantic',{}).get('state','complete')!='complete'):
                     raise self.conflict()
-                run['state'] = 'complete' if action == 'finish' else 'partial'
+                run['state'] = terminal_state
             if semantic_reservation and len(json.dumps(snapshot(run['data']), ensure_ascii=False).encode()) > 262144:
                 raise ValueError('compilation_run_metadata_budget_exhausted')
             run = self._save_run(connection, run)
@@ -561,4 +754,7 @@ class CompilationRuns:
             if task:
                 result['task'] = snapshot(task)
             return result
-        return self._mutate(actor, 'run_checkpoint', data, idempotency_key, execute, lease=data['lease'], guard=guard)
+        # Settling the last successor-project call can also end the run as blocked.
+        return self._mutate(actor, 'run_checkpoint', data, idempotency_key, execute,
+            lease=data['lease'], guard=guard, final_lease_state=lambda result: result['run']['state'],
+            recovery=recovery)
