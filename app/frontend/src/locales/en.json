@@ -145,6 +145,7 @@
   },
   "reader": {
     "toc": "On this page",
+    "parentsUnavailable": "Some parent pages could not be loaded.",
     "facts": "Linked facts",
     "evidence": "Evidence",
     "provenance": "Provenance",
@@ -159,7 +160,9 @@
     "unavailable": "The original file is unavailable.",
     "replacement": "A replacement is processing. The published document stays available until validation completes.",
     "citationId": "Citation ID",
-    "contentHash": "Content hash"
+    "contentHash": "Content hash",
+    "directorySliceUnavailable": "Could not load more Wiki pages.",
+    "retryDirectorySlice": "Retry loading pages"
   },
   "sources": {
     "reconciliation": {
@@ -349,6 +352,9 @@
     "relations": "Relationships",
     "annotations": "Annotations",
     "type": "Record type",
+    "typeLoadError": "Cannot retrieve record types",
+    "noTypes": "No record types configured",
+    "noTypesHelp": "Records appear here after a record type is configured.",
     "predicate": "Predicate",
     "entity": "Entity",
     "references": "Linked resources"
@@ -551,6 +557,8 @@
     "object": "Object",
     "filterField": "Filter field",
     "filterValue": "Exact value (booleans: true or false)",
+    "invalidInteger": "Enter a whole number from -9007199254740991 to 9007199254740991.",
+    "invalidNumber": "Enter a finite decimal number. Whole numbers must be from -9007199254740991 to 9007199254740991.",
     "all": "All records",
     "tag": "Tag",
     "apply": "Apply filters",

@@ -2,17 +2,20 @@
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { NeButton } from '@nethesis/vue-components'
+import { NeButton, NeInlineNotification } from '@nethesis/vue-components'
 import { knowledge, type Page, type PageSummary } from '../api/knowledge'
 import { ApiError, apiURL, request } from '../api/client'
 import { useResource } from '../api/queries'
 import ResourceState from '../components/ResourceState.vue'
+import ErrorNotice from '../components/ErrorNotice.vue'
 import DocumentReader from '../components/DocumentReader.vue'
 import KnowledgeTree from '../components/KnowledgeTree.vue'
 const { t } = useI18n(),
   route = useRoute(),
   router = useRouter()
 const id = computed(() => String(route.params.id || ''))
+const pageSize = 100
+const maxOffset = 100000
 const offset = ref(0),
   earlier = ref<PageSummary[]>([])
 const list = useResource(
@@ -21,7 +24,9 @@ const list = useResource(
   () => !id.value,
 )
 const page = useResource(
-  () => `page:${id.value}:${route.query.revision || ''}`,
+  // Only an omitted revision selects current content.
+  () =>
+    `page:${JSON.stringify({ id: id.value, revision: route.query.revision })}`,
   () => {
     const revision = route.query.revision
     if (revision !== undefined && (typeof revision !== 'string' || !revision))
@@ -52,11 +57,26 @@ const breadcrumbs = useResource(
             const parent = await request<Page>(
               `wiki/pages/resolve?slug=${encodeURIComponent(slug)}`,
             )
-            return { slug, label: parent.content.title, id: parent.id }
+            return {
+              slug,
+              label: parent.content.title,
+              id: parent.id,
+              unavailable: false,
+            }
           } catch (error) {
-            if (error instanceof ApiError && error.status === 404)
-              return { slug, label: name.replaceAll('-', ' '), id: '' }
-            throw error
+            if (!(error instanceof ApiError)) throw error
+            const unavailable =
+              error.status === 0 ||
+              error.status === 408 ||
+              error.status === 429 ||
+              (error.status >= 500 && error.status < 600)
+            if (error.status !== 404 && !unavailable) throw error
+            return {
+              slug,
+              label: name.replaceAll('-', ' '),
+              id: '',
+              unavailable,
+            }
           }
         },
       ),
@@ -71,22 +91,50 @@ const pages = computed(() => [
     ]),
   ).values(),
 ])
+const loadingMore = computed(
+  () => earlier.value.length > 0 && list.asyncStatus.value === 'loading',
+)
+const canLoadMore = computed(
+  () =>
+    offset.value + pageSize <= maxOffset &&
+    list.data.value?.pages.length === pageSize &&
+    list.asyncStatus.value !== 'loading',
+)
 function more() {
+  if (!canLoadMore.value) return
   earlier.value.push(...(list.data.value?.pages || []))
-  offset.value += 100
+  offset.value += pageSize
+}
+function retryMore() {
+  if (list.error.value && !loadingMore.value) void list.refetch()
 }
 </script>
 <template>
   <div class="space-y-6">
     <ResourceState
       v-if="!id"
-      :error="list.error.value"
-      :loading="list.isPending.value"
+      :error="earlier.length ? undefined : list.error.value"
+      :loading="!earlier.length && list.isPending.value"
     >
+      <template v-if="earlier.length && list.error.value">
+        <ErrorNotice
+          :error="list.error.value"
+          title-key="reader.directorySliceUnavailable"
+        />
+        <NeButton
+          kind="secondary"
+          :loading="loadingMore"
+          :disabled="loadingMore"
+          @click="retryMore"
+          >{{ t('reader.retryDirectorySlice') }}</NeButton
+        >
+      </template>
       <KnowledgeTree :pages="pages" />
       <NeButton
-        v-if="list.data.value?.pages.length === 100"
+        v-if="!list.error.value && (canLoadMore || loadingMore)"
         kind="secondary"
+        :loading="loadingMore"
+        :disabled="loadingMore"
         @click="more"
         >{{ t('common.more') }}</NeButton
       >
@@ -97,6 +145,13 @@ function more() {
       :loading="page.isPending.value"
     >
       <template v-if="page.data.value">
+        <NeInlineNotification
+          v-if="breadcrumbs.data.value?.some((parent) => parent.unavailable)"
+          role="status"
+          kind="warning"
+          :title="t('reader.parentsUnavailable')"
+          :description="t('errors.unavailable')"
+        />
         <nav :aria-label="t('nav.wiki')" class="flex flex-wrap gap-2 text-sm">
           <RouterLink to="/wiki" class="text-link">{{
             t('nav.wiki')

@@ -2,14 +2,17 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { NeListbox, NeButton } from '@nethesis/vue-components'
+import { NeListbox, NeButton, NeEmptyState } from '@nethesis/vue-components'
 import { request } from '../api/client'
 import { useResource } from '../api/queries'
 import ResourceState from '../components/ResourceState.vue'
+import ErrorNotice from '../components/ErrorNotice.vue'
 import AnnotationPanel from '../components/AnnotationPanel.vue'
 const route = useRoute(),
   router = useRouter(),
   { t } = useI18n()
+const listPageSize = 50
+const maxListOffset = 100_000
 interface Item {
   id: string
   label?: string
@@ -34,6 +37,7 @@ const endpoint = computed(() =>
   kind.value === 'records' ? 'objects' : kind.value,
 )
 const offset = computed(() => Math.max(0, Number(route.query.offset) || 0))
+const nextOffset = computed(() => offset.value + listPageSize)
 const id = computed(() => String(route.params.id || ''))
 const types = useResource(
   () => 'object-types',
@@ -48,17 +52,26 @@ const types = useResource(
 const selectedType = computed(() =>
   String(route.query.type || types.data.value?.types[0]?.name || ''),
 )
+const needsRecordType = computed(
+  () => kind.value === 'records' && !selectedType.value,
+)
 function selectType(value: unknown) {
   if (String(value) === selectedType.value) return
   void router.push({
     query: { ...route.query, type: String(value), offset: 0 },
   })
 }
+function goToListOffset(value: number) {
+  void router.push({
+    query: { ...route.query, offset: Math.max(0, value) },
+    hash: route.hash,
+  })
+}
 const list = useResource(
   () => `${kind.value}:${selectedType.value}:${offset.value}`,
   async () => {
     const params = new URLSearchParams({
-      limit: '50',
+      limit: String(listPageSize),
       offset: String(offset.value),
     })
     if (kind.value === 'records') params.set('type_name', selectedType.value)
@@ -67,7 +80,7 @@ const list = useResource(
     )
     return result[endpoint.value]
   },
-  () => !id.value && (kind.value !== 'records' || !!selectedType.value),
+  () => !id.value && !needsRecordType.value,
 )
 const detail = useResource(
   () => `${kind.value}:${id.value}`,
@@ -140,7 +153,7 @@ function referencePath(kind: string, id: string) {
       >
     </nav>
     <NeListbox
-      v-if="kind === 'records' && !id"
+      v-if="kind === 'records' && !id && types.data.value?.types.length"
       :model-value="selectedType"
       :label="t('explore.type')"
       :options="
@@ -153,40 +166,65 @@ function referencePath(kind: string, id: string) {
       :optional-label="t('common.optional')"
       @update:model-value="selectType"
     />
-    <ResourceState
-      v-if="!id"
-      :error="list.error.value"
-      :loading="list.isPending.value"
-      :empty="list.data.value?.length === 0"
-      ><ul class="space-y-3">
-        <li v-for="item in list.data.value" :key="item.id">
-          <RouterLink :to="`/explore/${kind}/${item.id}`" class="text-link">{{
-            item.label ||
-            item.predicate ||
-            item.data?.title ||
-            item.data?.name ||
-            item.id
-          }}</RouterLink>
-        </li>
-      </ul>
-      <div class="mt-4 flex gap-3">
+    <template v-if="!id && needsRecordType">
+      <ErrorNotice
+        v-if="types.error.value"
+        :error="types.error.value"
+        title-key="explore.typeLoadError"
+      />
+      <NeEmptyState
+        v-else-if="types.data.value?.types.length === 0"
+        class="bg-white dark:bg-gray-950"
+        :title="t('explore.noTypes')"
+        :description="t('explore.noTypesHelp')"
+      />
+      <ResourceState v-else :loading="types.isPending.value" />
+    </template>
+    <div v-else-if="!id" class="space-y-4">
+      <ResourceState
+        :error="list.error.value"
+        :loading="list.isPending.value"
+        :empty="list.data.value?.length === 0"
+      >
+        <ul class="space-y-3">
+          <li v-for="item in list.data.value" :key="item.id">
+            <RouterLink :to="`/explore/${kind}/${item.id}`" class="text-link">{{
+              item.label ||
+              item.predicate ||
+              item.data?.title ||
+              item.data?.name ||
+              item.id
+            }}</RouterLink>
+          </li>
+        </ul>
+      </ResourceState>
+      <div
+        v-if="
+          list.data.value &&
+          !list.isPending.value &&
+          (offset > 0 || list.data.value.length > 0)
+        "
+        class="flex gap-3"
+      >
         <NeButton
           kind="secondary"
           :disabled="offset === 0"
-          @click="
-            router.push({ query: { ...route.query, offset: offset - 50 } })
-          "
-          >{{ t('common.previous') }}</NeButton
-        ><NeButton
-          kind="secondary"
-          :disabled="list.data.value?.length !== 50"
-          @click="
-            router.push({ query: { ...route.query, offset: offset + 50 } })
-          "
-          >{{ t('common.next') }}</NeButton
+          @click="goToListOffset(offset - listPageSize)"
         >
-      </div></ResourceState
-    >
+          {{ t('common.previous') }}
+        </NeButton>
+        <NeButton
+          kind="secondary"
+          :disabled="
+            list.data.value.length !== listPageSize ||
+            nextOffset > maxListOffset
+          "
+          @click="goToListOffset(nextOffset)"
+        >
+          {{ t('common.next') }}
+        </NeButton>
+      </div>
+    </div>
     <ResourceState
       v-else
       :error="detail.error.value"

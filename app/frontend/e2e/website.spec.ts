@@ -209,6 +209,65 @@ test('reader navigation is local, read-only and keyboard accessible in both lang
   expect(external).toEqual([])
 })
 
+for (const transient of [true, false])
+  test(`wiki breadcrumbs retain resolved ancestors with ${transient ? 'temporary and missing' : 'missing'} parents`, async ({
+    page,
+  }) => {
+    await api(page)
+    const slug = 'guides/parent-section/missing-parent/child'
+    const parentPage = {
+      ...fixturePage,
+      id: source,
+      slug: 'guides',
+      content: { title: 'Resolved guide' },
+    }
+    await page.route(`**/api/v1/wiki/pages/${article}?**`, (route) =>
+      route.fulfill({
+        json: {
+          ...fixturePage,
+          slug,
+          content: {
+            number: 1,
+            title: 'Child article',
+            body: 'The current article remains readable.',
+          },
+        },
+      }),
+    )
+    await page.route('**/api/v1/wiki/pages/resolve?**', (route) => {
+      const params = new URL(route.request().url()).searchParams
+      expect(params.get('space_id')).toBe(privateSpace)
+      if (params.get('slug') === 'guides')
+        return route.fulfill({ json: parentPage })
+      if (params.get('slug') === 'guides/parent-section' && transient)
+        return route.fulfill({ status: 503, headers: { 'Retry-After': '0' } })
+      return route.fulfill({ status: 404 })
+    })
+
+    await page.goto(`/wiki/${article}?space_id=${privateSpace}`)
+    await expect(page.getByRole('article')).toContainText(
+      'The current article remains readable.',
+    )
+    const breadcrumbs = page.getByRole('navigation', {
+      name: 'Wiki',
+      exact: true,
+    })
+    await expect(
+      breadcrumbs.getByRole('link', { name: 'Resolved guide', exact: true }),
+    ).toHaveAttribute('href', `/wiki/${source}?space_id=${privateSpace}`)
+    for (const label of ['parent section', 'missing parent']) {
+      await expect(breadcrumbs.getByText(label, { exact: true })).toBeVisible()
+      await expect(
+        breadcrumbs.getByRole('link', { name: label, exact: true }),
+      ).toHaveCount(0)
+    }
+    const notice = page.getByText('Some parent pages could not be loaded.', {
+      exact: true,
+    })
+    if (transient) await expect(notice).toBeVisible()
+    else await expect(notice).toHaveCount(0)
+  })
+
 test('source replacement defaults to no original retention and retains revision guard', async ({
   page,
 }) => {
@@ -790,3 +849,80 @@ test('ambiguous exact evidence selectors never fetch current content', async ({
   await expect(page.getByRole('article')).toHaveCount(0)
   expect(bodies).toEqual([])
 })
+
+for (const [invalid, label] of [
+  ['&revision=', 'empty'],
+  ['&revision', 'bare'],
+])
+  for (const startCurrent of [true, false])
+    test(`wiki exact selector updates the mounted reader: ${label}, starts ${startCurrent ? 'current' : 'invalid'}`, async ({
+      page,
+    }) => {
+      await api(page)
+      const reads: (string | null)[] = []
+      let documentRequests = 0
+      page.on('request', (request) => {
+        if (request.resourceType() === 'document') documentRequests++
+      })
+      await page.route(`**/api/v1/wiki/pages/${article}?**`, (route) => {
+        const revision = new URL(route.request().url()).searchParams.get(
+          'revision',
+        )
+        reads.push(revision)
+        return route.fulfill({
+          json: {
+            ...fixturePage,
+            content: {
+              number: 1,
+              title: fixturePage.title,
+              body:
+                revision === '1'
+                  ? 'Explicit revision body.'
+                  : 'Current article body.',
+            },
+          },
+        })
+      })
+
+      const root = `/wiki/${article}?space_id=${shared}`
+      const select = (query: string) =>
+        page.evaluate((path) => {
+          history.pushState({}, '', path)
+          dispatchEvent(new PopStateEvent('popstate'))
+        }, root + query)
+      const body = page.getByRole('article')
+      const error = page.getByRole('alert')
+      const checkCurrent = async () => {
+        await expect(body).toContainText('Current article body.')
+        await expect(error).toHaveCount(0)
+      }
+      const checkInvalid = async () => {
+        await expect(error).toContainText(
+          'Check the entered values and try again.',
+        )
+        await expect(body).toHaveCount(0)
+      }
+
+      await page.goto(root + (startCurrent ? '' : invalid))
+      if (startCurrent) {
+        await checkCurrent()
+        const before = [...reads]
+        await select(invalid)
+        await checkInvalid()
+        expect(reads).toEqual(before)
+      } else {
+        await checkInvalid()
+        expect(reads).toEqual([])
+      }
+      await select('')
+      await checkCurrent()
+      await select('&revision=1')
+      await expect(body).toContainText('Explicit revision body.')
+      await expect(error).toHaveCount(0)
+      expect(reads).toContain(null)
+      expect(reads).toContain('1')
+      expect(
+        reads.every((revision) => revision === null || revision === '1'),
+      ).toBe(true)
+      expect(documentRequests).toBe(1)
+    })
