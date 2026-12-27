@@ -1,8 +1,22 @@
 # Complete current source documents
 
-Home and Search retrieve knowledge; Wiki browses articles and Sources browses original documents. Wiki articles are
-authored knowledge; imported sources are evidence. Each logical document retains
-one current complete generation. This replaces the previous history guarantee.
+Use **Sources** to read the full document behind a search result or Wiki
+citation. C0 keeps one complete current version of each source, including its
+original file when the uploader chose to retain it.
+
+## Open a source and check its evidence
+
+1. Open a document from **Sources**, or follow a search result or citation.
+2. Use **On this page** to jump to a heading. When you follow an exact citation,
+   check the highlighted passage in the context of the whole document.
+3. Review the source's origin and extraction status. If the original file was
+   retained, you can download it from the document page when your access permits.
+4. If the citation says the evidence was superseded, open the current document
+   from the separate link when offered. Check the current passage before citing
+   it in an answer or editing a Wiki article.
+
+A replacement becomes visible after it finishes processing and C0 validates
+the whole document. In the meantime you can still read the previous version.
 
 ## Identity and publication
 

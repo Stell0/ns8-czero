@@ -1,8 +1,16 @@
 # Connect an AI assistant to C0
 
-Open **Use with AI** on your C0 site and choose your assistant. The page gives you this instance's MCP URL and an instruction download. Connect the app first, then install the instructions and try a cited read.
+Connect your assistant so it can search the spaces you can read and cite the
+sources it uses. You need:
 
-You need a C0 HTTPS address that the assistant can reach, a C0 account with access to a space, and a vendor account that permits custom connections. For a new instance, follow [installation and sign-in setup](administration.md).
+- A C0 account and an HTTPS address your assistant can reach.
+- Access to at least one C0 space.
+- An assistant account that supports custom connections.
+
+Open **Use with AI** on your C0 site, select your assistant and copy the
+connection URL. The same page offers the instruction package for that
+assistant. Add the connection, install the instructions, then try the
+[first cited read](#first-read-and-authorized-edit).
 
 <a id="prepare-the-connection"></a>
 ## Choose your assistant

@@ -34,6 +34,7 @@ export default {
     '@docusaurus/theme-mermaid',
     ['@easyops-cn/docusaurus-search-local', {
       hashed: true,
+      docsDir: '..',
       indexBlog: false,
       indexPages: false,
       docsRouteBasePath: '/',
