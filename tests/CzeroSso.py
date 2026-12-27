@@ -474,7 +474,8 @@ class CzeroSso:
     def _verify_agent_archive(path, host, plugin=False):
         from zipfile import ZipFile
         with ZipFile(path) as archive:
-            names = set(archive.namelist())
+            entries = archive.namelist()
+            names = set(entries)
             expected = {'SKILL.md', 'agents/openai.yaml', 'LICENSE', 'references/compiler.md', 'references/scheduling.md'}
             if plugin:
                 expected = {'plugin.json', '.app.json', 'LICENSE', 'references/instance.md',
@@ -482,12 +483,13 @@ class CzeroSso:
                     'skills/c0-setup/SKILL.md', 'skills/c0-research/SKILL.md',
                     'skills/c0-maintain-knowledge/SKILL.md', 'skills/c0-projects/SKILL.md',
         'skills/c0-knowledge-compiler/SKILL.md', 'references/compiler.md', 'references/scheduling.md'}
-            assert names == expected and len(archive.namelist()) == len(names), 'Unexpected generated archive contents'
-            assert 'LICENSE' in names and not names.intersection({'AGENTS.md', 'PLAN.md', 'mcp.json', '.mcp.json'})
+            if names != expected or len(entries) != len(names):
+                raise AssertionError('Unexpected generated archive contents')
             binding = archive.read('references/instance.md' if plugin else 'SKILL.md').decode()
-            assert host in binding and 'https://' + host + '/mcp' in binding, 'Archive is not bound to this instance'
-            if plugin:
-                assert json.loads(archive.read('.app.json')) == {'apps': {'c0': {'id': 'asdk_app_disposable', 'required': True}}}
+            if f'https://{host}/mcp' not in binding:
+                raise AssertionError('Archive is not bound to this instance')
+            if plugin and json.loads(archive.read('.app.json')) != {'apps': {'c0': {'id': 'asdk_app_disposable', 'required': True}}}:
+                raise AssertionError('Archive is not bound to the fixture application')
 
 
 

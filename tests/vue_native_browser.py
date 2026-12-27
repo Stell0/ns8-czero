@@ -404,7 +404,9 @@ class NativeWebsite:
         self.run('Wait For Elements State','.skip-link','focused')
         self.run('Press Keys','.skip-link','Enter')
         self.run('Wait For Elements State','main','focused')
-        assert before._replace(fragment='')==urlsplit(self.browser.get_url())._replace(fragment=''), 'Skip link changed page or selected space'
+        after = urlsplit(self.browser.get_url())
+        if before._replace(fragment='') != after._replace(fragment=''):
+            raise AssertionError('Skip link changed page or selected space')
 
     def admin(self, role, module_id):
         self.goto('/admin')

@@ -62,6 +62,17 @@ class NodeTransport(httpx2.AsyncBaseTransport):
         await self.pool.aclose()
 
 
+async def require_catalog_item(call, operation, key, matches):
+    limit = 100
+    for offset in range(0, 10000, limit):
+        rows = (await call(operation, {'limit': limit, 'offset': offset}))[key]
+        if any(matches(row) for row in rows):
+            return
+        if len(rows) < limit:
+            raise AssertionError(f'Installed {operation} catalog does not contain the fixture')
+    raise AssertionError(f'Installed {operation} fixture not found within 10000 catalog rows')
+
+
 async def typed_objects(client):
     """Disposable-only typed lifecycle through the real installed MCP wire."""
     name = 'robot-regression-' + uuid4().hex
@@ -84,7 +95,7 @@ async def typed_objects(client):
     created = await call('object_types_create', {'data':descriptor})
     assert created['schema']['properties']['name']['maxLength'] == 128, 'Installed unique schema changed'
     assert await call('object_types_get', {'type_name':name}) == created, 'Installed typed schema retrieval mismatch'
-    assert created in (await call('object_types_list', {'limit':100}))['types'], 'Installed new type not discoverable'
+    await require_catalog_item(call, 'object_types_list', 'types', lambda row: row == created)
     await call('object_types_create', {'data':descriptor}, 'object_conflict', 409)
     record = {'name':'Digit 5','manufacturer':'Disposable fixture','source_url':'https://example.invalid/fixture'}
     row = await call('objects_create', {'data':{'type_name':name,'data':record}})
@@ -175,7 +186,7 @@ async def protected_spaces(client, http, previous=None):
     space=await call('spaces_create',{'data':request})
     identifier=space['id']
     assert space['role']=='admin' and not space['shared'], 'Installed protected Admin policy mismatch'
-    assert any(s['id']==identifier for s in (await call('spaces_list',{}))['spaces']), 'Installed protected discovery missing'
+    await require_catalog_item(call, 'spaces_list', 'spaces', lambda row: row['id'] == identifier)
     data=previous['data'] if previous else {'slug':'sdk-private/'+uuid4().hex,'title':'Protected SDK observation',
         'body':'Private retained authored revision','idempotency_key':uuid4().hex}
     if previous:
@@ -420,8 +431,7 @@ async def agent_workflow(client, space_id, previous=None, extraction=None, evide
     capabilities = json.loads((await client.read_resource('c0://capabilities')).contents[0].text)
     assert {'research','evidence','update','consolidate'} <= {flow['id'] for flow in capabilities['guidance']['workflows']}, 'Installed guided workflow metadata missing'
     assert any('untrusted evidence' in rule for rule in capabilities['guidance']['rules']), 'Installed untrusted-evidence guidance missing'
-    spaces = await call('spaces_list', {})
-    assert any(space['id']==space_id for space in spaces['spaces']), 'Installed guided space discovery failed'
+    await require_catalog_item(call, 'spaces_list', 'spaces', lambda row: row['id'] == space_id)
     if previous is None:
         marker = 'guided'+uuid4().hex
         data = {'title':'HTTP Wiki evidence '+marker,

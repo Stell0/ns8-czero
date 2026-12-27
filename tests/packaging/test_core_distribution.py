@@ -18,13 +18,24 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 ROOT = Path(__file__).resolve().parents[2]
+REFERENCE_EVIDENCE = ('installed_references', 'payload_free_replay', 'packaged_schema_current')
 
 
 def command(arguments, *, cwd, env=None):
     result = subprocess.run(arguments, cwd=cwd, env=env, capture_output=True, text=True, timeout=240, umask=0o022)
     (cwd / 'last-package-command.log').write_text(result.stdout + result.stderr)
-    assert result.returncode == 0, 'Package command failed; inspect the isolated command log'
+    if result.returncode:
+        raise AssertionError('Package command failed; inspect the isolated command log')
     return result.stdout
+
+
+def require_probe_evidence(output, *markers, **details):
+    evidence = json.loads(output)
+    expected = {**dict.fromkeys(markers, True), **details}
+    if (not isinstance(evidence, dict) or evidence.keys() != expected.keys()
+            or any(type(evidence[key]) is not type(value) or evidence[key] != value
+                   for key, value in expected.items())):
+        raise AssertionError('Package probe evidence differs from expected: ' + ', '.join(expected))
 
 
 @pytest.fixture(scope='module')
@@ -139,44 +150,59 @@ def test_installed_package_migrates_fresh_database_and_preserves_identity(instal
         shutil.copyfile(ROOT/'tests/fixtures/evidence/sample.pdf',directory/'drive-sample.pdf')
         automatic_evidence=command([str(python),'-I',str(automatic_probe)],cwd=directory,
             env={**env,'CZERO_DATABASE_URL':target,'CZERO_DISPOSABLE_TEST':'1'})
-        assert all(json.loads(automatic_evidence).values())
+        require_probe_evidence(automatic_evidence, 'installed_automatic_sources', 'background_fence',
+                               'source_configuration_replay', 'installed_staged_publication_fence',
+                               'installed_source_resume', 'installed_drive_source')
         reference_probe=directory/'core_references_probe.py'
         shutil.copyfile(ROOT/'tests/packaging/core_references_probe.py',reference_probe)
         reference_evidence=command([str(python),'-I',str(reference_probe)],cwd=directory,
-            env={**env,'CZERO_DATABASE_URL':target,'CZERO_DISPOSABLE_TEST':'1'})
-        assert all(json.loads(reference_evidence).values())
+            env={**env,'CZERO_DATABASE_URL':target,'CZERO_DISPOSABLE_TEST':'1','CZERO_REFERENCE_STAGE':'once'})
+        require_probe_evidence(reference_evidence, *REFERENCE_EVIDENCE)
         reference_state=directory/'reference-state.json'
-        for stage in ('seed','verify'):
+        for stage, marker in (('seed', 'retained_reference_seeded'), ('verify', 'restored_reference_verified')):
             retained_evidence=command([str(python),'-I',str(reference_probe)],cwd=directory,
                 env={**env,'CZERO_DATABASE_URL':target,'CZERO_DISPOSABLE_TEST':'1',
                      'CZERO_REFERENCE_STAGE':stage,'CZERO_REFERENCE_STATE':str(reference_state)})
-            assert all(json.loads(retained_evidence).values())
+            require_probe_evidence(retained_evidence, *REFERENCE_EVIDENCE, marker)
         assert not reference_state.exists()
         probe=directory/'core_text_probe.py'
         shutil.copyfile(ROOT/'tests/packaging/core_text_probe.py',probe)
         evidence=command([str(python),'-I',str(probe)],cwd=directory,
                          env={**env,'CZERO_DATABASE_URL':target})
-        assert all(json.loads(evidence).values())
+        require_probe_evidence(evidence, 'ready_evidence', 'replay_after_reconnect', 'original_cleanup',
+                               'independent_package', 'wiki_revisions_replay_reconnect',
+                               'protected_space_reconnect')
         spaces_probe=directory/'core_spaces_probe.py'
         shutil.copyfile(ROOT/'tests/packaging/core_spaces_probe.py',spaces_probe)
         scoped=command([str(python),'-I',str(spaces_probe)],cwd=directory,
                        env={**env,'CZERO_DATABASE_URL':target,'CZERO_DISPOSABLE_TEST':'1'})
-        assert all(json.loads(scoped).values())
+        require_probe_evidence(scoped, 'spaces', 'scoped_names', 'immutable_evidence', 'typed_references',
+                               'grant_revocation', 'annotations', 'structured_retrieval', 'atomic_consolidation',
+                               'maintenance_annotations', 'research_projects')
         compiler_probe=directory/'core_compilation_probe.py'
         shutil.copyfile(ROOT/'tests/packaging/core_compilation_probe.py',compiler_probe)
         coordinated=command([str(python),'-I',str(compiler_probe)],cwd=directory,
             env={**env,'CZERO_DATABASE_URL':target,'CZERO_DISPOSABLE_TEST':'1',
+                'CZERO_COMPILATION_STAGE':'exercise',
                 'CZERO_COMPILATION_STATE':str(directory/'compiler-state.json')})
-        assert json.loads(coordinated)['six_tables'] and json.loads(coordinated)['guarded_compilation']
+        require_probe_evidence(coordinated, 'compilation_state', 'six_tables', 'publication_disabled',
+                               'guarded_compilation', 'retrieval_feedback_disabled', 'maintenance_cursor_restored',
+                               'assessment_after_actual_child_verification', 'pending_compilation_verified',
+                               stage='exercise', restored_fence_invalidated=False)
         personal_probe=directory/'core_personal_probe.py'
         shutil.copyfile(ROOT/'tests/packaging/core_personal_probe.py',personal_probe)
         personal=command([str(python),'-I',str(personal_probe)],cwd=directory,
             env={**env,'CZERO_DATABASE_URL':target,'CZERO_DISPOSABLE_TEST':'1'})
-        assert all(json.loads(personal).values())
+        require_probe_evidence(personal, 'installed_personal_spaces', 'no_fabricated_login',
+                               'personal_authorization', 'directory_disable')
         personal_backup=directory/'core_personal_backup_probe.py'
         shutil.copyfile(ROOT/'tests/packaging/core_personal_backup_probe.py',personal_backup)
         personal_state=directory/'personal-state.json'
-        for stage in ('seed','verify'):
+        for stage, markers in (
+            ('seed', ('personal_backup_seeded',)),
+            ('verify', ('personal_mapping_checkpoint_exclusion_restored', 'personal_restore_fenced',
+                        'personal_import_cleanup', 'personal_authored_retained')),
+        ):
             if stage=='verify':
                 # Same source-binding invalidation as the supported native restore.
                 command([str(python),'-I','-c',
@@ -186,19 +212,22 @@ def test_installed_package_migrates_fresh_database_and_preserves_identity(instal
             result=command([str(python),'-I',str(personal_backup)],cwd=directory,
                 env={**env,'CZERO_DATABASE_URL':target,'CZERO_DISPOSABLE_TEST':'1',
                      'CZERO_PERSONAL_STAGE':stage,'CZERO_PERSONAL_STATE':str(personal_state)})
-            assert all(json.loads(result).values())
+            require_probe_evidence(result, *markers)
         assert not personal_state.exists()
         shutil.copyfile(ROOT/'tests/integration/ocr_original.py',directory/'ocr_original.py')
         extraction_probe=directory/'core_extraction_probe.py'
         shutil.copyfile(ROOT/'tests/packaging/core_extraction_probe.py',extraction_probe)
         staged=command([str(python),'-I',str(extraction_probe)],cwd=directory,
                        env={**env,'CZERO_DATABASE_URL':target})
-        assert json.loads(staged)=={'installed_extraction_staging':True,'installed_pdf_publication':True,'installed_document_formats':True,'installed_local_ocr':True,'installed_current_cache':True,'installed_selective_context':True,'installed_progress_reindex':True}
+        require_probe_evidence(staged, 'installed_extraction_staging', 'installed_pdf_publication',
+                               'installed_document_formats', 'installed_local_ocr', 'installed_current_cache',
+                               'installed_selective_context', 'installed_progress_reindex')
         cimd_probe = directory/'core_cimd_probe.py'
         shutil.copyfile(ROOT/'tests/packaging/core_cimd_probe.py', cimd_probe)
         cimd = command([str(python), '-I', str(cimd_probe)], cwd=directory,
                        env={**env, 'CZERO_DATABASE_URL': target, 'CZERO_DISPOSABLE_TEST': '1'})
-        assert all(json.loads(cimd).values())
+        require_probe_evidence(cimd, 'approval', 'url_identity', 'rotation', 'revocation',
+                               'loopback_port', 'exact_code_callback')
     finally:
         with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as connection:
             connection.execute(text('DROP DATABASE IF EXISTS '+name+' WITH (FORCE)'))

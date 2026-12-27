@@ -43,7 +43,6 @@ try:
         assert retained_ack!=ack  # Restored original receipts cannot resurrect deleted edges.
         page=WikiService(db,access).in_space(target_space).get_page(owner,args['target']['id'])
         assert page['content']['body']=='Original guide.'
-        state_path.unlink()
     else:
         spaces=SpaceService(db,access)
         source_space=spaces.create(owner,'Support '+uuid4().hex,idempotency_key=uuid4().hex)['id']
@@ -69,8 +68,11 @@ try:
             state_path.write_text(json.dumps(state))
             state_path.chmod(0o600)
     with db.engine.connect() as c:
-        assert c.execute(text('SELECT version_num FROM alembic_version')).scalar_one()==SCHEMA_REVISION
-    print(json.dumps({'installed_references':True,'payload_free_replay':True,'packaged_schema_current':True,
-        **({'retained_reference_seeded':True} if mode=='seed' else {}),
-        **({'restored_reference_verified':True} if mode=='verify' else {})}))
+        if c.execute(text('SELECT version_num FROM alembic_version')).scalar_one() != SCHEMA_REVISION:
+            raise AssertionError('Installed reference schema is not current')
 finally:db.close()
+if mode=='verify':
+    state_path.unlink()
+print(json.dumps({'installed_references':True,'payload_free_replay':True,'packaged_schema_current':True,
+    **({'retained_reference_seeded':True} if mode=='seed' else {}),
+    **({'restored_reference_verified':True} if mode=='verify' else {})}))

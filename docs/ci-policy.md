@@ -78,6 +78,8 @@ compatibility, image/license/parser audits, five scan/SBOM pairs, immutable imag
 identity checks, Debian genuine-predecessor upgrade, Rocky installation and all
 eight native browser/privacy workflows. The existing interactive-Playwright and
 CPU-quota waivers are unchanged. Database skips do not establish a pass.
+Installed wheel and source probes must report every expected marker for the
+selected stage as a JSON boolean true.
 
 The always-scheduled **C0 merge gate** reclassifies the actual source/base/diff,
 checks current PR head/base/readiness and requires every selected job to finish
@@ -98,10 +100,13 @@ python scripts/verify-promotion.py --source <full-head-sha> --pr <number>
 ```
 
 This verifies the source-bound proof and requires a complete job listing with
-exactly one completed, successful **C0 merge gate**. Agent diff review
-is not described as independent human review. Retain strict up-to-date branch
-protection, the Actions-owned `C0 merge gate`, administrator enforcement and the
-existing bans on force pushes/deletions. No merge queue or privileged
+exactly one completed, successful **C0 merge gate**. If a candidate proof is
+unavailable or fails verification, the verifier checks other successful runs
+for the same source and reports the rejected run IDs and reasons. Errors
+listing runs, fetching Git history or requesting job data fail the command.
+Agent diff review is not described as independent human review. Retain strict
+up-to-date branch protection, the Actions-owned `C0 merge gate`, administrator
+enforcement and the existing bans on force pushes/deletions. No merge queue or privileged
 `pull_request_target` workflow is introduced.
 
 ## Main, manual runs and releases

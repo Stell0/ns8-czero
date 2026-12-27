@@ -166,18 +166,20 @@ def reuse(host):
 def cleanup():
     global PHASE
     PHASE = "fixture cleanup"
+    if not STATE.exists():
+        return
     if (STATE / 'retrieval-pid').exists():
         import signal
         pid = int((STATE / 'retrieval-pid').read_text())
         cmdline = Path('/proc') / str(pid) / 'cmdline'
         if cmdline.exists() and b'retrieval_fixture.py\x00serve' in cmdline.read_bytes():
             os.kill(pid, signal.SIGTERM)
-    if not (STATE / "resources.json").exists():
-        return
-    resources = json.loads((STATE / "resources.json").read_text())
-    for key in ("idp", "ldap"):
-        if resources.get(key):
-            command(["remove-module", "--no-preserve", resources[key]])
+    manifest = STATE / "resources.json"
+    if manifest.exists():
+        resources = json.loads(manifest.read_text())
+        for key in ("idp", "ldap"):
+            if resources.get(key):
+                command(["remove-module", "--no-preserve", resources[key]])
     shutil.rmtree(STATE)
 
 
@@ -204,6 +206,9 @@ if __name__ == "__main__":
             cleanup()
         elif operation == "check-logs":
             check_private_logs(sys.argv[2])
+        else:
+            print("Unknown disposable SSO fixture operation", file=sys.stderr)
+            sys.exit(2)
     except Exception as error:
         # Never echo native action outputs, certificates/keys or credentials.
         print("Disposable SSO fixture failed: " + PHASE + " (" + type(error).__name__ + ")", file=sys.stderr)
