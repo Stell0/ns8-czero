@@ -101,6 +101,16 @@ test('changed approval saves the reviewed digest and revision and explains recon
 async function connect(page: Page, role = 'admin') {
   await api(page, role)
   await metadata(page, false)
+  await page.route('**/oauth/connect/preview', (route) =>
+    route.fulfill({
+      json: {
+        descriptor,
+        metadata_digest: digest,
+        callback,
+        review_id: reviewId,
+      },
+    }),
+  )
   await page.route('**/oauth/connect/request', (route) =>
     route.fulfill({
       json: {
@@ -177,7 +187,8 @@ test('ordinary user waits for approval and never fetches administrator metadata'
   await connect(page, 'reader')
   const adminRequests: string[] = []
   page.on('request', (req) => {
-    if (/oauth\/cimd/.test(req.url())) adminRequests.push(req.url())
+    if (/oauth\/(cimd|connect\/preview)/.test(req.url()))
+      adminRequests.push(req.url())
   })
   await page.goto('/oauth/connect')
   await expect(
@@ -306,16 +317,8 @@ test('invalid callback metadata never enables approval or advances the connectio
   page,
 }) => {
   await connect(page)
-  await page.route('**/oauth/cimd/preview', (route) =>
-    route.fulfill({
-      json: {
-        descriptor: {
-          ...descriptor,
-          redirect_uris: ['https://other.example.test/callback'],
-        },
-        metadata_digest: digest,
-      },
-    }),
+  await page.route('**/oauth/connect/preview', (route) =>
+    route.fulfill({ status: 409, json: { detail: 'oauth_client_conflict' } }),
   )
   const writes: string[] = []
   page.on('request', (request) => {
@@ -390,6 +393,41 @@ for (const theme of ['light', 'dark']) {
     await expect(page.getByText(/waiting.*admin/i)).toHaveCount(0)
   })
 }
+
+for (const [language, message] of [
+  [
+    'en',
+    'The application registry is full. Contact your administrator before retrying.',
+  ],
+  [
+    'it',
+    'Il registro delle applicazioni è pieno. Contatta il tuo amministratore prima di riprovare.',
+  ],
+])
+  test(`onboarding explains the application registry limit in ${language}`, async ({
+    page,
+  }) => {
+    await api(page, 'reader')
+    await page.addInitScript(
+      (value) => localStorage.setItem('c0-language', value),
+      language,
+    )
+    const flow = 'a'.repeat(43)
+    await page.route('**/oauth/connect/request?*', (route) => {
+      expect(new URL(route.request().url()).searchParams.get('flow')).toBe(flow)
+      return route.fulfill({
+        status: 409,
+        json: { detail: 'oauth_client_limit' },
+      })
+    })
+    await page.goto(`/oauth/connect?flow=${flow}`)
+    await expect(page.getByRole('alert')).toContainText(message)
+    await expect(page).toHaveURL(
+      (url) =>
+        url.pathname === '/oauth/connect' &&
+        url.searchParams.get('flow') === flow,
+    )
+  })
 
 test('a Write-only request never selects an unrequested Read scope', async ({
   page,

@@ -450,6 +450,7 @@
   "consent": {
     "sessionHelp": "Questa connessione segue la sessione di accesso. Puoi disconnetterla da Le tue applicazioni connesse.",
     "unavailable": "Questa richiesta di connessione non è disponibile o è scaduta. Avvia di nuovo la connessione dal tuo assistente, poi verifica la nuova richiesta.",
+    "clientLimit": "Il registro delle applicazioni è pieno. Contatta il tuo amministratore prima di riprovare.",
     "back": "Torna alla configurazione",
     "title": "Autorizza applicazione",
     "authorize": "Autorizza",

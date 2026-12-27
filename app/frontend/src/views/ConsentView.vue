@@ -82,10 +82,11 @@ const eligible = computed(() =>
 )
 interface Review {
   metadata_digest: string
+  callback: string
+  review_id: string
   descriptor: {
     client_id: string
     client_name: string
-    redirect_uris: string[]
     scope_ceiling?: string[]
   }
 }
@@ -147,10 +148,11 @@ const preview = useMutation({
     reviewed.value = undefined
     const current = draft.start()
     const identity = data.value.metadata_url,
-      callback = data.value.callback
+      callback = data.value.callback,
+      reviewId = data.value.review_id
     const value = await request<Review>(
-      'oauth/cimd/preview',
-      { method: 'POST', data: { metadata_url: identity } },
+      flowPath('/oauth/connect/preview'),
+      { method: 'POST', data: {} },
       false,
     )
     const clients = await request<{ clients: Existing[] }>(
@@ -160,7 +162,8 @@ const preview = useMutation({
     )
     if (
       value.descriptor.client_id !== identity ||
-      !value.descriptor.redirect_uris.includes(callback)
+      value.callback !== callback ||
+      value.review_id !== reviewId
     )
       throw new ApiError(409)
     const existing = clients.clients.find(
@@ -172,11 +175,17 @@ const preview = useMutation({
 })
 watch(
   () =>
-    needsReview.value && session.isAdmin
-      ? `${data.value?.metadata_url || ''}:${data.value?.callback || ''}`
+    needsReview.value && session.isAdmin && data.value?.metadata_url
+      ? JSON.stringify([
+          selector.value,
+          data.value.review_id,
+          data.value.metadata_url,
+          data.value.callback,
+        ])
       : '',
-  (identity) => {
-    if (identity && data.value?.metadata_url) preview.mutate()
+  (review) => {
+    if (review) preview.mutate()
+    else reviewed.value = undefined
   },
   { immediate: true },
 )

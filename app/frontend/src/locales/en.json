@@ -450,6 +450,7 @@
   "consent": {
     "sessionHelp": "This connection follows your sign-in session. You can disconnect it from Your connected apps.",
     "unavailable": "This connection request is unavailable or expired. Start Connect again in your assistant, then review the new request.",
+    "clientLimit": "The application registry is full. Contact your administrator before retrying.",
     "back": "Back to setup",
     "title": "Authorize application",
     "authorize": "Authorize",

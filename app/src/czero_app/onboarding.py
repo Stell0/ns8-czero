@@ -106,8 +106,15 @@ def install_onboarding_routes(app, service, cimd, auth, read_context, write_cont
             # Fetch only after first-party sign-in and CSRF-bound account admission.
             fetched = await cimd.fetcher.fetch(view['metadata_url'], cache=True)
             session = await to_thread.run_sync(partial(browser_session, request))
-            await to_thread.run_sync(partial(service.register_reader, session, *tokens,
-                fetched.metadata, cache_seconds=fetched.remaining))
+            try:
+                await to_thread.run_sync(partial(service.register_reader, session, *tokens,
+                    fetched.metadata, cache_seconds=fetched.remaining))
+            except ValueError as error:
+                if error.args != ('oauth_client_limit',):
+                    raise
+                raise HTTPException(409, 'oauth_client_limit', headers={
+                    'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+                }) from None
             view = await to_thread.run_sync(partial(service.view, session, *tokens))
         eligible = set(view['eligible_scopes'])
         scopes = eligible & set(view['allowed_scopes'])
@@ -119,8 +126,9 @@ def install_onboarding_routes(app, service, cimd, auth, read_context, write_cont
             return next_response(request, consent)
         if not scopes and not view['review_requested']:
             view = await to_thread.run_sync(partial(service.submit, session, *tokens))
+        profile = await to_thread.run_sync(partial(auth.access.profile, session.actor))
         return JSONResponse(jsonable_encoder({
-            **view, 'profile': auth.access.profile(session.actor), 'csrf_token': session.csrf_token}),
+            **view, 'profile': profile, 'csrf_token': session.csrf_token}),
             headers={'Cache-Control': 'no-store'})
 
     @app.post('/oauth/connect/review', include_in_schema=False)
@@ -128,6 +136,27 @@ def install_onboarding_routes(app, service, cimd, auth, read_context, write_cont
         session = await to_thread.run_sync(partial(browser_session, request))
         await to_thread.run_sync(partial(service.submit, session, *pending(request)))
         return Response(status_code=204, headers={'Cache-Control': 'no-store'})
+
+    @app.post('/oauth/connect/preview', include_in_schema=False)
+    async def preview(request: Request, context=Depends(write_context)):
+        tokens = pending(request)
+
+        def current_review():
+            session = browser_session(request)
+            auth.access.authorize(session.actor, Role.ADMIN)
+            return session, service.view(session, *tokens)
+
+        session, view = await to_thread.run_sync(current_review)
+        fetched = await cimd.preview(session.actor, view['metadata_url'])
+        _, current = await to_thread.run_sync(current_review)
+        metadata = fetched.metadata
+        if (current['metadata_url'] != metadata.client_id
+                or not service.grants.clients.redirect_uri_matches(current['callback'], metadata.redirect_uris)):
+            raise ClientConflict()
+        return JSONResponse({
+            'descriptor': metadata.descriptor(), 'metadata_digest': metadata.digest,
+            'callback': current['callback'], 'review_id': current['review_id'],
+        }, headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'})
 
     @app.post('/oauth/connect/approve', include_in_schema=False)
     async def approve(request: Request, data: ConnectionApproval, context=Depends(write_context)):

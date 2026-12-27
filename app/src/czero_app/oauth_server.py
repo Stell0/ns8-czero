@@ -159,7 +159,7 @@ def install_oauth_server(app, auth, read_context, write_context):
             saved = await to_thread.run_sync(partial(grants.clients._lookup, raw.get('client_id')))
             if saved is not None and not callback_matches(raw.get('redirect_uri'), saved['redirect_uris']):
                 return JSONResponse({'error': 'invalid_request'}, status_code=400)
-            if (raw.get('client_id', '').startswith('https://')
+            if (raw.get('client_id', '')[:8].lower() == 'https://'
                     and (saved is None or not set(raw.get('scope', 'c0:read').split()) <= set(saved['allowed_scopes']))
                     and await to_thread.run_sync(grants.cimd.enabled)):
                 if 'c0_session_only' in raw:
