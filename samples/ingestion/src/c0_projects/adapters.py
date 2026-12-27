@@ -22,6 +22,7 @@ TEXT={'.md':'text/markdown','.markdown':'text/markdown','.txt':'text/plain','.rs
 BINARY={'.pdf':'application/pdf','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}
 PRIVATE={'.env','oauth.json','auth.json','credentials.json','id_rsa','id_ed25519'}
 SAVED_SCAN_ONLY = '.c0-saved-scan-only'
+GITHUB_CURSOR_VERSION = 1
 
 
 def safe_read(root, relative, maximum):
@@ -32,8 +33,9 @@ def safe_read(root, relative, maximum):
         directory=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW); stack.callback(os.close,directory)
         for part in parts[:-1]:
             directory=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=directory);stack.callback(os.close,directory)
-        fd=os.open(parts[-1],os.O_RDONLY|os.O_NOFOLLOW,dir_fd=directory); stack.callback(os.close,fd)
-        if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_size>maximum:
+        fd=os.open(parts[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory); stack.callback(os.close,fd)
+        info=os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size>maximum:
             raise C0Error('local_file_type_or_size_denied')
         content=bytearray()
         while len(content)<=maximum:
@@ -292,13 +294,16 @@ def github(config, *, github, cursor=None, private_authorization_ref='', **_):
     repository_id=str(metadata['id']);
     resumed=cursor if cursor and cursor.get('complete') is False else {}
     if resumed and resumed.get('repository_id')!=repository_id:raise C0Error('github_cursor_repository_mismatch')
-    progress=dict(resumed.get('streams',{}));batch.cursor={'repository_id':repository_id,'streams':progress,'complete':False}
+    # Older cursors could mark streams exhausted with uncollected entries.
+    progress=dict(resumed.get('streams',{})) if resumed.get('cursor_version')==GITHUB_CURSOR_VERSION else {}
+    batch.cursor={'repository_id':repository_id,'cursor_version':GITHUB_CURSOR_VERSION,'streams':progress,'complete':False}
     include=config['include'] or ['readme','commits','releases','issues','pull_requests','comments']
     if 'comments' in include:include=[*include,'review_comments']
     try:
         for kind in include:
             if kind in progress and progress[kind] is None:continue
             if kind in ('readme','docs'):
+                inventory_complete=True
                 if kind=='readme': paths=[base+'/readme']
                 else:
                     paths=[];pending=[('docs',0)];directories=0
@@ -311,15 +316,22 @@ def github(config, *, github, cursor=None, private_authorization_ref='', **_):
                             path=row.get('path','')
                             if not path.startswith('docs/') or any(v in ('.','..') for v in Path(path).parts):raise C0Error('invalid_github_document_path')
                             if row.get('type')=='dir':
-                                if depth>=config['max_depth']:batch.partial('github_document_depth_limit')
+                                if depth>=config['max_depth']:
+                                    batch.partial('github_document_depth_limit')
+                                    inventory_complete=False
                                 else:pending.append((path,depth+1))
                             elif row.get('type')=='file' and Path(path).suffix.lower() in TEXT:paths.append(base+'/contents/'+path)
                 position=progress.get(kind) or {'index':0}
                 index=position.get('index',0)
                 if type(index) is not int or not 0<=index<=10000:raise C0Error('invalid_github_document_cursor')
+                checkpoint={}
+                if kind=='docs':
+                    inventory_hash=sha(paths)
+                    if position.get('inventory_hash')!=inventory_hash:index=0
+                    checkpoint['inventory_hash']=inventory_hash
                 for number,path in enumerate(paths):
                     if number<index:continue
-                    progress[kind]={'index':number}
+                    progress[kind]={**checkpoint,'index':number}
                     if len(batch.items)>=config['max_items']:return batch.partial('source_item_limit')
                     document,_=github.get(path)
                     try:content=base64.b64decode(document['content'].replace('\n',''),validate=True);content.decode('utf-8')
@@ -328,8 +340,8 @@ def github(config, *, github, cursor=None, private_authorization_ref='', **_):
                     batch.add(Item(config['id'],repository_id+':document:'+document['path'],document['path'],content,
                         'text/markdown',document.get('html_url',''),document.get('html_url',''),
                         provenance={'source_type':'github_document','repository_id':repository_id,'blob_sha':document['sha'],**visibility}))
-                    progress[kind]={'index':number+1}
-                progress[kind]=None
+                    progress[kind]={**checkpoint,'index':number+1}
+                progress[kind]=None if inventory_complete else {**checkpoint,'index':len(paths)}
                 continue
             endpoint={'commits':'commits','releases':'releases','issues':'issues','pull_requests':'pulls','comments':'issues/comments','review_comments':'pulls/comments'}[kind]
             position=progress.get(kind) or {'url':base+'/'+endpoint+'?per_page=100','index':0}
@@ -357,14 +369,19 @@ def github(config, *, github, cursor=None, private_authorization_ref='', **_):
                     if len(batch.items)>=config['max_items']: return batch.partial('source_item_limit')
                     external=repository_id+':'+kind+':'+str(row.get('id') or row.get('sha'))
                     body=json.dumps(row,ensure_ascii=False,sort_keys=True,indent=2).encode()
-                    if len(body)>config['max_bytes']: batch.partial('source_content_too_large');continue
+                    if len(body)>config['max_bytes']:
+                        batch.partial('source_content_too_large')
+                        break
                     published=row.get('published_at') or row.get('created_at') or row.get('commit',{}).get('author',{}).get('date','')
                     batch.add(Item(config['id'],external,str(row.get('title') or row.get('name') or row.get('sha') or external),body,
                         'text/plain',row.get('html_url',''),row.get('html_url',''),source_date(published),source_date(row.get('updated_at','')),
                         provenance={'source_type':'github_'+kind,'repository_id':repository_id,**visibility}))
                     progress[kind]={'url':path,'index':index+1}
-                path=following;start=0
-                progress[kind]={'url':path,'index':0} if path else None
+                else:
+                    path=following;start=0
+                    progress[kind]={'url':path,'index':0} if path else None
+                    continue
+                break
             if path is None:progress[kind]=None
     except GitHubError as error:
         if error.retry_at:
@@ -388,10 +405,20 @@ def c0_space(config, *, source_client, cursor=None, **_):
     phases=config['include'] or ['wiki','sources'];typed=any(value.startswith('objects:') for value in phases)
     progress=dict(cursor) if cursor and cursor.get('complete') is False else {'phase':phases[0],'offset':0,'after':(cursor or {}).get('after',0),'complete':False}
     if typed:progress.setdefault('object_after',(cursor or {}).get('object_after',0))
-    if (set(progress)-{'phase','offset','after','boundary','complete','feed_incomplete','object_after','object_boundary','object_feed_incomplete'} or progress.get('phase') not in phases
+    if (set(progress)-{'phase','offset','anchor','after','boundary','complete','feed_incomplete','object_after','object_boundary','object_feed_incomplete'} or progress.get('phase') not in phases
             or type(progress.get('offset')) is not int or not 0<=progress['offset']<=10000
             or type(progress.get('after')) is not int or progress['after']<0
             or typed and (type(progress['object_after']) is not int or progress['object_after']<0)):raise C0Error('invalid_c0_source_cursor')
+    if 'anchor' in progress:
+        anchor=progress['anchor']
+        if (type(anchor) is not dict or set(anchor)!={'id','offset'}
+                or type(anchor['id']) is not str or not 1<=len(anchor['id'])<=128
+                or type(anchor['offset']) is not int or not 0<=progress['offset']-anchor['offset']<=1
+                or anchor['offset']<0):
+            raise C0Error('invalid_c0_source_cursor')
+    else:
+        # Legacy cursors cannot prove that the row at their saved offset stayed put.
+        progress['offset']=0
     batch.cursor=progress
     try:
         if any(value in ('wiki','sources') for value in phases) and 'boundary' not in progress:
@@ -406,11 +433,26 @@ def c0_space(config, *, source_client, cursor=None, **_):
             progress['phase']=phase
             spec=call('object_types_get',type_name=phase.split(':',1)[1]) if phase.startswith('objects:') else None
             if spec and spec['name']!=phase.split(':',1)[1]:raise C0Error('source_object_type_mismatch')
+            anchor=progress.get('anchor')
             while True:
-                offset=progress['offset'];size=min(100,config['max_items'])
-                response=(call('objects_list',type_name=spec['name'],limit=size,offset=offset)['objects'] if spec else
-                    call('wiki_pages_list' if phase=='wiki' else 'sources_list',limit=size,offset=offset)['pages' if phase=='wiki' else 'sources'])
-                for page in response:
+                offset=progress['offset']
+                start=anchor['offset'] if anchor else offset
+                overlap=offset-start
+                size=min(100,config['max_items']+overlap)
+                response=(call('objects_list',type_name=spec['name'],limit=size,offset=start)['objects'] if spec else
+                    call('wiki_pages_list' if phase=='wiki' else 'sources_list',limit=size,offset=start)['pages' if phase=='wiki' else 'sources'])
+                if anchor:
+                    expected_id=anchor['id']
+                    anchor=None
+                    if not response or response[0]['id']!=expected_id:
+                        # An archived or reordered row invalidates the offset, not the feed boundary.
+                        progress.pop('anchor')
+                        progress['offset']=0
+                        continue
+                for page in response[overlap:]:
+                    # Bind retries to the pending row, or to the previous row if
+                    # the request budget expires between pages.
+                    progress['anchor']={'id':page['id'],'offset':progress['offset']}
                     if len(batch.items)>=config['max_items']:return batch.partial('source_item_limit')
                     if spec:
                         saved=call('objects_get',object_id=page['id'])
@@ -423,7 +465,9 @@ def c0_space(config, *, source_client, cursor=None, **_):
                                 'revision':saved['revision'],'c0_created_at':saved['created_at'],'c0_updated_at':saved['updated_at']}))
                     elif phase=='wiki':
                         saved=call('wiki_pages_get',page_id=page['id'],revision=page['revision'])['content']
-                        batch.add(Item(config['id'],'wiki:'+page['id'],saved['title'],saved['body'].encode(),'text/markdown',
+                        content=saved['body'].encode()
+                        if len(content)>config['max_bytes']:return batch.partial('source_content_too_large')
+                        batch.add(Item(config['id'],'wiki:'+page['id'],saved['title'],content,'text/markdown',
                             provenance={'source_type':'c0_space','space_id':source_client.space_id,'page_id':page['id'],
                                 'revision':saved['number'],'content_hash':saved['content_hash']}))
                     elif not page['deleted']:
@@ -432,12 +476,15 @@ def c0_space(config, *, source_client, cursor=None, **_):
                             version=versions[0]
                             if version['state']!='ready':return batch.partial('source_extraction_not_ready')
                             saved=call('documents_get',version_id=version['id'])
-                            batch.add(Item(config['id'],'source:'+page['id'],page['title'],saved['body'].encode(),
+                            content=saved['body'].encode()
+                            if len(content)>config['max_bytes']:return batch.partial('source_content_too_large')
+                            batch.add(Item(config['id'],'source:'+page['id'],page['title'],content,
                                 provenance={'source_type':'c0_space','space_id':source_client.space_id,'source_id':page['id'],
                                     'version_id':version['id'],'source_hash':version['content_hash'],'document_id':saved['id']}))
                     progress['offset']+=1
                 if len(response)<size:break
             progress['offset']=0
+            progress.pop('anchor',None)
         progress.update(complete=batch.status=='complete',after=progress.get('boundary',progress['after']))
         progress.pop('boundary',None)
         if typed:progress['object_after']=progress.pop('object_boundary',progress['object_after'])

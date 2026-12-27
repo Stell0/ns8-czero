@@ -154,6 +154,12 @@ reconciliation is outside the website milestone.
 Remote missing/denied/invalid pages, incomplete pagination and rate limits are
 partial/blocked observations. Resume does not assert a source was searched or
 fully audited merely because its existing content was already saved.
+GitHub keeps depth-limited documentation and oversized rows pending across
+resumes. Older incomplete GitHub cursors replay once from the start, using
+cached pages and verified receipts. C0-space subscriptions apply the configured
+byte limit to UTF-8 Wiki and extracted source bodies before advancing progress.
+Local readers open leaf descriptors in nonblocking mode before checking that
+the opened input is a regular file.
 
 Local tests exercise synthetic adapters and actual signed HTTP/OAuth/SDK/Core/
 PostgreSQL text/PDF publication, uncertain-response reconciliation, expired-version
@@ -198,8 +204,10 @@ in its destination. Public-only behavior remains the default.
 `c0_space.include` accepts `wiki`, `sources` and explicitly selected
 `objects:<registered-type-name>`. Schema and record revisions are preserved as
 source content/provenance. Knowledge and object change cursors remain separate;
-bounded partial inventories resume without treating an incomplete scan as a
-successful cursor. The worker selects the source with its own current Read
+bounded partial inventories bind their resume position to a source row. If that
+row has moved or the saved position has no row identity, the collector rescans
+the affected inventory without advancing the verified feed cursor. The worker
+selects the source with its own current Read
 authorization on every refresh. Destination approval does not grant source
 access. No graph traversal or implicit cross-space permission is introduced.
 Tests include a third protected space containing synthetic GitHub knowledge,
