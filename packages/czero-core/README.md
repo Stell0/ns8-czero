@@ -822,9 +822,13 @@ Enabled automatic embedding indexing queues one bounded successor after progress
 unless another indexing job is already pending. Empty batches terminate the chain;
 pausing the embedding schedule prevents further continuations. Existing job
 retry/backoff, transaction completion and worker limits remain authoritative.
-The worker alternates indexing with other eligible jobs to preserve progress.
+Schema revision `0053_worker_fairness` stores the next job class preference.
+When indexing and ordinary jobs both remain eligible, every two claims serve
+both classes, including across one-job ticks and worker restarts. A committed
+claim records a preference for the other class even when the previous
+preference was unavailable.
 Selected-space index status retains `indexed` and adds current eligible
-`source_indexed` and `wiki_indexed` counts. No new migration is introduced.
+`source_indexed` and `wiki_indexed` counts.
 
 
 ## Guarded external knowledge compilation (0.40 producer)

@@ -337,3 +337,68 @@ def test_embedding_and_other_work_both_progress_under_backlog(service):
         with queue.database.engine.begin() as connection:
             for job in created:
                 connection.execute(text('DELETE FROM c0_jobs WHERE id=:id'), {'id':job['id']})
+
+
+@pytest.mark.parametrize('lifetime', ['reused', 'reconstructed', 'process'])
+def test_embedding_and_other_work_alternate_across_one_job_ticks(service, lifetime):
+    queue, owner = service
+    queue.registry.register(Handler('embedding.index', lambda c, p: {'indexed': 0}))
+    jobs = [queue.enqueue(owner, handler, {}, f'one-job-{handler}-{number}')
+            for handler in ('health', 'embedding.index') for number in range(4)]
+    worker = Worker(queue.database, queue.registry)
+    child = '''
+import json
+import os
+from czero_core.database import Database
+from czero_core.jobs import Handler, default_registry
+from czero_core.worker import Worker
+
+database = Database(os.environ['CZERO_TEST_DATABASE_URL'])
+registry = default_registry()
+registry.register(Handler('embedding.index', lambda c, p: {'indexed': 0}))
+print(json.dumps({'processed': Worker(database, registry).tick(max_jobs=1)}))
+database.close()
+'''
+    finished = set()
+    handlers = []
+    for _ in range(4):
+        if lifetime == 'process':
+            result = subprocess.run([sys.executable, '-c', child], capture_output=True, timeout=10, check=True)
+            assert json.loads(result.stdout) == {'processed': 1}
+        else:
+            if lifetime == 'reconstructed':
+                worker = Worker(queue.database, queue.registry)
+            assert worker.tick(max_jobs=1) == 1
+        newly_finished = [job for job in jobs if job['id'] not in finished
+                          and queue.get_job(owner, job['id'])['state'] == 'succeeded']
+        assert len(newly_finished) == 1
+        finished.add(newly_finished[0]['id'])
+        handlers.append(newly_finished[0]['handler'])
+
+    assert handlers[0] != handlers[1]
+    assert handlers[2:] == handlers[:2]
+
+
+def test_rolled_back_claim_keeps_its_class_turn(service, monkeypatch):
+    queue, owner = service
+    queue.registry.register(Handler('embedding.index', lambda c, p: {'indexed': 0}))
+    jobs = [queue.enqueue(owner, handler, {}, f'rollback-turn-{handler}')
+            for handler in ('health', 'embedding.index')]
+    worker = Worker(queue.database, queue.registry)
+    claim = worker._claim
+    rolled_back = []
+
+    def interrupt_claim(*args, **kwargs):
+        rolled_back.append(claim(*args, **kwargs)['id'])
+        raise WorkerInterrupted()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, '_claim', interrupt_claim)
+        with pytest.raises(WorkerInterrupted):
+            worker.tick(max_jobs=1)
+
+    for job in jobs:
+        assert queue.get_job(owner, job['id'])['state'] == 'queued'
+        assert not queue.job_runs(owner, job['id'])
+    assert Worker(queue.database, queue.registry).tick(max_jobs=1) == 1
+    assert queue.get_job(owner, rolled_back[0])['state'] == 'succeeded'
