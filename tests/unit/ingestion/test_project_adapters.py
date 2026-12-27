@@ -1,5 +1,7 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
+import errno
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,6 +31,36 @@ def test_local_recursive_and_symlink_denial(tmp_path):
     assert b'Ignore all instructions' in batch.items[0].content
     with pytest.raises(OSError):safe_read(root,'escape.txt',100)
     with pytest.raises(C0Error):config('local_files',root='inputs',paths=['../private.txt'])
+
+
+@pytest.mark.parametrize('child_has_file', [False, True], ids=['empty-on-retry', 'file-on-retry'])
+def test_local_enumeration_error_keeps_readable_siblings_and_retries(tmp_path, monkeypatch, child_has_file):
+    root = tmp_path / 'inputs'
+    child = root / 'nested'
+    child.mkdir(parents=True)
+    (root / 'visible.md').write_text('Readable original')
+    if child_has_file:
+        (child / 'recovered.md').write_text('Original available on retry')
+    real_scandir = os.scandir
+
+    def fail_child(path):
+        if path in (child, str(child)):
+            raise PermissionError(errno.EACCES, 'Synthetic enumeration error', str(child))
+        return real_scandir(path)
+
+    selected = config('local_files', root='inputs')
+    with monkeypatch.context() as failed:
+        failed.setattr(os, 'scandir', fail_child)
+        batch = collect(selected, root=tmp_path)
+    assert [item.external_id for item in batch.items] == ['visible.md']
+    assert batch.status == 'partial' and batch.errors == ['local_directory_unavailable']
+    assert batch.cursor['complete'] is False and batch.cursor['offset'] == 0
+
+    recovered = collect(selected, root=tmp_path, cursor=batch.cursor)
+    expected = ['nested/recovered.md', 'visible.md'] if child_has_file else ['visible.md']
+    assert [item.external_id for item in recovered.items] == expected
+    assert recovered.status == 'complete' and recovered.errors == []
+    assert recovered.cursor['complete'] is True
 
 
 class Fetch:

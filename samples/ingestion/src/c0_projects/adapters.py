@@ -53,13 +53,17 @@ def local_files(config, *, root, cursor=None, inventory_namespace=None, **_):
     base=base.resolve(); batch=Batch(); visited=0
     selections=config.get('paths') or ['']
     candidates=set()
+
+    def enumeration_failed(_error):
+        batch.partial('local_directory_unavailable')
+
     for selected in selections:
         path=base/selected
         if not path.resolve().is_relative_to(base) or path.is_symlink():
             raise C0Error('unsafe_local_selection')
         if path.is_file(): candidates.add(path.relative_to(base).as_posix()); continue
         if not path.is_dir(): batch.partial('selected_path_missing'); continue
-        for directory, dirs, files in os.walk(path,followlinks=False):
+        for directory, dirs, files in os.walk(path,onerror=enumeration_failed,followlinks=False):
             visited+=1
             if visited>10000:
                 return batch.partial('local_inventory_limit')

@@ -495,6 +495,56 @@ def test_private_cli_dry_run_resume_status_and_verify_use_actual_c0(sample_conne
     finally:client.close()
 
 
+def test_cli_local_enumeration_error_preserves_successful_coverage(sample_connection, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from c0_projects import cli
+
+    config, _ = sample_connection
+    client, definition = setup(config)
+    job = tmp_path / 'job'
+    job.mkdir(mode=0o700)
+    (job / 'config').mkdir(mode=0o700)
+    (job / '.env').write_text('C0_FIXTURE=synthetic\n')
+    (job / '.env').chmod(0o600)
+    child = job / 'inputs' / 'nested'
+    child.mkdir(parents=True)
+    (job / 'inputs' / 'visible.md').write_text('Readable original')
+    (child / 'hidden.md').write_text('Original in the nested directory')
+    path = job / 'config' / 'project.json'
+    path.write_text(json.dumps({'schema_version': 1, 'server_url': config['url'],
+                                'project_space_id': config['space_id'], 'sources': [definition]}))
+    monkeypatch.setattr(cli, 'connection_settings', lambda _: config)
+    args = SimpleNamespace(group='sources', operation='sync', config=path, job=job,
+                           dry_run=False, apply=True, authorization_ref=None)
+    real_scandir = os.scandir
+
+    def fail_child(path):
+        if path in (child, str(child)):
+            raise PermissionError('Synthetic child enumeration error')
+        return real_scandir(path)
+
+    try:
+        saved, code = cli.run(args)
+        assert code == 0 and saved['verified'] == 2
+        before, = client.call('project_records_list', kind='connector_sync_v1')['objects']
+        assert before['data']['status'] == 'complete' and before['data']['last_success_at']
+        with monkeypatch.context() as failed:
+            failed.setattr(os, 'scandir', fail_child)
+            partial, code = cli.run(args)
+        assert code == 2 and partial['status'] == 'PARTIAL' and partial['verified'] == 1
+        after, = client.call('project_records_list', kind='connector_sync_v1')['objects']
+        coverage = after['data']
+        assert coverage['status'] == 'partial' and coverage['last_error'] == 'local_directory_unavailable'
+        assert coverage['remote_cursor'] == before['data']['remote_cursor']
+        assert coverage['last_success_at'] == before['data']['last_success_at']
+        assert coverage['attempt_count'] == 1 and coverage['retry_after']
+        retry = json.loads(coverage['progress_cursor'])
+        assert retry['complete'] is False and retry['offset'] == 0
+        assert len(client.call('project_records_list', kind='source_snapshot_v1')['objects']) == 2
+    finally:
+        client.close()
+
+
 def test_c0_space_source_uses_explicit_authorized_space_and_immutable_revision(sample_connection,knowledge_http,tmp_path):
     from c0_projects.adapters import collect
     config,_=sample_connection;client,definition=setup(config)

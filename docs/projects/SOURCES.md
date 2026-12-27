@@ -97,6 +97,9 @@ depth four, 30 seconds/request. A collected connector batch is at most32 MiB;
 a saved scan is at most64 MiB. XML is at most2 MiB and rejects DTD/entities.
 Local inventories are bounded at10000 entries; publication inventory lookups
 at10000 records. Limit hits are explicit partial coverage, never silent success.
+If a local directory cannot be enumerated, the connector reports partial
+coverage with `local_directory_unavailable` and keeps readable items available
+for publication. A later scan can retry the directory.
 Raising an authorized bound or narrowing a selection may be necessary for a
 large inventory; this is not an unrestricted website crawler. Feed/sitemap
 polls retain a hash-bound inventory offset for partial recovery and rescan the
