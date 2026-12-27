@@ -13,7 +13,7 @@ ROUTES = frozenset({
     '/auth/sign-in', '/auth/login', '/auth/callback', '/auth/logout', '/oauth/authorize',
     '/oauth/consent', '/oauth/consent/request', '/oauth/consent/background', '/oauth/token',
     '/oauth/revoke', '/oauth/connect', '/oauth/connect/request', '/oauth/connect/approve',
-    '/oauth/connect/review', '/oauth/connect/continue', '/mcp',
+    '/oauth/connect/review', '/oauth/connect/preview', '/oauth/connect/continue', '/mcp',
 })
 REASONS = frozenset({
     'callback_rejected', 'provider_unavailable', 'provider_rejected', 'session_expired', 'csrf_rejected',

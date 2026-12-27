@@ -6,6 +6,7 @@ import os
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from sqlalchemy import text
 
 from test_cimd_http import cimd_http, certificates, Harness, URL, document
 from test_auth_http import application
@@ -75,4 +76,75 @@ def test_native_reader_approval_consent_reconnect_and_exact_token_callback(cimd_
                     saved = registry.clients._lookup(URL)
                     assert saved['redirect_uris'] == [registered] and saved['allowed_scopes'] == ['c0:read']
                     assert (await user.get('/api/v1/me')).json()['role'] == 'reader'
+    asyncio.run(check())
+
+
+def test_native_preview_requires_the_bound_administrator_and_rechecks_at_approval(
+        cimd_http, monkeypatch, certificates):
+    async def check():
+        app, _, registry = cimd_http
+        registry.access.admit_readers = True
+        registered = 'http://127.0.0.1/callback'
+        callback = 'http://127.0.0.1:53123/callback'
+        path = '/oauth/connect/preview'
+        async with Harness(monkeypatch, certificates) as harness:
+            harness.body = document(redirect_uris=[registered])
+            app.state.cimd.fetcher = harness.fetcher
+            async with browser(app) as admin, browser(app) as reader:
+                admin_profile = await signin(admin)
+                reader_profile = await signin(reader, code='unit-only-forbidden-code')
+                raw, _ = parameters(redirect_uri=callback, scope='c0:write')
+                assert (await admin.get('/oauth/authorize', params=raw)).status_code == 302
+                handoff = await admin.post('/oauth/connect/request', json={}, headers=headers(admin_profile))
+                assert handoff.status_code == 200 and handoff.json()['callback'] == callback
+
+                assert (await admin.post(path, json={})).status_code == 403
+                assert (await reader.post(admin.form_url(path), json={}, headers=headers(reader_profile))).status_code == 410
+                reader_raw, _ = parameters(redirect_uri=callback, scope='c0:write')
+                assert (await reader.get('/oauth/authorize', params=reader_raw)).status_code == 302
+                assert (await reader.post(path, json={}, headers=headers(reader_profile))).status_code == 403
+                assert not harness.requests
+
+                preview = await admin.post(path, json={}, headers=headers(admin_profile))
+                assert preview.status_code == 200 and preview.headers['cache-control'] == 'no-store'
+                reviewed = preview.json()
+                assert reviewed['callback'] == callback and reviewed['review_id'] == handoff.json()['review_id']
+                assert reviewed['descriptor']['redirect_uris'] == [registered]
+                assert registry.clients._lookup(URL) is None
+
+                harness.body = document(redirect_uris=['http://127.0.0.1/other'])
+                denied = await admin.post('/oauth/connect/approve', json={
+                    'metadata_digest': reviewed['metadata_digest'], 'review_id': reviewed['review_id'],
+                    'scopes': ['c0:write'],
+                }, headers=headers(admin_profile))
+                assert denied.status_code == 410 and registry.clients._lookup(URL) is None
+    asyncio.run(check())
+
+
+def test_native_preview_drops_metadata_if_the_handoff_expires_during_io(cimd_http, monkeypatch, certificates):
+    async def check():
+        app, _, registry = cimd_http
+        async with Harness(monkeypatch, certificates) as harness:
+            harness.body = document(redirect_uris=['http://127.0.0.1/callback'])
+            app.state.cimd.fetcher = harness.fetcher
+            async with browser(app) as admin:
+                profile = await signin(admin)
+                raw, _ = parameters(redirect_uri='http://127.0.0.1:53123/callback', scope='c0:write')
+                assert (await admin.get('/oauth/authorize', params=raw)).status_code == 302
+                assert (await admin.post('/oauth/connect/request', json={}, headers=headers(profile))).status_code == 200
+                preview = app.state.cimd.preview
+
+                async def expire_handoff(*args):
+                    result = await preview(*args)
+                    with registry.access.database.engine.begin() as connection:
+                        connection.execute(text('''UPDATE c0_client_onboarding
+                            SET expires_at=now()-interval '1 second' WHERE issuer=:issuer'''),
+                            {'issuer': registry.access.issuer})
+                    return result
+
+                monkeypatch.setattr(app.state.cimd, 'preview', expire_handoff)
+                response = await admin.post('/oauth/connect/preview', json={}, headers=headers(profile))
+                assert response.status_code == 410 and response.headers['cache-control'] == 'no-store'
+                assert response.json() == {'detail': 'connection_request_unavailable'}
+                assert len(harness.requests) == 1 and registry.clients._lookup(URL) is None
     asyncio.run(check())
