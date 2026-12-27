@@ -100,6 +100,8 @@ at10000 records. Limit hits are explicit partial coverage, never silent success.
 If a local directory cannot be enumerated, the connector reports partial
 coverage with `local_directory_unavailable` and keeps readable items available
 for publication. A later scan can retry the directory.
+An older plain local-file cursor restarts its inventory once to recheck skipped
+files after upgrade. Relative-path source IDs remain stable.
 Raising an authorized bound or narrowing a selection may be necessary for a
 large inventory; this is not an unrestricted website crawler. Feed/sitemap
 polls retain a hash-bound inventory offset for partial recovery and rescan the

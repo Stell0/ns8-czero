@@ -77,7 +77,11 @@ def local_files(config, *, root, cursor=None, inventory_namespace=None, **_):
                 candidates.add(relative)
     inventory=sorted(candidates)
     from .model import sha
-    identity=sha(inventory if inventory_namespace is None else [inventory_namespace,inventory])
+    if inventory_namespace is None:
+        # Older plain-file cursors can skip files that failed in an earlier page.
+        identity = sha(['local_files', 1, inventory])
+    else:
+        identity = sha([inventory_namespace, inventory])
     position=cursor.get('offset',0) if cursor and cursor.get('inventory_hash')==identity and not cursor.get('complete') else 0
     if type(position) is not int or not 0<=position<=len(inventory):raise C0Error('invalid_local_cursor')
     batch.cursor={'inventory_hash':identity,'offset':position,'complete':False}
