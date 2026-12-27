@@ -160,7 +160,9 @@
     "unavailable": "The original file is unavailable.",
     "replacement": "A replacement is processing. The published document stays available until validation completes.",
     "citationId": "Citation ID",
-    "contentHash": "Content hash"
+    "contentHash": "Content hash",
+    "directorySliceUnavailable": "Could not load more Wiki pages.",
+    "retryDirectorySlice": "Retry loading pages"
   },
   "sources": {
     "reconciliation": {

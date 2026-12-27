@@ -7,12 +7,15 @@ import { knowledge, type Page, type PageSummary } from '../api/knowledge'
 import { ApiError, apiURL, request } from '../api/client'
 import { useResource } from '../api/queries'
 import ResourceState from '../components/ResourceState.vue'
+import ErrorNotice from '../components/ErrorNotice.vue'
 import DocumentReader from '../components/DocumentReader.vue'
 import KnowledgeTree from '../components/KnowledgeTree.vue'
 const { t } = useI18n(),
   route = useRoute(),
   router = useRouter()
 const id = computed(() => String(route.params.id || ''))
+const pageSize = 100
+const maxOffset = 100000
 const offset = ref(0),
   earlier = ref<PageSummary[]>([])
 const list = useResource(
@@ -88,22 +91,50 @@ const pages = computed(() => [
     ]),
   ).values(),
 ])
+const loadingMore = computed(
+  () => earlier.value.length > 0 && list.asyncStatus.value === 'loading',
+)
+const canLoadMore = computed(
+  () =>
+    offset.value + pageSize <= maxOffset &&
+    list.data.value?.pages.length === pageSize &&
+    list.asyncStatus.value !== 'loading',
+)
 function more() {
+  if (!canLoadMore.value) return
   earlier.value.push(...(list.data.value?.pages || []))
-  offset.value += 100
+  offset.value += pageSize
+}
+function retryMore() {
+  if (list.error.value && !loadingMore.value) void list.refetch()
 }
 </script>
 <template>
   <div class="space-y-6">
     <ResourceState
       v-if="!id"
-      :error="list.error.value"
-      :loading="list.isPending.value"
+      :error="earlier.length ? undefined : list.error.value"
+      :loading="!earlier.length && list.isPending.value"
     >
+      <template v-if="earlier.length && list.error.value">
+        <ErrorNotice
+          :error="list.error.value"
+          title-key="reader.directorySliceUnavailable"
+        />
+        <NeButton
+          kind="secondary"
+          :loading="loadingMore"
+          :disabled="loadingMore"
+          @click="retryMore"
+          >{{ t('reader.retryDirectorySlice') }}</NeButton
+        >
+      </template>
       <KnowledgeTree :pages="pages" />
       <NeButton
-        v-if="list.data.value?.pages.length === 100"
+        v-if="!list.error.value && (canLoadMore || loadingMore)"
         kind="secondary"
+        :loading="loadingMore"
+        :disabled="loadingMore"
         @click="more"
         >{{ t('common.more') }}</NeButton
       >
