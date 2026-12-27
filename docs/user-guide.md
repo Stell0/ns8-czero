@@ -1,24 +1,44 @@
 # Using C0 knowledge
 
+Use C0 to look up knowledge in your team's space, follow a citation to its
+source, or add material your team can use later.
+
 ## Your account and space
 
-Open the instance URL provided by your administrator and sign in with your domain account. The C0 application account is separate from NS8 cluster administration. A new verified account receives Reader access to Shared. If access is denied, ask the C0 owner/Admin to check Workspace access for an explicit block or retained earlier denial; repeat login after a role change. Approval of a ChatGPT connection does not grant membership.
+1. Open the C0 address your administrator gave you and sign in with your domain
+   account. This is your C0 account. NS8 cluster administration has a separate sign-in.
+2. Use the space picker to choose where to work. **Shared** is the common space.
+   Your team may also use spaces that are either open to all signed-in users or
+   limited to selected people.
+3. If you cannot open the intended space, ask your C0 administrator to check your
+   account and space permissions. Sign in again after a role change.
 
-Use the space picker to choose the intended knowledge space. Shared is the legacy common space. A space can allow all signed-in users to read or restrict access to selected people. Individual grants are capped by your workspace role. Workspace Admins can access all spaces. A failed or revoked selection is not permission to switch to Shared. Check the account and space again when changing connections.
+New verified accounts start with Reader access to Shared. Your workspace role
+sets the highest access a space can give you. Admins can access all spaces.
 
-| Role | Typical access |
+| Role | What you can do |
 | --- | --- |
-| Reader | Read authorized articles, sources, citations and records |
-| Editor | Read and maintain content in spaces where effective access permits editing |
-| Admin | Manage membership, spaces, client approvals, record schemas, jobs and schedules |
+| Reader | Read articles, sources, citations and records you can access |
+| Editor | Add or maintain content where you have write access |
+| Admin | Manage members, spaces, connected apps, schemas, jobs and schedules |
 
-OAuth consent adds another bound: Editor membership alone does not authorize a ChatGPT write with only read consent.
+A connected assistant also needs your consent for the actions it will take.
+For example, it needs Write consent to edit a page even when you are an Editor.
 
 ## Read articles and original evidence
 
-Knowledge pages are readers. Search for a topic or browse the article tree. Stable article/document links open current content. Exact citations bind to a specific generation and passage; after replacement they explicitly report unavailable/superseded evidence. A separately labelled current-document link may help, but does not recover the original evidence. There is no content history or rollback selector.
+Search for a topic from **Home** or open **Wiki** to browse the article tree.
+Follow a citation to see the passage behind a claim. Use **Sources** to open
+the complete document and see where it came from.
 
-Sources shows complete current documents and extracted text. Superseded automatic bodies, originals and derivatives are removed; authored quotations remain and expired evidence is marked stale. A pending extraction is not yet usable evidence. Missing applicability or verification means unknown. A saved article, a confident answer or a successful write does not establish that a procedure was independently verified.
+Article and document links open the current version. An exact citation points
+to a particular version and passage. If the document has been replaced, C0 marks
+that citation as superseded and may offer a separate link to the current
+document. Review the new passage before using it as evidence.
+
+Wait for extraction to finish before citing a new upload. A saved article may
+still need verification. Check its sources and any notes about which versions or
+situations it applies to.
 
 ## Search and maintain an LLM Wiki
 

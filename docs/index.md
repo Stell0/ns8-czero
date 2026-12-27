@@ -1,31 +1,55 @@
+---
+slug: /
+---
+
 # C0 documentation
 
-C0 (CZero) is a self-hosted knowledge service and Agentic RAG platform. Bring Your Own Agent (BYOA): C0 stores knowledge and enforces access; your external agent reasons, retrieves and makes authorized changes.
+C0 is a shared place for your team's Wiki, source documents and structured
+records. You can read and search that knowledge in your browser, or connect an
+AI assistant that can look up sources and cite them. Your organization controls
+who can read, edit and manage each space.
 
-| I want to… | Read |
+## Start with your goal
+
+| If you want to… | Start here |
 | --- | --- |
-| Understand the product | [README](../README.md) |
-| Connect ChatGPT, Claude, Grok or Gemini | [Assistant setup and first cited read](byoa.md) |
-| Create a Wiki and understand when it changes | [LLM Wiki](llm-wiki.md) |
-| Arrange daily/weekly external maintenance | [Scheduling, verification and prompts](wiki-maintenance.md) |
-| Read knowledge or upload sources | [User guide](user-guide.md), [complete documents](full-documents.md) |
-| Install or operate an instance | [Administration](administration.md), [candidate selection](installation-candidate.md) |
-| Manage people, applications and spaces | [Workspace access](workspace-access.md), [register a public OAuth client](workspace-access.md#register-a-public-oauth-client) |
-| Connect an automation | [Create and verify an API key](api-keys.md), [REST and MCP reference](reference.md) |
-| Host an application on C0 | [Custom application hosting](custom-applications.md) |
-| Understand storage, ingestion and retrieval | [Architecture](architecture.md), [retrieval behavior and measurements](retrieval-benchmark.md) |
-| Collect source data | [Ingestion samples](../samples/ingestion/README.md), [website recipe](../samples/ingestion/examples/website/README.md) |
-| Configure protected research workflows | [Projects](projects/PROJECTS.md), [monitoring](projects/MONITORING.md), [reports](projects/REPORTING.md) |
-| Operate or recover bounded compilation | [Compiler operations](knowledge-compilation/OPERATIONS.md), [external runner](../samples/ingestion/examples/compiler/README.md) |
-| Extend C0 or maintain a fork | [Development and contributing](development.md), [coding-agent instructions](../AGENTS.md) |
-| Evaluate tools or retrieval | [Tool evaluations](tool-evaluations.md), [controlled Agentic RAG experiments](agentic-retrieval.md), [BEIR runner](../benchmarks/retrieval/README.md) |
-| Check remaining release gates | [Release readiness](release-readiness.md), [compiler quality results](knowledge-compilation/RESULTS.md) |
-| Inspect the documentation audit | [Feature evidence, discrepancies and diagram review](documentation-review.md) |
+| Find an answer, read the source or upload a file | [Use C0 knowledge](user-guide.md) |
+| Connect ChatGPT, Claude, Grok, Gemini or Codex | [Connect an AI assistant](byoa.md) |
+| Turn source material into an evolving team Wiki | [Create an LLM Wiki](llm-wiki.md) |
+| Install C0 or maintain an existing instance | [Administer an instance](administration.md) |
+| Invite people or control what apps can access | [Manage workspace access](workspace-access.md) |
+| Track research and produce evidence-backed reports | [Run a protected research project](projects/PROJECTS.md) |
+| Build an integration or fork the application | [Develop with C0](development.md) and [REST and MCP reference](reference.md) |
 
-## Implementation and acceptance records
+## Use an existing workspace
 
-[PLAN](../PLAN.md#roadmap) records current priorities and exact source/image acceptance. [CI policy](ci-policy.md) defines required validation. An accepted source, a published Core artifact and an installed runtime are separate states.
+1. Open the C0 address your administrator gave you and sign in.
+2. Select your team's space. Open **Wiki** for articles or **Sources** for
+   original documents.
+3. Search for a topic and open the source behind a result. When a citation is
+   available, it takes you to the evidence used for the answer.
+4. To ask questions in your own assistant, open **Use with AI** and follow the
+   setup steps for that assistant.
 
-The [Vue website contract](vue-website.md), [extraction milestone records](ingestion-pipeline/PLAN.md), [compiler milestone records](knowledge-compilation/PLAN.md) and [WikiPlant audit](projects/WIKIPLANT_COMPATIBILITY.md) retain generation-specific design and evidence. Use the guides above for current setup. Milestone plans are not assertions that every planned capability is released or enabled. [Historical evidence](history/PLAN.md) remains available with its original identities and limitations.
+C0 keeps the knowledge and checks access. Your assistant decides how to research
+a question and explain what it found. You can use browser search without
+connecting an assistant.
 
-- [Secure cross-space reference contract](cross-space-references-plan.md)
+## Choose a next step
+
+- [Read a complete source](full-documents.md) and understand why an old citation
+  can expire.
+- [Keep sources up to date](automatic-sources.md) from a website, a public GitHub
+  repository or a Google Drive folder you own.
+- [Schedule Wiki maintenance](wiki-maintenance.md) with an external assistant and scheduler.
+- [Use an API key](api-keys.md) for your own scripts and automations.
+- [Host a trusted application](custom-applications.md) on your C0 installation.
+
+## Plans and release records
+
+The [roadmap](../PLAN.md#roadmap) tracks current priorities and records which
+versions were verified and installed. Use the
+[installation candidate guide](installation-candidate.md) to choose an image.
+The sidebar's **Plans and historical records** section contains milestone
+designs, measurements and earlier decisions. Start with the current guides when
+setting up a workspace.
