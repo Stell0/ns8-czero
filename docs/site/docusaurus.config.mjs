@@ -7,6 +7,7 @@ const homepage = '/ns8-czero/';
 
 export default {
   title: 'C0 Documentation',
+  favicon: origin + homepage + 'ice.svg',
   url: origin,
   baseUrl: `${homepage}docs/`,
   trailingSlash: true,
@@ -43,6 +44,7 @@ export default {
   themeConfig: {
     navbar: {
       title: 'C0 Documentation',
+  favicon: origin + homepage + 'ice.svg',
       items: [
         {href: origin + homepage, label: 'C0 home', position: 'left'},
         {href: repository, label: 'GitHub', position: 'right'},
