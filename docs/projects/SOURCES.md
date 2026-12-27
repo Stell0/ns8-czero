@@ -163,6 +163,16 @@ WikiPlant data has been synchronized by this implementation task.
 Publication now uses [fenced source-sync runs](WORKFLOWS.md#source-synchronization)
 while retaining the private job lock and normal source/version APIs. Scan, dry-run,
 status and verification remain read-only with respect to C0 workflow state.
+If a dry-run reports a blocked item, it returns a partial result, exits nonzero
+and keeps the available item plans. A scan selects a new checkpoint only after the
+serialized manifest and saved payloads pass the same checks as a resumed scan.
+For website jobs, standalone verification preserves the pending scan. A publishing
+sync or resume acknowledges coverage for the saved scan before it can be retired.
+Replaying a completed sync checks that its connector coverage matches the saved
+definition, cursor and document counts.
+A poll deferred by connector backoff keeps the last acknowledged scan selected.
+An older saved scan containing only deferred attempts remains recoverable until
+a replacement is staged when a connector is due again.
 
 ## Explicit private GitHub collection
 

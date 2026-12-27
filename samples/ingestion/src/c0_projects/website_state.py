@@ -8,10 +8,17 @@ from c0_ingest.state import atomic,read
 from .model import now,sha
 
 
-def remember_scan(state,directory,manifest):
+def remember_scan(state,directory,manifest,*,replaces=None):
     owned=read(state/'website-owned-scans.json',[])
     relative=directory.relative_to(state).as_posix()
-    if relative not in owned and len(owned)>=2:raise C0Error('website_pending_scans_require_reconciliation')
+    capacity=2
+    if replaces is not None:
+        previous=scan_path(state,replaces)
+        if (owned[-1:]!=[replaces] or read(state/'latest.json',{}).get('directory')!=str(previous)):
+            raise C0Error('website_scan_replacement_mismatch')
+        prepared_scan(previous)
+        capacity=3
+    if relative not in owned and len(owned)>=capacity:raise C0Error('website_pending_scans_require_reconciliation')
     if relative not in owned:owned.append(relative)
     atomic(state/'website-owned-scans.json',owned)
 
@@ -57,20 +64,46 @@ def scan_path(state,relative):
     return path
 
 
-def prepare_scan(state):
+def prepare_scan(state,*,replaces=None):
     from uuid import uuid4
+    relative=replaces.relative_to(state).as_posix() if replaces is not None else None
     directory=state/'scans'/uuid4().hex
     directory.mkdir(parents=True,mode=0o700)
-    atomic(directory/'website-owner.json',{'kind':'c0-website-scan','id':directory.name})
-    try:remember_scan(state,directory,{})
+    try:
+        owner={'kind':'c0-website-scan','id':directory.name}
+        if relative is not None:owner['replaces']=relative
+        atomic(directory/'website-owner.json',owner)
+        remember_scan(state,directory,{},replaces=relative)
     except BaseException:
         shutil.rmtree(directory);raise
     return directory
 
 
 def prepared_scan(directory):
-    if directory.is_symlink() or read(directory/'website-owner.json',{})!={'kind':'c0-website-scan','id':directory.name}:
-        raise C0Error('website_scan_ownership_mismatch')
+    if directory.is_symlink():raise C0Error('website_scan_ownership_mismatch')
+    owner=read(directory/'website-owner.json',{})
+    expected={'kind':'c0-website-scan','id':directory.name}
+    if 'replaces' in owner:
+        previous=owner['replaces']
+        if type(previous) is not str or not re.fullmatch(r'scans/[a-zA-Z0-9]+',previous):
+            raise C0Error('website_scan_ownership_mismatch')
+        expected['replaces']=previous
+    if owner!=expected:raise C0Error('website_scan_ownership_mismatch')
+    return owner
+
+
+def select_scan(state,directory,manifest):
+    replaced=prepared_scan(directory).get('replaces')
+    if replaced is not None:
+        ledger=state/'website-owned-scans.json'
+        owned=read(ledger,[])
+        current=directory.relative_to(state).as_posix()
+        if owned[-2:]==[replaced,current]:
+            # Detach the empty deferred scan only once its replacement is recoverable.
+            atomic(ledger,[*owned[:-2],current])
+        elif owned[-1:]!=[current] or replaced in owned:
+            raise C0Error('website_scan_replacement_mismatch')
+    atomic(state/'latest.json',{'directory':str(directory),'manifest_hash':sha(manifest)})
 
 
 def recover_scan(state):
@@ -87,7 +120,7 @@ def recover_scan(state):
         manifest=load_scan(candidate)
         if not manifest['sources'] or any(source.get('adapter')!='website' for source in manifest['sources']):
             raise C0Error('website_scan_ownership_mismatch')
-        atomic(state/'latest.json',{'directory':str(candidate),'manifest_hash':sha(manifest)})
+        select_scan(state,candidate,manifest)
     else:
         prepared_scan(candidate)
         shutil.rmtree(candidate)

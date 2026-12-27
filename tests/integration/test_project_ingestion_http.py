@@ -545,6 +545,311 @@ def test_cli_local_enumeration_error_preserves_successful_coverage(sample_connec
         client.close()
 
 
+def configure_source_cli(job, config, definition, monkeypatch, capsys):
+    from c0_projects import cli
+
+    job.mkdir(mode=0o700)
+    (job / '.env').write_text('C0_FIXTURE=synthetic\n')
+    (job / '.env').chmod(0o600)
+    (job / 'config').mkdir(mode=0o700)
+    path = job / 'config' / 'project.json'
+    path.write_text(json.dumps({'schema_version': 1, 'server_url': config['url'],
+                                'project_space_id': config['space_id'], 'sources': [definition]}))
+    monkeypatch.setattr(cli, 'connection_settings', lambda _: config)
+
+    def invoke(operation, *flags):
+        code = cli.main(['sources', operation, '--config', str(path), '--job', str(job), *flags])
+        return json.loads(capsys.readouterr().out), code
+
+    return invoke
+
+
+def test_cli_dry_run_reports_lookup_failure_and_preserves_valid_plans(sample_connection, tmp_path, monkeypatch, capsys):
+    config, _ = sample_connection
+    client, definition = setup(config)
+    job = tmp_path / 'job'
+    cli = configure_source_cli(job, config, definition, monkeypatch, capsys)
+    inputs = job / 'inputs'
+    inputs.mkdir()
+    try:
+        for name in ('current.md', 'changed.md'):
+            (inputs / name).write_text('Synthetic original ' + name)
+        saved, code = cli('sync', '--apply')
+        assert code == 0 and saved['verified'] == 2
+        before_sources = client.call('sources_list')['sources']
+        before = {kind: client.call('project_records_list', kind=kind)['objects']
+                  for kind in ('source_snapshot_v1', 'connector_sync_v1', 'run_v1')}
+        (inputs / 'changed.md').write_text('A new synthetic revision')
+        (inputs / 'new.md').write_text('A new synthetic document')
+        (inputs / 'blocked.md').write_text('A synthetic document with a failed lookup')
+        original_call = C0.call
+        blocked_id = next(parts(Item('documents', 'blocked.md', 'blocked.md', b'Synthetic'))).external_id
+        failures = []
+
+        def fail_receipt(self, name, **kwargs):
+            if (name == 'objects_list' and kwargs.get('type_name') == 'c0_project_source_sync_v1'
+                    and json.loads(kwargs['where'])['external_id'] == blocked_id):
+                failures.append(blocked_id)
+                raise C0Error('Synthetic failed receipt lookup')
+            return original_call(self, name, **kwargs)
+
+        with monkeypatch.context() as failed:
+            failed.setattr(C0, 'call', fail_receipt)
+            partial, code = cli('sync', '--dry-run')
+        assert failures == [blocked_id]
+        assert sorted(row['status'] for row in partial['resource_refs']) == [
+            'BLOCKED', 'unchanged', 'would_create', 'would_update']
+        assert code == 2 and partial['status'] == 'PARTIAL'
+        ready, code = cli('sync', '--dry-run')
+        assert code == 0 and ready['status'] == 'dry_run'
+        assert sorted(row['status'] for row in ready['resource_refs']) == [
+            'unchanged', 'would_create', 'would_create', 'would_update']
+        assert client.call('sources_list')['sources'] == before_sources
+        assert before == {kind: client.call('project_records_list', kind=kind)['objects'] for kind in before}
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize('empty', [False, True], ids=['matching-document', 'empty-scan'])
+def test_cli_verify_keeps_website_scan_pending_until_coverage(sample_connection, transport, tmp_path, monkeypatch, capsys, empty):
+    from datetime import datetime, timedelta, timezone
+    from c0_projects import website
+
+    config, _ = sample_connection
+    client, _ = setup(config)
+    seed = 'https://docs.example.invalid/manual/start'
+    definition = source_config({'id': 'manual', 'adapter': 'website', 'website': {
+        'seeds': [seed], 'allowed_roots': ['https://docs.example.invalid/manual/'],
+        'exclude': ['*/start'] if empty else []}})
+    job = tmp_path / 'website-job'
+    cli = configure_source_cli(job, config, definition, monkeypatch, capsys)
+    requests = []
+
+    class Site:
+        def __init__(self, _definition):
+            self.requests = 0
+            self.downloaded = 0
+
+        def response(self, url, *, validate_url, **_):
+            validate_url(url)
+            self.requests += 1
+            requests.append(url)
+            if url.endswith('/sitemap.xml'):
+                return b'', url, 'application/xml', {'status': 404}
+            if url.endswith('/robots.txt'):
+                body, media = b'User-agent: *\nAllow: /\n', 'text/plain'
+            else:
+                assert url == seed
+                body, media = b'<article><h1>Manual</h1><p>Synthetic reference prose.</p></article>', 'text/html'
+            self.downloaded += len(body)
+            return body, url, media, {'status': 200}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(website, 'Fetcher', Site)
+    clock = datetime.now(timezone.utc)
+    monkeypatch.setattr(transport[0].state.projects, 'clock', lambda: clock)
+    original_call = C0.call
+
+    def fail_coverage(self, name, **kwargs):
+        if name == 'project_connector_status_set':
+            raise C0Error('Synthetic stopped before durable coverage')
+        return original_call(self, name, **kwargs)
+
+    try:
+        bootstrap(client, {'sources': [definition]}, 'synthetic website approval')
+        with monkeypatch.context() as failed:
+            failed.setattr(C0, 'call', fail_coverage)
+            interrupted, code = cli('sync', '--apply')
+        assert code == 1 and interrupted['status'] == 'BLOCKED'
+        latest = job / 'data' / 'c0-projects' / 'latest.json'
+        pending = read(latest)
+        assert not pending.get('verified')
+        assert not client.call('project_records_list', kind='connector_sync_v1')['objects']
+        snapshots = client.call('project_records_list', kind='source_snapshot_v1')['objects']
+        assert len(snapshots) == (0 if empty else 1)
+
+        verified, code = cli('verify')
+        assert code == 0 and verified['verified'] == len(snapshots)
+        assert read(latest) == pending
+        assert not client.call('project_records_list', kind='connector_sync_v1')['objects']
+
+        clock += timedelta(minutes=16)
+        requests_before = list(requests)
+        resumed, code = cli('sync', '--apply')
+        assert code == 0 and resumed['verified'] == len(snapshots)
+        assert requests == requests_before and read(latest) == {**pending, 'verified': True}
+        coverage, = client.call('project_records_list', kind='connector_sync_v1')['objects']
+        assert coverage['data']['status'] == 'complete' and coverage['data']['verified_items'] == len(snapshots)
+        run, = client.call('project_records_list', kind='run_v1')['objects']
+        assert run['data']['state'] == 'complete' and coverage['id'] in run['data']['result_refs']
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize('coverage_kind', ['missing', 'definition', 'wrong-cursor', 'prior-scan', 'matching'])
+def test_cli_completed_website_scan_reads_back_exact_coverage(
+        sample_connection, transport, tmp_path, monkeypatch, capsys, coverage_kind):
+    from datetime import datetime, timedelta, timezone
+    from c0_projects.cli import connector_status, save_scan
+    from c0_projects.model import Batch
+    from c0_projects.website_state import prepare_scan, recover_scan
+    from c0_projects.workflow import SourceWorkflow
+
+    config, _ = sample_connection
+    client, _ = setup(config)
+    root = 'https://docs.example.invalid/manual/'
+    definition = source_config({'id': 'manual', 'adapter': 'website',
+                                'website': {'seeds': [root], 'allowed_roots': [root]}})
+    job = tmp_path / 'website-job'
+    invoke = configure_source_cli(job, config, definition, monkeypatch, capsys)
+    state = job / 'data' / 'c0-projects'
+    latest = state / 'latest.json'
+    try:
+        bootstrap(client, {'sources': [definition]}, 'synthetic website approval')
+        scan = prepare_scan(state)
+        batch = Batch(cursor={'position': 1})
+        manifest = save_scan(scan, [(definition, batch)], prepared=True)
+        recover_scan(state)
+        pending = read(latest)
+        coverage = None
+        if coverage_kind == 'prior-scan':
+            clock = datetime.now(timezone.utc)
+            monkeypatch.setattr(transport[0].state.projects, 'clock', lambda: clock)
+            earlier = SourceWorkflow(client, definition['id'], 'synthetic-prior-scan')
+            coverage = connector_status(earlier, definition, batch, 0, 0)
+            earlier.finish(coverage, True)
+            clock += timedelta(seconds=1)
+        publisher = SourceWorkflow(client, definition['id'], sha(manifest))
+        if coverage_kind == 'definition':
+            coverage = approved(client, definition)
+        elif coverage_kind in ('wrong-cursor', 'matching'):
+            observed = Batch(cursor={'position': 2}) if coverage_kind == 'wrong-cursor' else batch
+            coverage = connector_status(publisher, definition, observed, 0, 0)
+        publisher.finish(coverage, True)
+        assert publisher.completed
+        before_runs = client.call('project_records_list', kind='run_v1')['objects']
+        before_coverage = client.call('project_records_list', kind='connector_sync_v1')['objects']
+
+        result, code = invoke('sync', '--apply')
+
+        if coverage_kind == 'matching':
+            assert code == 0 and result['status'] == 'SAVED'
+            assert read(latest) == {**pending, 'verified': True}
+        else:
+            assert code == 1 and result['status'] == 'BLOCKED'
+            assert read(latest) == pending and scan.is_dir()
+        assert client.call('project_records_list', kind='connector_sync_v1')['objects'] == before_coverage
+        assert client.call('project_records_list', kind='run_v1')['objects'] == before_runs
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize('saved_deferred', [False, True], ids=['fresh-poll', 'legacy-pending'])
+def test_cli_deferred_website_poll_preserves_acknowledged_scan_and_retries_when_due(
+        sample_connection, transport, tmp_path, monkeypatch, capsys, saved_deferred):
+    from datetime import datetime, timedelta, timezone
+    from pathlib import Path
+    from c0_projects import cli as source_cli, website, website_state
+    from c0_projects.model import Batch
+    from c0_projects.website_state import prepare_scan, recover_scan
+
+    config, _ = sample_connection
+    client, _ = setup(config)
+    root = 'https://docs.example.invalid/manual/'
+    seeds = [root + 'first', root + 'second']
+    definition = source_config({'id': 'manual', 'adapter': 'website', 'max_items': 1,
+                                'website': {'seeds': seeds, 'allowed_roots': [root]}})
+    job = tmp_path / 'website-job'
+    invoke = configure_source_cli(job, config, definition, monkeypatch, capsys)
+    requests = []
+
+    class Site:
+        def __init__(self, _definition):
+            self.requests = 0
+            self.downloaded = 0
+
+        def response(self, url, *, validate_url, **_):
+            validate_url(url)
+            self.requests += 1
+            requests.append(url)
+            if url.endswith('/sitemap.xml'):
+                return b'', url, 'application/xml', {'status': 404}
+            if url.endswith('/robots.txt'):
+                body, media = b'User-agent: *\nAllow: /\n', 'text/plain'
+            else:
+                assert url in seeds
+                label = url.rsplit('/', 1)[-1]
+                body = f'<article><h1>{label}</h1><p>Synthetic reference prose for {label}.</p></article>'.encode()
+                media = 'text/html'
+            self.downloaded += len(body)
+            return body, url, media, {'status': 200}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(website, 'Fetcher', Site)
+    clock = datetime.now(timezone.utc) + timedelta(minutes=5)
+    monkeypatch.setattr(transport[0].state.projects, 'clock', lambda: clock)
+    try:
+        bootstrap(client, {'sources': [definition]}, 'synthetic website approval')
+        first, code = invoke('sync', '--apply')
+        assert code == 2 and first['status'] == 'PARTIAL' and first['verified'] == 1
+        state = job / 'data' / 'c0-projects'
+        latest = state / 'latest.json'
+        original = read(latest)
+        original_scan = Path(original['directory'])
+        assert original['verified'] is True and original_scan.is_dir()
+        coverage = client.call('project_records_list', kind='connector_sync_v1')['objects']
+        runs = client.call('project_records_list', kind='run_v1')['objects']
+        retry_at = datetime.fromisoformat(coverage[0]['data']['retry_after'])
+        assert retry_at > datetime.now(timezone.utc)
+        if saved_deferred:
+            placeholder = prepare_scan(state)
+            deferred_batch = Batch(status='partial', errors=['retry_deferred'], retry_after=retry_at.isoformat(),
+                                   attempted=False)
+            source_cli.save_scan(placeholder, [(definition, deferred_batch)], prepared=True)
+            recover_scan(state)
+        selected = read(latest)
+        owned = read(state / 'website-owned-scans.json')
+        before = list(requests)
+
+        deferred, code = invoke('sync', '--apply')
+        assert code == 2 and deferred['status'] == 'PARTIAL' and deferred['verified'] == 0
+        assert requests == before and read(latest) == selected and original_scan.is_dir()
+        assert read(state / 'website-owned-scans.json') == owned
+        assert client.call('project_records_list', kind='connector_sync_v1')['objects'] == coverage
+        assert client.call('project_records_list', kind='run_v1')['objects'] == runs
+
+        clock = retry_at + timedelta(seconds=1)
+        monkeypatch.setattr(source_cli, 'now', lambda: clock.isoformat())
+        if saved_deferred:
+            def failed_prepare(*args, **kwargs):
+                raise OSError('Synthetic interruption before replacement staging')
+
+            with monkeypatch.context() as failed:
+                failed.setattr(website_state, 'prepare_scan', failed_prepare)
+                interrupted, code = invoke('sync', '--apply')
+            assert code == 1 and interrupted['status'] == 'BLOCKED'
+            recover_scan(state)
+            assert read(latest) == selected and read(state / 'website-owned-scans.json') == owned
+            assert client.call('project_records_list', kind='run_v1')['objects'] == runs
+
+        resumed, code = invoke('sync', '--apply')
+        assert code == 0 and resumed['status'] == 'SAVED' and resumed['verified'] == 1
+        current = read(latest)
+        assert current['verified'] is True and current['directory'] != original['directory']
+        assert not original_scan.exists() and seeds[1] in requests[len(before):]
+        if saved_deferred:
+            assert current['directory'] != str(placeholder) and placeholder.is_dir()
+            assert read(state / 'website-owned-scans.json') == [Path(current['directory']).relative_to(state).as_posix()]
+        completed, = client.call('project_records_list', kind='connector_sync_v1')['objects']
+        assert completed['data']['status'] == 'complete' and completed['data']['retry_after'] == ''
+    finally:
+        client.close()
+
+
 def test_c0_space_source_uses_explicit_authorized_space_and_immutable_revision(sample_connection,knowledge_http,tmp_path):
     from c0_projects.adapters import collect
     config,_=sample_connection;client,definition=setup(config)

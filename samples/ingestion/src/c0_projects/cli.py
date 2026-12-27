@@ -2,6 +2,7 @@
 """Explicit private-job CLI; no scheduler, migration or interactive auth fallback."""
 import argparse
 from contextlib import ExitStack
+from datetime import datetime
 import json
 from pathlib import Path
 import sys
@@ -13,7 +14,7 @@ from c0_ingest.client import C0
 from c0_ingest.config import connection_settings
 from c0_ingest.errors import C0Error
 from c0_ingest.jobs import check_job
-from c0_ingest.state import atomic, read, safe_path
+from c0_ingest.state import atomic, encoded, read, safe_path
 from github_vault.github_client import GitHub, GitHubError
 from .adapters import collect, safe_read
 from .model import load_config, Item, Batch, now, sha
@@ -25,29 +26,41 @@ from .private_sources import load_authorization,require_snapshot_permission
 from .publish import approved, listing, publication_parts, sync_part, verify, prior_receipt, locate, save_snapshot
 
 
+SCAN_MANIFEST_MAX_BYTES = 4 * 1024 * 1024
+
+
 def save_scan(directory,batches,*,prepared=False):
     if prepared:
         from .website_state import prepared_scan
         prepared_scan(directory)
     elif directory.exists():raise C0Error('scan_identity_already_exists')
-    if not prepared:directory.mkdir(parents=True,mode=0o700)
     manifest={'schema_version':1,'created_at':now(),'sources':[]}
+    payloads=[]
     for connector,batch in batches:
         entries=[]
         for index,item in enumerate(batch.items):
             name=connector['id']+'-'+str(index)+'.bin'
-            atomic(directory/name,item.content)
+            payloads.append((directory/name,item.content))
             entries.append({**item.metadata(),'path':name})
         manifest['sources'].append({'connector_id':connector['id'],'definition_hash':sha(connector),'adapter':connector['adapter'],
             'items':entries,'status':batch.status,'errors':batch.errors,'cursor':batch.cursor,'retry_after':batch.retry_after,'attempted':batch.attempted})
-    atomic(directory/'manifest.json',manifest)
+    data=encoded(manifest)+b'\n'
+    if len(data)>SCAN_MANIFEST_MAX_BYTES:raise C0Error('scan_manifest_too_large')
+    if not prepared:directory.mkdir(parents=True,mode=0o700)
+    for path,body in payloads:atomic(path,body)
+    manifest=_validate_scan(directory,json.loads(data))
+    # Website recovery treats this file as the marker for a fully staged scan.
+    atomic(directory/'manifest.json',data)
     return manifest
 
 
 def load_scan(directory):
     path=directory/'manifest.json'
-    if path.stat().st_size>4*1024*1024:raise C0Error('scan_manifest_too_large')
-    manifest=json.loads(safe_read(directory,'manifest.json',4*1024*1024))
+    if path.stat().st_size>SCAN_MANIFEST_MAX_BYTES:raise C0Error('scan_manifest_too_large')
+    return _validate_scan(directory,json.loads(safe_read(directory,'manifest.json',SCAN_MANIFEST_MAX_BYTES)))
+
+
+def _validate_scan(directory,manifest):
     if manifest.get('schema_version')!=1 or len(manifest['sources'])>100:
         raise C0Error('invalid_scan_manifest')
     total=0
@@ -72,13 +85,29 @@ def connector_status(client,definition,batch,verified,discovered,verified_receip
     existing=[r for r in listing(client,'project_records_list','objects',kind='connector_sync_v1') if r['data']['connector_id']==definition['id']]
     if len(existing)>1:raise C0Error('ambiguous_connector_state')
     status='complete' if batch.status=='complete' and verified==discovered else 'partial'
+    cursor=json.dumps(batch.cursor,sort_keys=True,separators=(',',':'))
     data={'connector_id':definition['id'],'definition_hash':sha(definition),'last_attempt_at':now(),'last_success_at':'',
         'status':status,'last_error':batch.errors[0] if batch.errors else '', 'retry_after':batch.retry_after,'attempt_count':0,
-        'remote_cursor':json.dumps(batch.cursor,sort_keys=True,separators=(',',':')),
-        'progress_cursor':json.dumps(batch.cursor,sort_keys=True,separators=(',',':')),
+        'remote_cursor':cursor,'progress_cursor':cursor,
         'verified_items':verified,'discovered_items':discovered}
     return client.call('project_connector_status_set',data={'data':data,'verified_receipt_ids':verified_receipt_ids or [],
         'expected_revision':existing[0]['revision'] if existing else 0,'idempotency_key':sha(['connector-status',data])})
+
+
+def _verify_completed_coverage(publisher,definition,batch,verified,discovered):
+    run=publisher.run
+    if batch.status!='complete' or verified!=discovered or not run['result_refs']:
+        raise C0Error('completed_source_coverage_missing')
+    coverage=publisher.call('project_record_get',kind='connector_sync_v1',identity=definition['id'])
+    saved=coverage['data']
+    cursor=json.dumps(batch.cursor,sort_keys=True,separators=(',',':'))
+    attempt=datetime.fromisoformat(saved['last_attempt_at'])
+    if (coverage['type_name']!='c0_project_connector_sync_v1' or coverage['id'] not in run['result_refs']
+            or saved['connector_id']!=definition['id'] or saved['definition_hash']!=sha(definition)
+            or saved['status']!='complete' or saved['verified_items']!=verified or saved['discovered_items']!=discovered
+            or saved['progress_cursor']!=cursor or saved['remote_cursor']!=cursor
+            or not datetime.fromisoformat(run['started_at'])<=attempt<=datetime.fromisoformat(run['finished_at'])):
+        raise C0Error('completed_source_coverage_mismatch')
 
 
 def bootstrap(client,config,authorization_ref):
@@ -107,6 +136,15 @@ def state_directory(job,relative='data/c0-projects'):
     if any(path.is_symlink() for path in (candidate,*candidate.parents)):
         raise C0Error('unsafe_private_state_path')
     return safe_path(job,relative)
+
+
+def _load_selected_scan(state,latest):
+    if not latest:raise C0Error('no_saved_scan_to_resume')
+    directory=Path(latest['directory'])
+    if not directory.resolve().is_relative_to(state.resolve()) or directory.is_symlink():raise C0Error('unsafe_scan_binding')
+    manifest=load_scan(directory)
+    if sha(manifest)!=latest['manifest_hash']:raise C0Error('scan_manifest_hash_mismatch')
+    return directory,manifest
 
 
 def run(args, *, client_factory=C0):
@@ -195,11 +233,21 @@ def run(args, *, client_factory=C0):
                 recover_scan(state)
             latest=read(state/'latest.json',{})
             reuse_pending=website_only and latest and not latest.get('verified')
+            deferred_scan=None
+            if reuse_pending or args.operation not in ('scan','sync'):
+                directory,manifest=_load_selected_scan(state,latest)
+                if (reuse_pending and args.operation=='sync' and not args.dry_run
+                        and manifest['sources'] and all(
+                            source.get('adapter')=='website' and source.get('attempted') is False
+                            and source['status']=='partial' and source['errors']==['retry_deferred'] and not source['items']
+                            for source in manifest['sources'])):
+                    deferred_scan=directory
+                    reuse_pending=False
             private_verified=set()
             if args.operation in ('scan','sync') and not reuse_pending:
+                directory=None
                 if website_only:
-                    from .website_state import prepare_scan
-                    directory=prepare_scan(state)
+                    from .website_state import prepare_scan,select_scan
                 batches=[];total=0
                 for definition in config['sources']:
                     if not definition['enabled']:continue
@@ -209,8 +257,7 @@ def run(args, *, client_factory=C0):
                         prior=[r for r in listing(client,'project_records_list','objects',kind='connector_sync_v1') if r['data']['connector_id']==definition['id'] and r['data']['definition_hash']==sha(definition)]
                         if prior and prior[0]['data']['progress_cursor']:cursor=json.loads(prior[0]['data']['progress_cursor'])
                         if prior and prior[0]['data']['retry_after']:
-                            from datetime import datetime, timezone
-                            if datetime.fromisoformat(prior[0]['data']['retry_after'])>datetime.now(timezone.utc):
+                            if datetime.fromisoformat(prior[0]['data']['retry_after'])>datetime.fromisoformat(now()):
                                 batches.append((definition,Batch(cursor=cursor,status='partial',errors=['retry_deferred'],retry_after=prior[0]['data']['retry_after'],attempted=False)));continue
                     kwargs['cursor']=cursor
                     if definition['adapter']=='github':
@@ -231,6 +278,8 @@ def run(args, *, client_factory=C0):
                             kwargs['private_authorization_ref']=private_ref
                         except GitHubError:
                             batches.append((definition,Batch(cursor=cursor,status='partial',errors=['private_source_authentication_required'])));continue
+                    if website_only and directory is None:
+                        directory=prepare_scan(state,replaces=deferred_scan)
                     try:
                         if definition['adapter']=='c0_space':
                             source=client_factory(connection);stack.callback(source.close)
@@ -243,20 +292,23 @@ def run(args, *, client_factory=C0):
                     total+=sum(len(item.content) for item in batch.items)
                     if total>64*1024*1024:raise C0Error('scan_aggregate_limit')
                     batches.append((definition,batch))
+                if website_only and directory is None:
+                    if args.operation=='scan':return {'status':'scanned','items':0,'partial':False,'writes_c0':0},0
+                    status='PARTIAL' if batches else ('dry_run' if args.dry_run else 'SAVED')
+                    metrics=[batch.cursor.get('metrics',{}) for _,batch in batches]
+                    return {'status':status,'timings':{},'crawl_metrics':metrics,'items':0,'verified':0,'resource_refs':[]},2 if batches else 0
                 if not website_only:directory=state/'scans'/uuid4().hex
                 manifest=save_scan(directory,batches,prepared=website_only)
-                atomic(state/'latest.json',{'directory':str(directory),'manifest_hash':sha(manifest)})
-                if website_only:commit_scan_frontiers(job,manifest)
+                if website_only:
+                    select_scan(state,directory,manifest)
+                    commit_scan_frontiers(job,manifest)
+                else:
+                    atomic(state/'latest.json',{'directory':str(directory),'manifest_hash':sha(manifest)})
                 if args.operation=='scan':return {'status':'scanned','items':sum(len(b.items) for _,b in batches),'partial':any(b.status!='complete' for _,b in batches),'writes_c0':0},0 if all(b.status=='complete' for _,b in batches) else 2
             else:
-                if not latest:raise C0Error('no_saved_scan_to_resume')
-                directory=Path(latest['directory'])
-                if not directory.resolve().is_relative_to(state.resolve()) or directory.is_symlink():raise C0Error('unsafe_scan_binding')
-                manifest=load_scan(directory)
-                if sha(manifest)!=latest['manifest_hash']:raise C0Error('scan_manifest_hash_mismatch')
                 if website_only:commit_scan_frontiers(job,manifest)
                 if args.operation=='scan':return {'status':'saved_pending_scan','items':sum(len(source['items']) for source in manifest['sources']),'writes_c0':0},2 if any(source['status']!='complete' for source in manifest['sources']) else 0
-            manifest=load_scan(directory);results=[];partial=False;timings={}
+            results=[];partial=False;timings={};acknowledged=set()
             for source in manifest['sources']:
                 definition=next((d for d in config['sources'] if d['id']==source['connector_id']),None)
                 if not definition or sha(definition)!=source['definition_hash']:raise C0Error('scan_configuration_changed')
@@ -301,6 +353,7 @@ def run(args, *, client_factory=C0):
                                     attempts=connection['poll_attempts'],seconds=connection['poll_seconds'],timings=timings)
                             except C0Error:
                                 result={'status':'BLOCKED','external_id':part.external_id,'error':'publication_pending_resume'}
+                                partial=True
                             results.append(result);item_results.append(result)
                     if not args.dry_run and not verify_mode and item_results and all(r['status']=='verified' for r in item_results):
                         try:
@@ -314,13 +367,20 @@ def run(args, *, client_factory=C0):
                         except C0Error:results.append({'status':'BLOCKED','external_id':item.external_id,'error':'current_snapshot_readback_failed'});partial=True
                 batch=Batch(cursor=source['cursor'],status=source['status'],errors=source['errors'],retry_after=source['retry_after'])
                 partial|=batch.status!='complete' or (not args.dry_run and verified!=count)
-                if isinstance(publisher,SourceWorkflow) and not verify_mode:
-                    coverage=connector_status(publisher,definition,batch,verified,count,verified_refs)
-                    publisher.finish(coverage,batch.status=='complete' and verified==count)
-            if website_only and not args.dry_run and all(result['status']=='verified' for result in results):
+                if isinstance(publisher,SourceWorkflow):
+                    if not verify_mode:
+                        coverage=connector_status(publisher,definition,batch,verified,count,verified_refs)
+                        publisher.finish(coverage,batch.status=='complete' and verified==count)
+                        acknowledged.add(source['connector_id'])
+                    elif website_only:
+                        _verify_completed_coverage(publisher,definition,batch,verified,count)
+                        acknowledged.add(source['connector_id'])
+            attempted={source['connector_id'] for source in manifest['sources'] if source.get('attempted',True)}
+            if website_only and attempted and acknowledged==attempted and all(result['status']=='verified' for result in results):
                 from .website_state import verified_scan
                 verified_scan(state,directory,manifest)
-            return {'timings':timings,'crawl_metrics':[source['cursor'].get('metrics',{}) for source in manifest['sources']],'status':'dry_run' if args.dry_run else 'PARTIAL' if partial else 'SAVED','items':len(results),'verified':sum(r['status']=='verified' for r in results),'resource_refs':results},2 if partial else 0
+            status='PARTIAL' if partial else ('dry_run' if args.dry_run else 'SAVED')
+            return {'timings':timings,'crawl_metrics':[source['cursor'].get('metrics',{}) for source in manifest['sources']],'status':status,'items':len(results),'verified':sum(r['status']=='verified' for r in results),'resource_refs':results},2 if partial else 0
 
 
 def main(argv=None):
