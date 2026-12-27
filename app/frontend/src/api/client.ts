@@ -210,11 +210,15 @@ export async function endSession() {
   const epoch = boundary.epoch
   if (!csrf) throw new ApiError(401)
   // Logout's redirect is public; it must survive erasing all protected requests.
-  const response = await http.post<{ logout_url: string }>(
-    localURL('auth/logout'),
-    null,
-    { headers: { 'X-C0-CSRF': csrf } },
-  )
-  if (epoch !== boundary.epoch) throw new StaleResponse()
-  return response.data
+  try {
+    const response = await http.post<{ logout_url: string }>(
+      localURL('auth/logout'),
+      null,
+      { headers: { 'X-C0-CSRF': csrf } },
+    )
+    if (epoch === boundary.epoch) return response.data
+  } catch (error) {
+    if (epoch === boundary.epoch) throw error
+  }
+  throw new StaleResponse()
 }

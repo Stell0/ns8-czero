@@ -3,7 +3,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import os
-from threading import Event
+from queue import Queue
+from threading import Event, get_ident
+from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 import pytest
@@ -295,30 +297,60 @@ def test_revocation_waits_for_admitted_read_and_later_read_is_denied(references)
     assert listing(references, actor)['references'] == []
 
 
-def test_hard_delete_during_create_serializes_and_cascades(references):
+def test_hard_delete_during_create_serializes_and_cascades(references, monkeypatch):
     from czero_core.objects import ObjectService
     service, owner, ids, endpoints, _ = references
-    admitted, release = Event(), Event()
+    engine = service.database.engine
+    creator_backend, deleter_backend = Queue(), Queue()
+    release = Event()
     original = service._available
+
     def pause(c, space, resource, **kwargs):
         result = original(c, space, resource, **kwargs)
         if str(space) == ids[1]:
-            admitted.set()
-            assert release.wait(3)
+            creator_backend.put(c.connection.driver_connection.info.backend_pid)
+            assert release.wait(10), 'the test did not release reference creation'
         return result
-    service._available = pause
+
+    monkeypatch.setattr(service, '_available', pause)
     target = endpoints[1]['object']
+    delete_thread = None
+
+    def delete_target():
+        nonlocal delete_thread
+        delete_thread = get_ident()
+        return ObjectService(service.database, service.access).in_space(ids[1]).delete(
+            owner, target['id'], expected_revision=1)
+
+    def capture_backend(connection):
+        if get_ident() == delete_thread:
+            deleter_backend.put(connection.connection.driver_connection.info.backend_pid)
+
+    event.listen(engine, 'begin', capture_backend)
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            created = pool.submit(service.create, owner, **request(references, target_kind='object'))
-            assert admitted.wait(3)
-            deleted = pool.submit(ObjectService(service.database, service.access).in_space(ids[1]).delete,
-                                  owner, target['id'], expected_revision=1)
-            release.set()
+            try:
+                created = pool.submit(service.create, owner, **request(references, target_kind='object'))
+                creator_pid = creator_backend.get(timeout=3)
+                deleted = pool.submit(delete_target)
+                deleter_pid = deleter_backend.get(timeout=3)
+                assert creator_pid != deleter_pid
+                with engine.connect() as observer:
+                    deadline = monotonic() + 3
+                    while monotonic() < deadline:
+                        waiting = observer.execute(text('SELECT :creator = ANY(pg_blocking_pids(:deleter))'),
+                                                   {'creator': creator_pid, 'deleter': deleter_pid}).scalar_one()
+                        if waiting:
+                            break
+                        sleep(0.01)
+                    else:
+                        pytest.fail('object deletion did not block on reference creation')
+            finally:
+                release.set()
             ack = created.result(4)
             deleted.result(4)
     finally:
-        release.set(); service._available = original
+        event.remove(engine, 'begin', capture_backend)
     assert listing(references)['references'] == []
     with service.database.engine.connect() as c:
         assert not c.execute(text('SELECT 1 FROM c0_cross_space_references WHERE id=:id'), {'id': ack['reference_id']}).first()

@@ -121,20 +121,27 @@ it('ignores a late denial from an earlier account without clearing the new accou
   expect(boundary.epoch).toBe(epoch)
 })
 
-it('does not redirect a new session when an old logout finishes', async () => {
-  let finish!: (value: unknown) => void
-  transport.post.mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve
-      }),
-  )
-  const pending = endSession()
-  const rejected = expect(pending).rejects.toBeInstanceOf(StaleResponse)
-  boundary.invalidate()
-  finish({ data: { logout_url: '/old-provider-logout' } })
-  await rejected
-})
+it.each(['succeeds', 'fails'])(
+  'discards an old logout that %s',
+  async (outcome) => {
+    let resolvePost!: (value: unknown) => void
+    let rejectPost!: (error: unknown) => void
+    const post = new Promise((resolve, reject) => {
+      resolvePost = resolve
+      rejectPost = reject
+    })
+    transport.post.mockReturnValueOnce(post)
+    const pending = endSession()
+    const rejected = expect(pending).rejects.toBeInstanceOf(StaleResponse)
+    boundary.invalidate()
+    const epoch = boundary.epoch
+    if (outcome === 'succeeds')
+      resolvePost({ data: { logout_url: '/old-provider-logout' } })
+    else rejectPost({ response: { status: 403 } })
+    await rejected
+    expect(boundary.epoch).toBe(epoch)
+  },
+)
 
 it('uses localized allowlisted source corrections without displaying server text', async () => {
   const { errorKey } = await import('../src/api/client')

@@ -222,6 +222,8 @@ def install_auth_routes(app: FastAPI, auth: AppAuth | None, base_path: str) -> t
                         secure=True, httponly=True, samesite='lax', path=cookie_path)
             except (SessionRejected, RenewalRejected, PermissionDenied):
                 pass
+            except SQLAlchemyError:
+                logging.getLogger("czero.auth").warning("Remembered browser session renewal failed (storage_error)")
         if "/api/v1/" in request.url.path or "/auth/" in request.url.path:
             response.headers["Cache-Control"] = "no-store"
         return response
@@ -622,8 +624,8 @@ def install_auth_routes(app: FastAPI, auth: AppAuth | None, base_path: str) -> t
             # Local revocation must complete even when provider logout cannot.
             logout_url = active.oidc.config.logout_return_uri
             provider_logout = False
-        response = JSONResponse({"logout_url": logout_url, "provider_logout": provider_logout})
-        response.delete_cookie("c0_session", path=cookie_path, secure=True, httponly=True, samesite="lax")
-        return response
+        # Revocation already made the cookie unusable. A delayed Set-Cookie
+        # would clear any newer sign-in using this browser cookie name and path.
+        return JSONResponse({"logout_url": logout_url, "provider_logout": provider_logout})
 
     return read_context, write_context

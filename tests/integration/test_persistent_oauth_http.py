@@ -362,7 +362,8 @@ def test_background_survives_logout_and_self_disconnect_stops_next_use(renewing_
             assert (await client.get('/api/v1/profile',headers=bearer)).json()['id'] == profile['id']
             assert (await client.get('/api/v1/oauth/connections',headers=bearer)).status_code == 403
             state['offline'] = False
-            current = await login(client,state)
+            assert (await client.get('/api/v1/me')).status_code == 401
+            current = await login(client,state,fresh=True)
             listing = await client.get('/api/v1/oauth/connections')
             assert listing.status_code == 200 and listing.headers['cache-control'] == 'no-store'
             connections = listing.json()['connections']

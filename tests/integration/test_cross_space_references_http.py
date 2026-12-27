@@ -3,6 +3,9 @@
 import asyncio
 import json
 import os
+import time
+from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
@@ -11,14 +14,18 @@ from httpx import ASGITransport, AsyncClient
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 import pytest
+from sqlalchemy import text
 
-from czero_core.identity import Role, PermissionDenied
+from czero_core.identity import Role, PermissionDenied, VerifiedIdentity
+from czero_core.oidc import OidcConfig
+from czero_core.sessions import SessionService
 from czero_core.spaces import SpaceService
 from czero_core.objects import ObjectService
 from czero_core.wiki import WikiService
 from test_auth_http import application, ORIGIN
 from test_knowledge_http import knowledge_http
 from test_mcp_http import transport, RESOURCE
+from test_personal_core_compatibility import personal, provision
 from test_spaces_http import dispose_spaces
 
 pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
@@ -52,6 +59,90 @@ def reference_http(transport, request):
 def list_args(source_space, target_space, data):
     return {'space_id':source_space, 'source_kind':'object', 'source_id':data['source']['id'],
             'source_type_name':data['source']['type_name'], 'target_space_ids':[target_space]}
+
+
+@pytest.mark.parametrize('operation', ['create', 'blind-delete'])
+def test_rest_personal_editor_keeps_reader_application_role(personal, monkeypatch, operation):
+    service, owner, _, _, login, _ = personal
+    access, database = service.access, service.database
+    monkeypatch.setenv('CZERO_MODULE_ID', 'czero900')
+    monkeypatch.setenv('CZERO_DATABASE_URL', database.engine.url.render_as_string(hide_password=False))
+    monkeypatch.setenv('CZERO_SOURCE_DIR', str(service.sources.originals.root))
+    from czero_app.auth import AppAuth
+    from czero_app.main import create_app
+
+    directory = provision(personal)
+    member = login(directory['directory_id'])
+    spaces = SpaceService(database, access)
+    source_space = directory['space_id']
+    target_space = spaces.create(owner, 'Documentation', idempotency_key=uuid4().hex)['id']
+    spaces.set_grant(owner, target_space, member.user_id, Role.READER,
+                     expected_revision=0, idempotency_key=uuid4().hex)
+    wiki = WikiService(database, access)
+    source = wiki.in_space(source_space).create_page(member, 'authored', 'Authored', 'Personal work.',
+                                                     idempotency_key=uuid4().hex)
+    target = wiki.in_space(target_space).create_page(owner, 'guide', 'Guide', 'Team guide.',
+                                                     idempotency_key=uuid4().hex)
+    with database.engine.connect() as c:
+        shared = str(spaces.shared_id(c))
+    sessions = SessionService(access, 'czero900')
+    account_key = directory['directory_id']
+    identity = VerifiedIdentity(access.issuer, account_key, account_key, 'person', 'person',
+                                time.time() + 300)
+    cookie = sessions.create(identity)
+    csrf = sessions.get(cookie).csrf_token
+    oidc = SimpleNamespace(config=OidcConfig(access.issuer, 'czero900', 'synthetic', ORIGIN))
+    app = create_app('czero900', Path(__file__).resolve().parents[2]/'app/frontend/dist', '',
+                     database, auth=AppAuth(access, sessions, oidc))
+    params = {'space_id': source_space}
+    source_endpoint = {'kind': 'page', 'id': source['id']}
+    target_endpoint = {'kind': 'page', 'id': target['id'], 'space_id': target_space}
+    create = {'source': source_endpoint, 'target': target_endpoint, 'idempotency_key': uuid4().hex}
+    listing = {**params, 'source_kind': 'page', 'source_id': source['id'], 'target_space_ids': [target_space]}
+
+    async def check():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
+                               cookies={'c0_session': cookie},
+                               headers={'Origin': ORIGIN, 'X-C0-CSRF': csrf}) as rest:
+            profile = (await rest.get('/api/v1/me', params=params)).json()
+            assert (profile['application_role'], profile['role'], profile['space_id']) == (
+                'reader', 'editor', source_space)
+            ordinary = {'source': {'kind': 'page', 'id': target['id']},
+                        'target': {**source_endpoint, 'space_id': source_space},
+                        'idempotency_key': uuid4().hex}
+            for denied_space in (target_space, shared):
+                assert (await rest.post(PATH, params={'space_id': denied_space}, json=ordinary)).status_code == 403
+            if operation == 'create':
+                response = await rest.post(PATH, params=params, json=create)
+                assert response.status_code == 200 and response.headers['cache-control'] == 'no-store'
+                ack = response.json()
+                assert (await rest.post(PATH, params=params, json=create)).json() == ack
+                key, receipt = create['idempotency_key'], ack
+            else:
+                ack = app.state.cross_space_references.create(owner, **params, **create)
+            assert (await rest.get(PATH, params=listing)).json()['references'][0]['id'] == ack['reference_id']
+            spaces.set_grant(owner, target_space, member.user_id, None,
+                             expected_revision=1, idempotency_key=uuid4().hex)
+            assert (await rest.get(PATH, params=listing)).json() == {'references': [], 'next_after': None}
+            denied = await rest.post(PATH, params=params, json=create)
+            assert denied.status_code == 404 and denied.json() == {'detail': 'reference_target_unavailable'}
+            if operation == 'blind-delete':
+                key, receipt = uuid4().hex, {}
+                delete = {'source': source_endpoint, 'reference_id': ack['reference_id'], 'idempotency_key': key}
+                for _ in range(2):
+                    response = await rest.request('DELETE', PATH, params=params, json=delete)
+                    assert response.status_code == 204 and response.content == b''
+                    assert response.headers['cache-control'] == 'no-store'
+
+            with database.engine.connect() as c:
+                stored = c.execute(text('''SELECT result FROM c0_knowledge_receipts
+                    WHERE space_id=:space AND actor_id=:actor AND key=:key'''),
+                    {'space': source_space, 'actor': member.user_id, 'key': key}).scalar_one()
+                assert stored == receipt
+                present = c.execute(text('SELECT 1 FROM c0_cross_space_references WHERE id=:id'),
+                                    {'id': ack['reference_id']}).scalar_one_or_none()
+                assert (present == 1) is (operation == 'create')
+    asyncio.run(check())
 
 
 def test_rest_reader_scope_errors_replay_and_independent_follow(reference_http):
@@ -149,17 +240,40 @@ def test_sdk_both_scopes_security_metadata_errors_and_blind_delete(reference_htt
 
 def test_browser_mutations_keep_csrf(reference_http):
     async def check():
-        fixture, _, source, _, data=reference_http
-        app=fixture[0]
-        async with AsyncClient(transport=ASGITransport(app=app),base_url=ORIGIN) as browser:
-            state=parse_qs(urlsplit((await browser.get('/auth/login')).headers['location']).query)['state'][0]
-            await browser.get('/auth/callback',params={'state':state,'code':'unit-only-code'})
-            csrf=(await browser.get('/api/v1/me')).json()['csrf_token']
-            denied=await browser.post(PATH,params={'space_id':source},json=data)
-            assert denied.status_code==403
-            allowed=await browser.post(PATH,params={'space_id':source},json=data,
-                headers={'Origin':ORIGIN,'X-C0-CSRF':csrf})
-            assert allowed.status_code==200
+        fixture, _, source, target, data = reference_http
+        app = fixture[0]
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN) as browser:
+            login = await browser.get('/auth/login')
+            assert login.status_code == 302
+            state = parse_qs(urlsplit(login.headers['location']).query)['state'][0]
+            callback = await browser.get('/auth/callback', params={'state': state, 'code': 'unit-only-code'})
+            assert callback.status_code == 302
+            session = await browser.get('/api/v1/me')
+            assert session.status_code == 200
+            csrf = session.json()['csrf_token']
+            read_params = list_args(source, target, data)
+            write_params = {'space_id': source}
+            before = await browser.get(PATH, params=read_params)
+            assert before.status_code == 200
+            assert before.json() == {'references': [], 'next_after': None}
+
+            for case, headers in (
+                ('missing token', {'Origin': ORIGIN}),
+                ('wrong token', {'Origin': ORIGIN, 'X-C0-CSRF': 'invalid-synthetic-token'}),
+                ('wrong origin', {'Origin': 'https://untrusted.example.test', 'X-C0-CSRF': csrf}),
+            ):
+                denied = await browser.post(PATH, params=write_params, json=data, headers=headers)
+                assert denied.status_code == 403, case
+                after = await browser.get(PATH, params=read_params)
+                assert after.status_code == 200, case
+                assert after.json() == before.json(), case
+
+            allowed = await browser.post(PATH, params=write_params, json=data,
+                                         headers={'Origin': ORIGIN, 'X-C0-CSRF': csrf})
+            assert allowed.status_code == 200
+            listed = await browser.get(PATH, params=read_params)
+            assert listed.status_code == 200
+            assert [row['id'] for row in listed.json()['references']] == [allowed.json()['reference_id']]
     asyncio.run(check())
 
 

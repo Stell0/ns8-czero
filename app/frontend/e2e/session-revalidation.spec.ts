@@ -138,3 +138,82 @@ test('a coherent new session rebinds the selected space', async ({ page }) => {
   ).toBeVisible()
   expect(markers).toEqual(['session-a', 'session-b'])
 })
+
+for (const superseded of [false, true]) {
+  test(
+    superseded
+      ? 'an old sign-out failure leaves the new session ready'
+      : 'the current sign-out failure remains visible',
+    async ({ page }) => {
+      await api(page)
+      let replaced = false
+      await page.route('**/api/v1/me', (route) =>
+        route.fulfill({
+          json: {
+            id: replaced ? 'account-b' : 'account-a',
+            username: replaced ? 'Bob' : 'Alice',
+            role: 'reader',
+            csrf_token: replaced ? 'session-b' : 'session-a',
+          },
+        }),
+      )
+      await page.route('**/api/v1/spaces?**', (route) =>
+        route.fulfill({
+          json: {
+            spaces: [
+              { ...selected, name: replaced ? 'Bob space' : 'Protected' },
+            ],
+          },
+        }),
+      )
+      const release = Promise.withResolvers<void>()
+      await page.route('**/auth/logout', async (route) => {
+        await release.promise
+        await route.fulfill({ status: 403, json: { detail: 'forbidden' } })
+      })
+
+      try {
+        await page.goto(`/account?space_id=${privateSpace}`)
+        const signOut = page.getByRole('button', {
+          name: 'Sign out',
+          exact: true,
+        })
+        await expect(page.getByText('Alice', { exact: true })).toBeVisible()
+        const logout = page.waitForRequest('**/auth/logout')
+        await signOut.click()
+        const request = await logout
+        expect(request.method()).toBe('POST')
+        expect(request.headers()['x-c0-csrf']).toBe('session-a')
+        await expect(page.getByText('Alice', { exact: true })).toHaveCount(0)
+        if (superseded) {
+          replaced = true
+          await page
+            .getByRole('button', { name: 'Reload', exact: true })
+            .click()
+          await expect(page.getByText('Bob', { exact: true })).toBeVisible()
+        }
+
+        const response = page.waitForResponse('**/auth/logout')
+        release.resolve()
+        expect((await response).status()).toBe(403)
+        await page.waitForLoadState('networkidle')
+
+        if (superseded) {
+          await expect(page.getByText('Bob', { exact: true })).toBeVisible()
+          await expect(
+            page.getByRole('button', { name: 'Knowledge space Bob space' }),
+          ).toBeVisible()
+          await expect(signOut).toBeVisible()
+          await expect(page.getByRole('alert')).toHaveCount(0)
+        } else {
+          await expect(page.getByRole('alert')).toContainText(
+            'Check your connection and reload the page.',
+          )
+          await expect(signOut).toHaveCount(0)
+        }
+      } finally {
+        release.resolve()
+      }
+    },
+  )
+}
