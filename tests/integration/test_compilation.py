@@ -481,6 +481,78 @@ def test_budget_requests_tokens_and_missing_usage_do_not_refill(compiler):
     assert budget['charged_tokens'] == 100 and budget['requests'] == 1 and budget['usage_unknown']
 
 
+@pytest.mark.parametrize('usage,expected', [
+    ({'input_tokens':17,'cached_input_tokens':9,'output_tokens':4}, 21),
+    ({'input_tokens':0,'output_tokens':0}, 0),
+    ({'input_tokens':17}, None),
+    ({'output_tokens':4}, None),
+    ({'input_tokens':True,'output_tokens':4}, None),
+    ({'input_tokens':-1,'output_tokens':4}, None),
+])
+def test_codex_usage_through_return_checkpoint(compiler, tmp_path, monkeypatch, usage, expected):
+    import json
+    import os
+    import sys
+    from types import SimpleNamespace
+    from c0_compiler.model import Codex, READ_TOOLS
+    from c0_compiler.runner import Runner
+
+    # Exercise the actual CLI adapter with an owned event emitter.
+    decision = {'title':'Usage fixture','synthesis':'Read the original.',
+        'classification':'supported_synthesis','citations':[],'topics':[],
+        'no_change':True,'operation':None,'arguments':None}
+    events = [{'type':'thread.started','thread_id':'synthetic-usage-thread'}, {'type':'turn.started'},
+        {'type':'item.completed','item':{'type':'agent_message','text':json.dumps(decision)}},
+        {'type':'turn.completed','usage':usage}]
+    raw = ''.join(json.dumps(event)+'\n' for event in events)
+    binary = tmp_path/'codex'
+    binary.write_text(f'#!{sys.executable}\n'
+        'import sys\n'
+        'if sys.argv[1:] == ["--version"]:\n'
+        '    print("codex-cli 0.166.0")\n'
+        'else:\n'
+        '    sys.stdin.buffer.read()\n'
+        f'    sys.stdout.write({raw!r})\n')
+    binary.chmod(0o700)
+    monkeypatch.setenv('PATH', str(tmp_path), prepend=os.pathsep)
+
+    service, owner, *_ = compiler
+    reserve = Codex.reservation_tokens
+    policy = enable(compiler, daily_model_tokens=reserve*2)
+    bindings, _ = support(compiler)
+    propose(compiler, bindings, topic_key='usage/earlier')
+    propose(compiler, bindings, topic_key='usage/current')
+    run = claim(compiler, task_limit=2)
+    tasks = {task['topic_key']:task for task in run['tasks']}
+    outstanding = str(uuid4())
+    run = checkpoint(compiler, run, 'reserve_model', tasks['usage/earlier'],
+        request_id=outstanding, reserved_tokens=reserve)
+    run = checkpoint(compiler, run, 'start_model', request_id=outstanding)
+
+    def call(name, *, space_id, data):
+        assert name=='compilation_run_checkpoint' and space_id==policy['space_id']
+        return service.checkpoint(owner, data['data'], idempotency_key=data['idempotency_key'])
+
+    client = SimpleNamespace(space_id=policy['space_id'], call=call,
+        operations={name:{'input_schema':{}} for name in READ_TOOLS})
+    runner = Runner(client, {'state_dir':str(tmp_path),'binding_hash':'synthetic-usage','adapter':'codex',
+        'model':'gpt-6.1-sol','timeout_seconds':5,'protocol':'Read original evidence.',
+        'max_model_calls':1,'max_input_bytes':65536,'max_output_tokens':2048})
+    runner.run, runner.lease = run['run'], run['lease']
+    result, request_id = runner.infer(tasks['usage/current'], {})
+    assert result=={k:v for k,v in decision.items() if k not in ('operation','arguments')}
+
+    status = service.status(owner, run_id=run['run']['id'])
+    calls = status['runs'][0]['data']['calls']
+    assert calls[outstanding]['state']=='started' and calls[outstanding]['observed_tokens'] is None
+    assert calls[request_id]['state']=='returned'
+    budget = status['budgets'][0]['data']
+    assert budget['usage_unknown'] and budget['requests']==2 and budget['charged_tokens']==reserve*2
+    assert (calls[request_id]['observed_tokens'],runner.state['model']['observed_tokens'],
+        budget['observed_tokens'],budget['unknown_requests'])==(
+            expected,expected,0 if expected is None else expected,2 if expected is None else 1)
+
+
 def test_late_authority_loss_is_rechecked_after_lock_wait(compiler, monkeypatch):
     from threading import Event
     service, owner, *_ = compiler

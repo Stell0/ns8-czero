@@ -188,7 +188,12 @@ def decode_codex(events):
             raise ValueError()
         if operation is not None and type(json.loads(arguments)) is not dict: raise ValueError()
         complete=next(e for e in reversed(events) if e.get('type')=='turn.completed')
-        usage=complete.get('usage',{});total=sum(usage.get(k,0) for k in ('input_tokens','output_tokens'))
+        usage=complete.get('usage')
+        total=None
+        if isinstance(usage,dict):
+            counters=(usage.get('input_tokens'),usage.get('output_tokens'))
+            if all(type(count) is int and count>=0 for count in counters):
+                total=sum(counters)
         if value.get('operation') is not None:
             value={k:value[k] for k in ('operation','arguments')}
             result=[{'type':'function_call','name':'c0_read','call_id':str(uuid4()),'arguments':json.dumps(value)}]
@@ -198,6 +203,6 @@ def decode_codex(events):
             Runner.validate_decision(value)
             result=[{'type':'message','content':[{'type':'output_text','text':json.dumps(value)}]}]
         return {'id':next(e['thread_id'] for e in events if e.get('type')=='thread.started'),
-            'status':'completed','output':result,'usage':{'total_tokens':total or None}}
+            'status':'completed','output':result,'usage':{'total_tokens':total}}
     except Exception:
         raise C0Error('invalid_codex_response') from None
