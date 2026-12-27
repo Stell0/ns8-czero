@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test'
-import { api, shared } from './fixtures'
+import { expect, test, type Page } from '@playwright/test'
+import { api, privateSpace, shared } from './fixtures'
 
 const types = [
   { name: 'inventory', label: 'Inventory' },
@@ -145,4 +145,206 @@ test('an explicit record type loads independently of type discovery', async ({
       url.searchParams.get('type') === 'supplies' &&
       url.searchParams.get('offset') === '50',
   )
+})
+
+const fullPage = Array.from({ length: 50 }, (_, index) => ({
+  ...record,
+  id: `record-${index + 1}`,
+  data: { name: `Record ${index + 1}` },
+}))
+
+async function withTypeCatalog(page: Page) {
+  await api(page)
+  await page.route('**/api/v1/object-types', (route) =>
+    route.fulfill({ json: { types } }),
+  )
+}
+
+test('Previous recovers an empty last Records page and preserves history', async ({
+  page,
+}) => {
+  await withTypeCatalog(page)
+  const requests: URLSearchParams[] = []
+  let release!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/api/v1/objects?**', async (route) => {
+    const { searchParams } = new URL(route.request().url())
+    requests.push(searchParams)
+    const isLastPage = searchParams.get('offset') === '50'
+    if (isLastPage) await held
+    return route.fulfill({ json: { objects: isLastPage ? [] : fullPage } })
+  })
+
+  const main = page.getByRole('main')
+  const rows = main.getByRole('link', { name: /^Record \d+$/ })
+  const previous = main.getByRole('button', { name: 'Previous', exact: true })
+  const next = main.getByRole('button', { name: 'Next', exact: true })
+  const empty = main.getByText('No items found')
+  try {
+    await page.goto(`/explore/entities?space_id=${privateSpace}`)
+    await main
+      .getByRole('navigation')
+      .getByRole('link', { name: 'Structured records' })
+      .click()
+    await expect(rows).toHaveCount(50)
+    await next.click()
+    await expect(main.getByLabel('Loading…')).toBeVisible()
+    await expect(previous).toHaveCount(0)
+    await expect(next).toHaveCount(0)
+  } finally {
+    release()
+  }
+
+  await expect(empty).toBeVisible()
+  await expect(previous).toBeEnabled()
+  await expect(next).toBeDisabled()
+  await previous.click()
+  await expect(rows).toHaveCount(50)
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get('space_id') === privateSpace &&
+      url.searchParams.get('offset') === '0',
+  )
+  await page.goBack()
+  await expect(empty).toBeVisible()
+  await expect(previous).toBeEnabled()
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get('space_id') === privateSpace &&
+      url.searchParams.get('offset') === '50',
+  )
+  await page.goForward()
+  await expect(rows).toHaveCount(50)
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get('space_id') === privateSpace &&
+      url.searchParams.get('offset') === '0',
+  )
+  expect(requests.map((params) => params.get('offset'))).toEqual(
+    expect.arrayContaining(['0', '50']),
+  )
+  for (const params of requests) {
+    expect(params.get('space_id')).toBe(privateSpace)
+    expect(params.get('type_name')).toBe('inventory')
+  }
+})
+
+test('Italian Records deep link retains type and space when Previous reaches the first page', async ({
+  page,
+}) => {
+  await page.addInitScript(() => localStorage.setItem('c0-language', 'it'))
+  await page.setViewportSize({ width: 390, height: 900 })
+  await withTypeCatalog(page)
+  const requests: (string | null)[][] = []
+  await page.route('**/api/v1/objects?**', (route) => {
+    const { searchParams } = new URL(route.request().url())
+    const offset = searchParams.get('offset')
+    requests.push([
+      searchParams.get('space_id'),
+      searchParams.get('type_name'),
+      offset,
+    ])
+    return route.fulfill({
+      json: {
+        objects: offset === '0' ? [{ ...record, type_name: 'supplies' }] : [],
+      },
+    })
+  })
+
+  const main = page.getByRole('main')
+  const previous = main.getByRole('button', { name: 'Precedente', exact: true })
+  await page.goto(
+    `/explore/records?space_id=${privateSpace}&type=supplies&offset=17#main`,
+  )
+  await expect(main.getByText('Nessun elemento trovato')).toBeVisible()
+  await expect(previous).toBeEnabled()
+  await expect(
+    main.getByRole('button', { name: 'Successivo', exact: true }),
+  ).toBeDisabled()
+  await previous.press('Enter')
+  await expect(main.getByRole('link', { name: 'Fixture record' })).toBeVisible()
+  await expect(previous).toBeDisabled()
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get('space_id') === privateSpace &&
+      url.searchParams.get('type') === 'supplies' &&
+      url.searchParams.get('offset') === '0' &&
+      url.hash === '#main',
+  )
+  expect(requests).toEqual([
+    [privateSpace, 'supplies', '17'],
+    [privateSpace, 'supplies', '0'],
+  ])
+})
+
+test('an empty first Records page has no pagination', async ({ page }) => {
+  await withTypeCatalog(page)
+  await page.route('**/api/v1/objects?**', (route) =>
+    route.fulfill({ json: { objects: [] } }),
+  )
+  await page.goto(`/explore/records?space_id=${privateSpace}`)
+  const main = page.getByRole('main')
+  await expect(main.getByText('No items found')).toBeVisible()
+  await expect(
+    main.getByRole('button', { name: /^(Previous|Next)$/ }),
+  ).toHaveCount(0)
+})
+
+test('Records pagination clears when access to the selected space is lost', async ({
+  page,
+}) => {
+  await withTypeCatalog(page)
+  const requests: (string | null)[][] = []
+  let revoked = false
+  await page.route('**/api/v1/spaces?**', (route) =>
+    route.fulfill({
+      json: {
+        spaces: [
+          { id: shared, name: 'Shared', shared: true, role: 'reader' },
+          ...(revoked
+            ? []
+            : [
+                {
+                  id: privateSpace,
+                  name: 'Protected',
+                  shared: false,
+                  role: 'reader',
+                },
+              ]),
+        ],
+      },
+    }),
+  )
+  await page.route('**/api/v1/objects?**', (route) => {
+    const { searchParams } = new URL(route.request().url())
+    const offset = searchParams.get('offset')
+    requests.push([searchParams.get('space_id'), offset])
+    if (offset === '0') return route.fulfill({ json: { objects: fullPage } })
+    revoked = true
+    return route.fulfill({ status: 403, json: { detail: 'permission_denied' } })
+  })
+
+  await page.goto(`/explore/records?space_id=${privateSpace}`)
+  const main = page.getByRole('main')
+  const rows = main.getByRole('link', { name: /^Record \d+$/ })
+  await expect(rows).toHaveCount(50)
+  await main.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(
+    page.getByText('You do not have access to this space.', { exact: false }),
+  ).toBeVisible()
+  await expect(rows).toHaveCount(0)
+  await expect(
+    main.getByRole('button', { name: /^(Previous|Next)$/ }),
+  ).toHaveCount(0)
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get('space_id') === privateSpace &&
+      url.searchParams.get('offset') === '50',
+  )
+  expect(requests).toEqual([
+    [privateSpace, '0'],
+    [privateSpace, '50'],
+  ])
 })

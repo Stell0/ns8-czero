@@ -58,6 +58,12 @@ function selectType(value: unknown) {
     query: { ...route.query, type: String(value), offset: 0 },
   })
 }
+function goToListOffset(value: number) {
+  void router.push({
+    query: { ...route.query, offset: Math.max(0, value) },
+    hash: route.hash,
+  })
+}
 const list = useResource(
   () => `${kind.value}:${selectedType.value}:${offset.value}`,
   async () => {
@@ -171,40 +177,48 @@ function referencePath(kind: string, id: string) {
       />
       <ResourceState v-else :loading="types.isPending.value" />
     </template>
-    <ResourceState
-      v-else-if="!id"
-      :error="list.error.value"
-      :loading="list.isPending.value"
-      :empty="list.data.value?.length === 0"
-      ><ul class="space-y-3">
-        <li v-for="item in list.data.value" :key="item.id">
-          <RouterLink :to="`/explore/${kind}/${item.id}`" class="text-link">{{
-            item.label ||
-            item.predicate ||
-            item.data?.title ||
-            item.data?.name ||
-            item.id
-          }}</RouterLink>
-        </li>
-      </ul>
-      <div class="mt-4 flex gap-3">
+    <div v-else-if="!id" class="space-y-4">
+      <ResourceState
+        :error="list.error.value"
+        :loading="list.isPending.value"
+        :empty="list.data.value?.length === 0"
+      >
+        <ul class="space-y-3">
+          <li v-for="item in list.data.value" :key="item.id">
+            <RouterLink :to="`/explore/${kind}/${item.id}`" class="text-link">{{
+              item.label ||
+              item.predicate ||
+              item.data?.title ||
+              item.data?.name ||
+              item.id
+            }}</RouterLink>
+          </li>
+        </ul>
+      </ResourceState>
+      <div
+        v-if="
+          list.data.value &&
+          !list.isPending.value &&
+          (offset > 0 || list.data.value.length > 0)
+        "
+        class="flex gap-3"
+      >
         <NeButton
           kind="secondary"
           :disabled="offset === 0"
-          @click="
-            router.push({ query: { ...route.query, offset: offset - 50 } })
-          "
-          >{{ t('common.previous') }}</NeButton
-        ><NeButton
-          kind="secondary"
-          :disabled="list.data.value?.length !== 50"
-          @click="
-            router.push({ query: { ...route.query, offset: offset + 50 } })
-          "
-          >{{ t('common.next') }}</NeButton
+          @click="goToListOffset(offset - 50)"
         >
-      </div></ResourceState
-    >
+          {{ t('common.previous') }}
+        </NeButton>
+        <NeButton
+          kind="secondary"
+          :disabled="list.data.value.length !== 50"
+          @click="goToListOffset(offset + 50)"
+        >
+          {{ t('common.next') }}
+        </NeButton>
+      </div>
+    </div>
     <ResourceState
       v-else
       :error="detail.error.value"
