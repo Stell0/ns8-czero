@@ -36,9 +36,11 @@ def test_compiler_guidance_needs_all_actual_publication_capabilities():
 def test_m1_consumer_omits_only_unavailable_publication_adapters(monkeypatch):
     import importlib.util
     from fastapi import FastAPI
-    from fastapi.exceptions import RequestValidationError
     from czero_app.compilation import install
     from czero_app.operations import OperationCatalog
+    from czero_core.compilation import CompilationService
+    # The M1 service also predates the independent proposal lookup.
+    monkeypatch.delattr(CompilationService, 'match_proposal', raising=False)
     real = importlib.util.find_spec
     monkeypatch.setattr(importlib.util, 'find_spec', lambda name: None if name in (
         'czero_core.compilation_plans','czero_core.compilation_plan_schema') else real(name))
@@ -47,6 +49,7 @@ def test_m1_consumer_omits_only_unavailable_publication_adapters(monkeypatch):
     paths = [r.path for r in app.routes if r.path.startswith('/api/v1/compilation/')]
     assert len(paths) == 10 and '/api/v1/compilation/status' in paths
     assert '/api/v1/compilation/apply' not in paths
+    assert '/api/v1/compilation/proposals/match' not in paths
 
 
 def test_feedback_guidance_requires_every_actual_read_and_write_capability():
