@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { NeButton } from '@nethesis/vue-components'
+import { NeButton, NeInlineNotification } from '@nethesis/vue-components'
 import { knowledge, type Page, type PageSummary } from '../api/knowledge'
 import { ApiError, apiURL, request } from '../api/client'
 import { useResource } from '../api/queries'
@@ -54,11 +54,26 @@ const breadcrumbs = useResource(
             const parent = await request<Page>(
               `wiki/pages/resolve?slug=${encodeURIComponent(slug)}`,
             )
-            return { slug, label: parent.content.title, id: parent.id }
+            return {
+              slug,
+              label: parent.content.title,
+              id: parent.id,
+              unavailable: false,
+            }
           } catch (error) {
-            if (error instanceof ApiError && error.status === 404)
-              return { slug, label: name.replaceAll('-', ' '), id: '' }
-            throw error
+            if (!(error instanceof ApiError)) throw error
+            const unavailable =
+              error.status === 0 ||
+              error.status === 408 ||
+              error.status === 429 ||
+              (error.status >= 500 && error.status < 600)
+            if (error.status !== 404 && !unavailable) throw error
+            return {
+              slug,
+              label: name.replaceAll('-', ' '),
+              id: '',
+              unavailable,
+            }
           }
         },
       ),
@@ -99,6 +114,13 @@ function more() {
       :loading="page.isPending.value"
     >
       <template v-if="page.data.value">
+        <NeInlineNotification
+          v-if="breadcrumbs.data.value?.some((parent) => parent.unavailable)"
+          role="status"
+          kind="warning"
+          :title="t('reader.parentsUnavailable')"
+          :description="t('errors.unavailable')"
+        />
         <nav :aria-label="t('nav.wiki')" class="flex flex-wrap gap-2 text-sm">
           <RouterLink to="/wiki" class="text-link">{{
             t('nav.wiki')

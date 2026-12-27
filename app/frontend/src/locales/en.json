@@ -145,6 +145,7 @@
   },
   "reader": {
     "toc": "On this page",
+    "parentsUnavailable": "Some parent pages could not be loaded.",
     "facts": "Linked facts",
     "evidence": "Evidence",
     "provenance": "Provenance",

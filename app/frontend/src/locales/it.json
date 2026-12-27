@@ -145,6 +145,7 @@
   },
   "reader": {
     "toc": "In questa pagina",
+    "parentsUnavailable": "Impossibile caricare alcune pagine della gerarchia.",
     "facts": "Fatti collegati",
     "evidence": "Prove",
     "provenance": "Provenienza",
