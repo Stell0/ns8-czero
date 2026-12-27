@@ -552,6 +552,34 @@ Fetch original C0 main regularly and keep development changes rebased on it. Res
 Review Core dependency updates and managed infrastructure proposals through `c0-upstream.json` and `scripts/sync-upstream.py`. The updater preserves customized files for review rather than overwriting them. Use `c0-upgrade-from-upstream` for upgrades and `c0-contribute-upstream` for reusable contributions. When your improvement can benefit the C0 base, open a focused upstream PR using `c0-contribute-upstream` and the installed `nethserver-pr` skill. Keep application branding, private deployment information and unfinished work separate from those contributions. Update the Codex-facing tool catalog, plugin/skills and documentation alongside behavior changes; verify the connection after upgrading.
 
 
+## Public documentation website
+
+The [C0 manual](https://stell0.github.io/ns8-czero/docs/) renders the Markdown in
+this directory with Docusaurus. Organize new pages by the reader's task and add
+them to the matching section in `docs/site/sidebars.mjs`. Write guides in the
+order people need the information: state the goal, list prerequisites, show
+the steps, then explain how to check the result. Keep detailed contracts and
+historical evidence linked from the relevant guides.
+
+Use relative Markdown links between pages. Links to files outside the manual
+are rendered as links to the repository. Use a descriptive title and retain
+existing heading anchors when reorganizing a page.
+
+With Node.js 24, run:
+
+```sh
+npm --prefix docs/site ci --ignore-scripts
+npm --prefix docs/site run build
+npm --prefix docs/site run serve
+```
+
+Open the manual at `http://localhost:3000/ns8-czero/docs/`. The GitHub Actions
+workflow builds the manual on documentation changes and deploys from `main`
+using the GitHub Pages Actions source and the `github-pages` environment.
+The `gh-pages` branch supplies the English and Italian homepages and their
+assets. After updating the homepage branch, run **C0 documentation website**
+from `main` to publish the homepage and manual together.
+
 ## Repository documentation checks
 
 Run the existing offline link/anchor checks and their regression tests:

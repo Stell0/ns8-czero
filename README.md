@@ -8,7 +8,7 @@ C0 (CZero) is a self-hosted knowledge service and **Agentic RAG platform**. It g
 
 Use C0 for team procedures, support knowledge, ongoing research or project knowledge that must survive a chat or model change. You can also fork it to build an application on its reusable storage, permissions, APIs and delivery tools.
 
-[Quick start](#use-c0) · [Connect an agent](#connect-your-ai-assistant) · [LLM Wiki guide](docs/llm-wiki.md) · [Documentation](docs/index.md) · [Roadmap](PLAN.md#roadmap)
+[Quick start](#use-c0) · [Connect an agent](#connect-your-ai-assistant) · [LLM Wiki guide](docs/llm-wiki.md) · [Documentation](https://stell0.github.io/ns8-czero/docs/) · [Roadmap](PLAN.md#roadmap)
 
 ## What can C0 do for you?
 

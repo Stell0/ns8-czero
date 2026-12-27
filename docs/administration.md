@@ -1,20 +1,34 @@
 # Administer a C0 instance
 
+Use this guide to set up a C0 instance on NethServer 8 and give people access
+to it.
+
 ## Prerequisites and installation
 
-You need an NS8 node, an application DNS hostname, a certificate trusted by browsers and ChatGPT, and a compatible configured NS8 IdP/user domain. ChatGPT must be able to reach the application HTTPS endpoint. Hostname-root routing is required for MCP; an old cluster-prefix REST URL is insufficient.
+Before installing, prepare:
 
-C0 has verified development candidates; a stable NS8 release is not created by the documentation milestone. Use a reviewed immutable candidate from the [operator-facing candidate record](installation-candidate.md), not an assumed version tag. `main` and `latest` are moving development channels. The candidate record lists the measured native/IdP baseline; do not assume an old upstream README image example is available.
+- A NethServer 8 node and a configured NethServer sign-in provider and user domain.
+- A DNS hostname for C0 with a trusted HTTPS certificate. If you connect a remote
+  assistant, it must be able to reach that address. MCP uses the app's own
+  hostname.
+- A domain account to make the first C0 administrator.
+- A specific image tag from the [verified installation candidates](installation-candidate.md).
+  The available candidates are testing releases.
 
-From the NS8 leader, use the installed supported command with your chosen node:
+1. From the NS8 cluster leader, run the following command with your selected
+   tag and the numeric ID of the node that will host C0.
 
-```sh
-add-module ghcr.io/stell0/czero:<verified-candidate-tag> <node-id>
-```
+   ```sh
+   add-module ghcr.io/stell0/czero:<verified-candidate-tag> <node-id>
+   ```
 
-This is a template command: replace both bracketed values before running it. Inspect the task result and new module ID. Native module images select their matching app/database siblings; do not independently mix their versions.
-
-In Czero Settings, configure the hostname and certificate option. Enable NethServer sign-in, select the IdP and domain, and choose an existing domain account as owner. Save, wait for readiness, then sign in through the application link as that owner. TLS validation stays enabled. Do not change the cluster's shared IdP/proxy configuration to work around an application error.
+2. Check the task result for the new module ID. The module selects the matching
+   app and database images as a set.
+3. In **Czero Settings**, enter the hostname and configure its certificate.
+   Enable **NethServer sign-in**, select the provider and domain, and choose
+   the existing domain account as owner.
+4. Save the settings and wait for C0 to become ready. Open the application link
+   and sign in as the owner. If this fails, see [Operate and troubleshoot](#operate-and-troubleshoot).
 
 ## Admit users and grant spaces
 
