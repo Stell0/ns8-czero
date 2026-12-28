@@ -77,11 +77,13 @@ class Worker:
         for row in rows:
             self._fail(connection,row,"interrupted",now)
 
-    def _claim(self, connection, now, *, prefer_embedding=False):
+    def _claim(self, connection, now):
         row = connection.execute(text("""SELECT id FROM c0_jobs
             WHERE state = 'queued' AND available_at <= :now AND attempts < max_attempts
-            ORDER BY CASE WHEN (handler='embedding.index')=:prefer_embedding THEN 0 ELSE 1 END,
-                available_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED"""), {"now":now,"prefer_embedding":prefer_embedding}).scalar_one_or_none()
+            ORDER BY CASE WHEN (handler='embedding.index') = (
+                SELECT prefer_embedding FROM c0_worker_state WHERE singleton_id=1)
+                THEN 0 ELSE 1 END,
+                available_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED"""), {"now":now}).scalar_one_or_none()
         if row is None:
             return None
         job = connection.execute(text("""UPDATE c0_jobs SET state = 'running',
@@ -89,6 +91,9 @@ class Worker:
         connection.execute(text("""INSERT INTO c0_job_runs(id,job_id,attempt,state,started_at)
             VALUES (:id,:job,:attempt,'running',:now)"""),
             {"id":uuid4(),"job":job["id"],"attempt":job["attempts"],"now":now})
+        # Record the opposite of the class actually claimed in the claim transaction.
+        connection.execute(text("""UPDATE c0_worker_state SET prefer_embedding=:prefer_embedding
+            WHERE singleton_id=1"""), {"prefer_embedding": job["handler"] != "embedding.index"})
         return dict(job)
 
     def _execute(self, connection, job):
@@ -154,7 +159,7 @@ class Worker:
                         logger.warning('C0 source sweep failed (%s)', code)
                 while processed < max_jobs and time.monotonic() - started < budget_seconds:
                     with connection.begin():
-                        job = self._claim(connection,datetime.now(timezone.utc),prefer_embedding=processed % 2 == 0)
+                        job = self._claim(connection,datetime.now(timezone.utc))
                     if job is None:
                         break
                     self._execute(connection,job)

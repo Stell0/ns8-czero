@@ -353,8 +353,12 @@ def test_enabled_indexing_drains_across_worker_ticks_and_stops(indexed):
     store, fixtures, calls = indexed
     _, wiki, sources = fixtures
     for number in range(18):
-        version = upload(sources, data=('alpha '+str(number)).encode())
-        execute(sources, 'source.extract', version['id'])
+        upload(sources, data=('alpha '+str(number)).encode())
+    # Finish extraction and original cleanup before exercising the indexing queue.
+    source_worker = Worker(store.database, sources[2])
+    assert source_worker.tick(max_jobs=18) == 18
+    assert source_worker.tick(max_jobs=18) == 18
+    assert source_worker.tick() == 0
     registry = default_registry()
     register_embedding_handlers(registry, store)
     jobs = JobService(store.database, registry, wiki[0].access)
