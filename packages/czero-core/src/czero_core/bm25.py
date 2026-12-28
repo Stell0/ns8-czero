@@ -72,21 +72,23 @@ def search_documents(connection, query, *, space, limit, kind='all', offset=0, f
         ''' + wiki_joins + '''
         WHERE p.space_id=:space AND r.space_id=:space AND p.revision=r.number AND :wiki
         AND ''' + filters._predicate('r.created_at', 'p.deleted')
-    values = ','.join(f'({i},CAST(:terms_{i} AS text[]))' for i in range(len(groups)))
+    postings = ' UNION ALL '.join(
+        f'''SELECT document_id,{i} AS qid,frequency,originals FROM c0_lexical_terms
+            WHERE variants && CAST(:terms_{i} AS text[])'''
+        for i in range(len(groups)))
     sql = '''WITH eligible AS MATERIALIZED (''' + eligible + '''),
       corpus AS MATERIALIZED (
         SELECT e.*,d.length FROM eligible e JOIN c0_lexical_documents d ON d.id=e.id
       ), stats AS (
         SELECT count(*)::double precision AS n,avg(length) AS avgdl FROM corpus
-      ), query(qid,variants) AS MATERIALIZED (VALUES ''' + values + '''),
-      -- Keep GIN discovery independent of correlated current-pointer row estimates.
-      -- Eligibility still precedes document frequencies, scores and every limit.
-      matched_terms AS MATERIALIZED (
-        SELECT t.document_id,q.qid,t.frequency,t.originals
-        FROM query q JOIN c0_lexical_terms t ON t.variants && q.variants
+      ), matched_terms AS MATERIALIZED (
+        -- OFFSET 0 lets PostgreSQL cost each variant probe independently.
+        -- The corpus join precedes materialization of matched_terms.
+        SELECT t.document_id,t.qid,t.frequency,t.originals
+        FROM (''' + postings + ''' OFFSET 0) t JOIN corpus c ON c.id=t.document_id
       ), matches AS MATERIALIZED (
         SELECT t.document_id,t.qid,sum(t.frequency) AS tf
-        FROM matched_terms t JOIN corpus c ON c.id=t.document_id
+        FROM matched_terms t
         GROUP BY t.document_id,t.qid
       ), weights AS MATERIALIZED (
         SELECT qid,ln(1+(s.n-count(*)+0.5)/(count(*)+0.5)) AS idf

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import re
 from uuid import UUID
 from sqlalchemy import Uuid,bindparam,text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import NoResultFound, SQLAlchemyError
 from .current_content import ContentSuperseded
 from .identity import PermissionDenied,Role
 from .spaces import SpaceBound
@@ -118,21 +118,47 @@ class SearchService(SpaceBound):
             'revision':citation['version'],'title':citation['title'],'content_hash':citation['content_hash'],
             **excerpt(citation['body'],query,origin=citation['start_offset']),'citation':citation,'wiki':None}
 
-    def _wiki_hit(self,connection,key,query,*,chunk_id=None):
-        data=connection.execute(text('''SELECT r.*,p.slug FROM c0_wiki_revisions r
-            JOIN c0_wiki_pages p ON p.id=r.page_id WHERE p.space_id=:space AND r.id=:id'''),{'space':self._space(connection),'id':key}).mappings().one()
-        window=excerpt(data['body'],query)
-        if chunk_id is not None:
-            piece=connection.execute(text('SELECT body,start_offset FROM c0_wiki_chunks WHERE space_id=:space AND id=:id'),{'space':self._space(connection),'id':chunk_id}).mappings().one()
-            window=excerpt(piece['body'],query,origin=piece['start_offset'])
+    @staticmethod
+    def _wiki_passage(data,query,*,origin=0):
         return {'id':data['id'],'kind':'wiki_revision','resource_id':data['page_id'],
             'revision':data['number'],'title':data['title'],'content_hash':data['content_hash'],
-            **window,'citation':None,'wiki':{'page_id':data['page_id'],'revision_id':data['id'],
+            **excerpt(data['body'],query,origin=origin),'citation':None,'wiki':{'page_id':data['page_id'],'revision_id':data['id'],
                 'revision':data['number'],'slug':data['slug'],'content_hash':data['content_hash']}}
+
+    def _wiki_chunks(self, connection, ids):
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            return {}
+        # Candidate selection applied the archive policy. Keep its order and
+        # return a body only for the first chunk of each current revision.
+        rows = connection.execute(text('''SELECT w.id AS chunk_id,r.id,r.page_id,r.number,r.title,
+                r.content_hash,p.slug,w.start_offset,
+                CASE WHEN row_number() OVER (PARTITION BY r.id ORDER BY ranked.ord)=1
+                    THEN w.body END AS body
+            FROM unnest(CAST(:ids AS uuid[])) WITH ORDINALITY AS ranked(id,ord)
+            JOIN c0_wiki_chunks w ON w.id=ranked.id
+            JOIN c0_wiki_revisions r ON r.id=w.revision_id
+            JOIN c0_wiki_pages p ON p.id=r.page_id
+            WHERE w.space_id=:space AND r.space_id=:space AND p.space_id=:space AND r.number=p.revision'''),
+            {'space': self._space(connection), 'ids': ids}).mappings()
+        chunks = {row['chunk_id']: row for row in rows}
+        if len(chunks) != len(ids):
+            raise NoResultFound()
+        return chunks
+
+    def _wiki_hit(self,connection,key,query,*,chunk_id=None):
+        if chunk_id is not None:
+            data, = self._wiki_chunks(connection, [chunk_id]).values()
+            if str(data['id']) != str(key):
+                raise NoResultFound()
+            return self._wiki_passage(data,query,origin=data['start_offset'])
+        data=connection.execute(text('''SELECT r.*,p.slug FROM c0_wiki_revisions r
+            JOIN c0_wiki_pages p ON p.id=r.page_id WHERE p.space_id=:space AND r.id=:id'''),{'space':self._space(connection),'id':key}).mappings().one()
+        return self._wiki_passage(data,query)
 
     def _document_hits(self,connection,rows,query):
         keys=[row['id'] for row in rows if row['kind']=='chunk']
-        citations=iter(SourceService._citations(connection,keys,space_id=self._space(connection)))
+        citations=iter(SourceService._citations(connection,keys,space_id=self._space_id))
         return [{**(self._source_hit(connection,row['id'],query,citation=next(citations))
                     if row['kind']=='chunk' else self._wiki_hit(connection,row['id'],query)),
                  'score':float(row['rank'])} for row in rows]
@@ -155,19 +181,22 @@ class SearchService(SpaceBound):
             ) matches ORDER BY rank DESC,kind,id LIMIT :limit'''),
             {'space':self._space(connection),**lexical.parameters,'chunks':kind!='wiki','wiki':kind!='source','limit':limit}).mappings().all()
         rows,strategy=select_lexical(connection,query,fetch)
-        return [{**(self._source_hit(connection,row['id'],query) if row['kind']=='chunk'
-                    else self._wiki_hit(connection,row['id'],query)),'score':float(row['rank'])} for row in rows],strategy
+        return self._document_hits(connection,rows,query),strategy
 
     def _semantic(self,connection,vector,query,kind):
         rows=self.embeddings.nearest(connection,vector,limit=self.limits.candidates,kind=kind)
+        keys=[row['source_chunk_id'] for row in rows if row['source_chunk_id'] is not None]
+        citations=iter(SourceService._citations(connection,keys,space_id=self._space_id))
         result=[];seen=set()
+        wiki_ids = [row['wiki_chunk_id'] for row in rows if row['source_chunk_id'] is None]
+        wiki_chunks = self._wiki_chunks(connection, wiki_ids)
         for row in rows:
             if row['source_chunk_id'] is not None:
-                hit=self._source_hit(connection,row['source_chunk_id'],query)
+                hit=self._source_hit(connection,row['source_chunk_id'],query,citation=next(citations))
             else:
-                revision=connection.execute(text('SELECT revision_id FROM c0_wiki_chunks WHERE space_id=:space AND id=:id'),
-                    {'space':self._space(connection),'id':row['wiki_chunk_id']}).scalar_one()
-                hit=self._wiki_hit(connection,revision,query,chunk_id=row['wiki_chunk_id'])
+                piece=wiki_chunks.pop(row['wiki_chunk_id'], None)
+                if piece is None or piece['body'] is None:continue
+                hit=self._wiki_passage(piece,query,origin=piece['start_offset'])
             key=hit_key(hit)
             if key in seen:continue
             seen.add(key);result.append({**hit,'score':1.-float(row['distance'])})
@@ -224,10 +253,12 @@ class SearchService(SpaceBound):
         failures=[self.configuration_issue] if self.configuration_issue else []
         usage={};scored_count=0;truncated=0;method='text';graphs=[]
         desired=('hybrid' if self.embeddings.client else 'text') if mode=='auto' else mode
+        ordinary,lexical_strategy=None,None
         with self.database.engine.connect() as connection:
             connection.execution_options(isolation_level='REPEATABLE READ',postgresql_readonly=True)
             self._authorize(connection,actor)
-            ordinary,lexical_strategy=self._text(connection,query,limit=self.limits.candidates,kind=kind)
+            if desired!='semantic':
+                ordinary,lexical_strategy=self._text(connection,query,limit=self.limits.candidates,kind=kind)
             profile=None;ready=False
             if self.embeddings.client and desired!='text':
                 try:
@@ -260,6 +291,12 @@ class SearchService(SpaceBound):
                     else:failures.append('embedding_no_candidates')
                 except ProviderUnavailable as error:failures.append('embedding_'+error.reason)
                 except SQLAlchemyError:failures.append('embedding_storage_unavailable')
+        if hits is None:
+            # Semantic fallback reads current evidence after any provider I/O.
+            with self.database.engine.connect() as connection:
+                connection.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
+                self._authorize(connection,actor)
+                hits,lexical_strategy=self._text(connection,query,limit=self.limits.candidates,kind=kind)
         candidate_count=len(hits)
         if selected!='off':
             if self.scorer is None:failures.append('systemone_not_configured')
