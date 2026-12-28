@@ -180,8 +180,25 @@ class EmbeddingStore(SpaceBound):
 
     def _ready(self,connection,profile):
         if self.client.settings.input_format=='context-v1':
+            if profile['input_format']!='context-v1':
+                return False
+            options=connection.get_execution_options()
+            key=None
+            memo=self.database._embedding_coverage
+            if options.get('postgresql_readonly') and options.get('isolation_level')=='REPEATABLE READ':
+                space=self._space(connection)
+                epoch=connection.execute(text('SELECT epoch FROM c0_embedding_coverage_epochs WHERE space_id=:space'),
+                    {'space':space}).scalar_one_or_none()
+                if epoch is not None:
+                    key=(space,self.profile_id,profile['generation'],epoch)
+                    ready=memo.get(key)
+                    if ready is not None:
+                        return ready
             coverage=self._coverage(connection,profile)
-            return coverage['complete'] and coverage['source_expected']+coverage['wiki_expected']>0
+            ready=coverage['complete'] and coverage['source_expected']+coverage['wiki_expected']>0
+            if key is not None:
+                memo.remember(key,ready)
+            return ready
         return connection.execute(text('SELECT 1 FROM c0_embeddings WHERE space_id=:space AND profile_id=:id AND generation=:generation LIMIT 1'),
             {'space':self._space(connection),'id':self.profile_id,'generation':profile['generation']}).scalar_one_or_none() is not None
 

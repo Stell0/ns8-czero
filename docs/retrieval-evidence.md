@@ -29,6 +29,14 @@ Schema0037 records input format and invalidates contextual vectors transactional
 when their source/Wiki labels change. Ordinary source replacement still retires
 all old derivatives. Index workers reject inputs changed during provider I/O.
 
+The producer uses a per-space marker to reuse exact context-v1 coverage checks
+while the selected evidence and embedding generation are unchanged. Search
+rechecks authorization, the live generation and coverage after embedding I/O.
+An incomplete index or a changed generation uses lexical fallback. Exact
+diagnostic counts and filter-specific candidate checks still run when needed.
+Maintenance that bypasses the content triggers must reseed the markers before
+reopening search. A service restart discards the in-process coverage memo.
+
 Evaluate old/new formats in disposable instances, with full source/Wiki coverage,
 fixed models, source hashes, normalized queries and context budgets. Capture actual
 modes and fallbacks, measure useful evidence and complete subquestion coverage,
