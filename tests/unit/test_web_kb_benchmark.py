@@ -153,11 +153,14 @@ def test_faq_attribution_binds_citation_to_original():
 
 def test_three_arm_order_is_counterbalanced():
     arms = (*cli.ARMS, cli.CANDIDATE)
-    order = cli.schedule(questions(), 11, arms)
+    rows = questions()
+    order = cli.schedule(rows, 11, arms)
+    assert Counter(qid for qid, _ in order) == Counter(row["id"] for row in rows)
     assert all(set(row)==set(arms) for _,row in order)
-    for pos in range(3):
+    for pos in range(len(arms)):
         counts = Counter(row[pos] for _,row in order)
-        assert max(counts.values()) - min(counts.values()) <= 2
+        expected_arm_counts = [counts[arm] for arm in arms]
+        assert max(expected_arm_counts) - min(expected_arm_counts) <= 2
 
 
 def test_score_interval_keeps_uncertainty_on_zero_and_sparse_discordance():
