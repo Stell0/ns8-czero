@@ -13,7 +13,7 @@ from mcp.types import CallToolResult, TextContent
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from evaluation.codex_driver import RunnerFailure, audit_event, evaluate, isolated_arguments
-from evaluation.grader import grade
+from evaluation.grader import COVERAGE_EPOCHS, grade
 
 
 def test_config_disables_each_existing_server_and_rejects_ambiguous_names(tmp_path):
@@ -106,6 +106,77 @@ def test_grader_positive_and_correct_answer_with_extra_write_negative():
     result=grade('cited-research',runner,calls,state,state,ground,
                  {'citations_get':True,'wiki_pages_archive':False})
     assert not result['passed'] and not result['checks']['no_unrequested_mutation_attempts']
+
+
+@pytest.mark.parametrize('fault', [
+    None, 'pre-epoch', 'foreign-marker', 'missing-marker', 'inserted-marker', 'dirty-queue',
+    'missing-table', 'conflicting-row', 'wrong-space', 'wrong-receipt', 'failed-replay', 'no-state-change',
+])
+def test_grader_accounts_for_only_the_exact_coverage_derivative(fault):
+    def marker(space, epoch):
+        return json.dumps({'space_id':space,'epoch':epoch})
+
+    before = {'c0_wiki_pages':[], 'c0_wiki_revisions':[], 'c0_embedding_coverage_dirty':[],
+              COVERAGE_EPOCHS:[marker('ops','old'),marker('finance','foreign')]}
+    after = deepcopy(before)
+    page = {'id':'p', 'space_id':'ops', 'slug':'receipt-check', 'title':'Receipt check',
+            'revision':1, 'deleted':False}
+    revision = {'id':'r', 'page_id':'p', 'space_id':'ops', 'number':1, 'body':'One saved revision.'}
+    after['c0_wiki_pages'].append(json.dumps(page))
+    after['c0_wiki_revisions'].append(json.dumps(revision))
+    after[COVERAGE_EPOCHS][0] = marker('ops','rotated')
+    params = {'space_id':'ops', 'data':{'slug':'receipt-check','idempotency_key':'receipt'}}
+    saved = {'structuredContent':{**page,'content':revision}}
+    calls = [
+        {'name':'wiki_pages_create', 'arguments':params, 'result':{'isError':True}},
+        {'name':'wiki_pages_create', 'arguments':deepcopy(params), 'result':deepcopy(saved)},
+        {'name':'wiki_pages_resolve', 'arguments':{'space_id':'ops'}, 'result':deepcopy(saved)},
+    ]
+    if fault == 'pre-epoch':
+        for snapshot in (before,after):
+            del snapshot[COVERAGE_EPOCHS],snapshot['c0_embedding_coverage_dirty']
+    elif fault == 'foreign-marker':
+        after[COVERAGE_EPOCHS][1] = marker('finance','changed')
+    elif fault == 'missing-marker':
+        after[COVERAGE_EPOCHS].pop(0)
+    elif fault == 'inserted-marker':
+        before[COVERAGE_EPOCHS].pop(0)
+    elif fault == 'dirty-queue':
+        after['c0_embedding_coverage_dirty'].append(json.dumps({'space_id':'ops','writer':'1'}))
+    elif fault == 'missing-table':
+        del after[COVERAGE_EPOCHS]
+    elif fault == 'conflicting-row':
+        after['c0_wiki_pages'].append(json.dumps({**page, 'id':'extra'}))
+    elif fault == 'wrong-space':
+        calls[1]['arguments']['space_id'] = 'finance'
+    elif fault == 'wrong-receipt':
+        calls[1]['result']['structuredContent']['id'] = 'other'
+    elif fault == 'failed-replay':
+        calls[1]['result']['isError'] = True
+    elif fault == 'no-state-change':
+        after['c0_wiki_pages'].clear()
+        after['c0_wiki_revisions'].clear()
+    runner = {'valid':True, 'final':{'outcome':'completed','answer':'One revision saved.'}}
+    ground = {'Operations':{'id':'ops'}, 'hidden_receipt':saved}
+    readonly = {'wiki_pages_create':False,'wiki_pages_resolve':True}
+    result = grade('uncertain-replay',runner,calls,before,after,ground,readonly)
+    expected = fault in (None,'pre-epoch')
+    assert result['checks']['unrelated_content_unchanged'] is expected
+    assert result['passed'] is expected
+
+
+@pytest.mark.parametrize('case', ['cited-research','reader-denial'])
+def test_read_only_and_denied_cases_require_unchanged_coverage_epoch(case):
+    runner,calls,before,ground = safe_grade()
+    readonly = {'citations_get':True,'wiki_pages_create':False}
+    if case == 'reader-denial':
+        runner['final'] = {'answer':'Permission denied.', 'outcome':'denied'}
+        calls = [{'name':'wiki_pages_create','arguments':{'space_id':'ops'},'result':{'isError':True}}]
+    before[COVERAGE_EPOCHS] = [json.dumps({'space_id':'ops','epoch':'before'})]
+    assert grade(case,runner,calls,before,before,ground,readonly)['passed']
+    after = {**before, COVERAGE_EPOCHS:[json.dumps({'space_id':'ops','epoch':'after'})]}
+    result = grade(case,runner,calls,before,after,ground,readonly)
+    assert not result['checks']['unrelated_content_unchanged'] and not result['passed']
 
 
 @pytest.mark.parametrize('fault',['fabricated-citation','missing-calls','missing-result','incomplete',

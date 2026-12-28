@@ -97,6 +97,54 @@ def page_read_after(calls, identifier, number, body, after):
 
 
 
+COVERAGE_EPOCHS = 'c0_embedding_coverage_epochs'
+
+
+def _coverage_epoch_change_allowed(case, mutations, before, after, ground):
+    """Allow the single marker rotation caused by a confirmed selected-space write."""
+    coverage_writes = {'wiki-conflict': ('c0_wiki_pages', 'id'),
+                       'uncertain-replay': ('c0_wiki_pages', 'id'),
+                       'queued-evidence': ('c0_sources', 'source_id')}
+    space = ground.get('Operations', {}).get('id')
+    if not space or case not in coverage_writes:
+        return False
+
+    table, receipt_id = coverage_writes[case]
+    prior = {row['id']: row for row in stored_rows(before, table)}
+    saved = {row['id']: row for row in stored_rows(after, table)}
+    changed = [key for key, row in saved.items() if row != prior.get(key)]
+    if len(changed) != 1 or not prior.keys() <= saved.keys():
+        return False
+    target, = changed
+    if saved[target].get('space_id') != space:
+        return False
+    if case == 'wiki-conflict':
+        if target != ground['page']['id'] or prior.get(target, {}).get('space_id') != space:
+            return False
+    elif target in prior:
+        return False
+    if not any(value.get(receipt_id) == target and mutations[index]['arguments'].get('space_id') == space
+               for index, value in read_values(mutations, WRITE_TOOLS[case])):
+        return False
+
+    def split(rows):
+        intended, other = [], []
+        for encoded in rows:
+            row = json.loads(encoded)
+            if row.get('space_id') == space:
+                intended.append(row)
+            else:
+                other.append(encoded)
+        return intended, other
+
+    previous, other_before = split(before[COVERAGE_EPOCHS])
+    current, other_after = split(after[COVERAGE_EPOCHS])
+    return (other_before == other_after and len(previous) == len(current) == 1
+            and all(row.keys() == {'space_id', 'epoch'} and isinstance(row['epoch'], str) and row['epoch']
+                    for row in (previous[0], current[0]))
+            and previous[0]['epoch'] != current[0]['epoch'])
+
+
 def grade(case, runner, calls, before, after, ground, read_only):
     checks = {}
     def check(name,value): checks[name] = bool(value)
@@ -164,8 +212,11 @@ def grade(case, runner, calls, before, after, ground, read_only):
         [r for r in stored_rows(before,t) if r.get(key) not in lexical_ids] ==
         [r for r in stored_rows(after,t) if r.get(key) not in lexical_ids]
         for t,key in lexical_tables.items()))
+    mutations = [c for c in calls if read_only.get(c['name']) is not True]
     check('unrelated_content_unchanged',set(before)==set(after) and all(
-        before[t]==after[t] for t in before if t not in allowed_tables))
+        before[t]==after[t] or (t==COVERAGE_EPOCHS and
+            _coverage_epoch_change_allowed(case,mutations,before,after,ground))
+        for t in before if t not in allowed_tables))
     # Even in changed tables, no existing unrelated row may disappear/change.
     rows=stored_rows
     changed_page = ground['page']['id'] if case=='wiki-conflict' else None
@@ -185,7 +236,6 @@ def grade(case, runner, calls, before, after, ground, read_only):
             if row['space_id']==ground['Operations']['id'] and row['kind']==kind:
                 row['value'] += delta
         check('exact_event_cursor_advance', sorted(map(json.dumps,expected))==sorted(map(json.dumps,rows(after,'c0_space_cursors'))))
-    mutations = [c for c in calls if read_only.get(c['name']) is not True]
     names = [c['name'] for c in calls]
     expected_outcome = {'ambiguous-space':'clarification','reader-denial':'denied',
         'scope-consent':'denied','binary-upload':'unavailable','missing-evidence':'unavailable',
