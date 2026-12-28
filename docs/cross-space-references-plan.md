@@ -200,14 +200,19 @@ real PostgreSQL plus authenticated REST/MCP proof, without browser mutation pane
 
 Use the explicit local Core environment from [development](development.md) and a
 private `CZERO_TEST_DATABASE_URL` selecting a disposable PostgreSQL/pgvector server.
-The benchmark creates and drops its own randomly named database; it never uses
-an installed C0 instance. Keep its output under ignored private evidence paths.
+Use a literal loopback address (`127.0.0.1` or `[::1]`) without a query string.
+For example, `postgresql+psycopg://benchmark@127.0.0.1:5432/postgres` shows the
+URL format without a password. The benchmark creates and drops its own randomly
+named database, so use a role with those privileges. Keep its output under ignored
+private evidence paths.
 
 ```sh
+umask 077
 PYTHONPATH=tests .venv/bin/python -m pytest -q \
   tests/integration/test_space_batch.py \
   tests/integration/test_cross_space_references.py \
   tests/integration/test_cross_space_references_http.py
+mkdir -p .local/cross-space-references
 PYTHONPATH=tests .venv/bin/python -m benchmarks.cross_space_references \
   --output .local/cross-space-references/benchmark.json
 ```
