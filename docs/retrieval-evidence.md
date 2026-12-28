@@ -19,6 +19,11 @@ most of its window overlaps. Scoring sees bounded evidence from both passages;
 authorization and current-generation checks cover both. Clients budget the whole
 context and read supporting passages before concluding that evidence is absent.
 
+An explicit semantic search reads lexical candidates only if it needs to fall
+back to text. That fallback uses a fresh authorized snapshot of the selected
+space after any provider call, so it can reflect a newer publication. Search
+still checks access and current evidence before returning results.
+
 Embedding `input_format=legacy` remains the default and retains existing profile
 identities. Explicit `context-v1` uses a distinct profile and a bounded prefix of
 recorded product/version, title and original ancestor headings. The provider's

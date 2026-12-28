@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import json,os
 from types import SimpleNamespace
+from uuid import UUID
 import httpx2
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 from czero_core.current_content import ContentSuperseded
 from czero_core.embeddings import EmbeddingStore
 from czero_core.providers import SystemOneClient,ScorerSettings
@@ -12,6 +13,8 @@ from czero_core.retrieval import SearchService,SearchLimits
 from czero_core.knowledge import KnowledgeService
 from czero_core.structured import StructuredFilters, StructuredSearchService
 from test_embeddings import indexed,search,wiki,sources,access
+from test_sources import execute, upload
+from test_spaces import create, spaces
 from test_wiki import create_page,create_entity
 
 pytestmark=pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'),reason='isolated PostgreSQL required')
@@ -21,6 +24,83 @@ def configured(indexed,**kwargs):
     store,fixtures,_=indexed
     service=SearchService(store.database,fixtures[1][0].access,embedding_client=store.client,**kwargs)
     return service,fixtures[1]
+
+
+@pytest.mark.parametrize(('mode', 'query', 'expected_batches'), [
+    ('text', '"alpha evidence"', 1),
+    ('semantic', '"alpha paraphrase"', 1),
+    ('semantic', '"alpha evidence"', 1),
+])
+def test_search_batches_current_source_citations_in_rank_order(spaces, indexed, mode, query, expected_batches):
+    store, (_, wiki, sources), _ = indexed
+    service, _ = configured(indexed)
+    space = UUID(create(spaces)['id'])
+    service = service.in_space(space)
+    actor = wiki[1]
+    selected_sources = (sources[0].in_space(space), *sources[1:])
+    selected_wiki = (wiki[0].in_space(space), *wiki[1:])
+    page = create_page(selected_wiki, body='alpha evidence Wiki')
+    marker = upload(sources, data=b'alpha evidence Shared only')
+    execute(sources, 'source.extract', marker['id'])
+    originals = {}
+    for body in ('alpha evidence café ' * 220 + '東京', 'alpha evidence short source'):
+        version = upload(selected_sources, data=body.encode())
+        execute(selected_sources, 'source.extract', version['id'])
+        document = selected_sources[0].document(actor, version['id'])
+        originals[str(document['id'])] = body
+
+    with store.database.engine.begin() as connection:
+        store._index_batch(connection)
+        ranked_lines = connection.execute(text('''SELECT id,'chunk' AS kind,
+                ts_rank_cd(search_vector, websearch_to_tsquery('simple', :query)) AS score
+            FROM c0_chunks WHERE space_id=:space
+            UNION ALL
+            SELECT id,'wiki_revision',ts_rank_cd(search_vector, websearch_to_tsquery('simple', :query))
+            FROM c0_wiki_revisions WHERE id=:wiki ORDER BY score DESC,kind,id'''),
+            {'space': space, 'query': query, 'wiki': page['content']['id']}).mappings().all()
+        nearest = service.embeddings.nearest(connection, [1, 0, 0], kind='all')
+
+    batches = []
+    def observe(connection, cursor, statement, params, context, executemany):
+        if 'c.id AS chunk_id' in statement:
+            batches.append((params['space'], list(map(str, params['ids']))))
+
+    event.listen(store.database.engine, 'before_cursor_execute', observe)
+    try:
+        result = service.search(actor, query, mode=mode)
+        evidence_batches, batches = batches, []
+        wiki_only = service.search(actor, query, mode=mode, kind='wiki')
+    finally:
+        event.remove(store.database.engine, 'before_cursor_execute', observe)
+
+    assert result['retrieval_method'] == wiki_only['retrieval_method'] == mode
+    assert not result['fallback_reasons']
+    hits = result['hits']
+    assert {h['kind'] for h in hits} == {'chunk', 'wiki_revision'}
+    assert [h['id'] for h in wiki_only['hits']] == [page['content']['id']]
+    source_hits = [h for h in hits if h['kind'] == 'chunk']
+    assert len(source_hits) >= 3
+    assert all(h['resource_id'] != str(marker['source_id']) for h in source_hits)
+    if mode == 'text':
+        expected = [(str(row['id']), row['score']) for row in ranked_lines if row['score'] > 0]
+        assert result['lexical_strategy'] == 'websearch'
+    else:
+        expected = [(str(row['source_chunk_id'] or page['content']['id']), 1. - row['distance'])
+                    for row in nearest]
+    assert [h['id'] for h in hits] == [key for key, _ in expected]
+    assert [h['score'] for h in hits] == pytest.approx([score for _, score in expected])
+    for hit in source_hits:
+        citation = selected_sources[0].citation(actor, hit['id'])
+        assert hit['citation'] == {key: str(value) if isinstance(value, UUID) else value
+                                   for key, value in citation.items()}
+        original = originals[hit['citation']['document_id']]
+        assert original[hit['start_offset']:hit['end_offset']] == hit['excerpt']
+    assert any(h['start_offset'] > 0 for h in source_hits)
+    assert not batches  # Wiki-only (or empty strict lexical) needs no source citations.
+    lexical_ids = [str(row['id']) for row in ranked_lines if row['kind'] == 'chunk' and row['score'] > 0] if mode == 'text' else []
+    semantic_ids = [h['id'] for h in source_hits] if mode == 'semantic' else []
+    assert len(evidence_batches) == expected_batches, evidence_batches
+    assert evidence_batches == [(space, ids) for ids in (lexical_ids, semantic_ids) if ids]
 
 
 def test_semantic_paraphrase_hybrid_and_wiki_chunk_aggregation_keep_revision_identity(indexed):
