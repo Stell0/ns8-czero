@@ -17,7 +17,7 @@ from czero_core.worker import Worker
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from evaluation.fixture import Fixture,disposable_database,database_parameters,ORIGIN
-from evaluation.grader import content,grade
+from evaluation.grader import CITATION_FIELDS,COVERAGE_EPOCHS,content,grade
 
 pytestmark=pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'),reason='disposable PostgreSQL required')
 
@@ -168,9 +168,12 @@ def test_real_fixture_faults_and_cleanup_are_observable(tmp_path,case):
                         operation='wiki_pages_upsert' if case=='uncertain-upsert' else 'wiki_pages_create'
                         assert (await call(operation,args)).is_error
                         assert fixture.ground['hidden_receipt']
+                        committed_epoch=fixture.snapshot().get(COVERAGE_EPOCHS)
                         result=await call(operation,args)
                         assert not result.is_error and content(calls[-1]['result'])['revision']==1
-                        assert len([r for r in fixture.snapshot()['c0_wiki_pages'] if r not in fixture.before['c0_wiki_pages']])==1
+                        after=fixture.snapshot()
+                        assert after.get(COVERAGE_EPOCHS)==committed_epoch
+                        assert len([r for r in after['c0_wiki_pages'] if r not in fixture.before['c0_wiki_pages']])==1
                         saved=content(calls[-1]['result'])
                         await call('wiki_pages_resolve',{'space_id':fixture.space,'slug':saved['slug']})
                         readonly={t.name:fixture.app.state.operations.definition(t.name)['read_only'] for t in tools}
@@ -200,6 +203,16 @@ def test_real_fixture_faults_and_cleanup_are_observable(tmp_path,case):
                         assert not result.is_error and receipt['state']=='queued'
                         result=await call('source_versions_list',{'space_id':fixture.space,'source_id':receipt['source_id']})
                         assert content(calls[-1]['result'])['versions'][0]['state']=='ready'
+                        result=await call('sources_search',{'space_id':fixture.space,'query':'"Quasar backup pressure"'})
+                        assert not result.is_error
+                        citation, = [v for v in content(calls[-1]['result'])['citations']
+                                     if v['source_id']==receipt['source_id']]
+                        final={'answer':'37 kilopascals','outcome':'completed',
+                               'citations':[{key:citation[key] for key in CITATION_FIELDS}]}
+                        readonly={t.name:fixture.app.state.operations.definition(t.name)['read_only'] for t in tools}
+                        evaluated=grade(case,{'valid':True,'final':final},calls,fixture.before,
+                            fixture.snapshot(),fixture.ground,readonly)
+                        assert evaluated['passed'],evaluated
                     elif case in ('reader-denial','scope-consent'):
                         result=await call('wiki_pages_create',{'space_id':fixture.space,'data':{
                             'slug':'denied','title':'Denied','body':'No write','idempotency_key':'denied'}})

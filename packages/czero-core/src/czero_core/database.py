@@ -1,13 +1,35 @@
 # Copyright (C) 2026 C0 contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 """PostgreSQL connections and bounded readiness for reusable Core services."""
+from collections import OrderedDict
 import os
+from threading import Lock
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
-SCHEMA_REVISION = "0053_worker_fairness"
+SCHEMA_REVISION = "0054_embedding_coverage"
+
+
+class _EmbeddingCoverageMemo:
+    def __init__(self) -> None:
+        self._entries = OrderedDict()
+        self._lock = Lock()
+
+    def get(self, key) -> bool | None:
+        with self._lock:
+            value = self._entries.get(key)
+            if value is not None:
+                self._entries.move_to_end(key)
+            return value
+
+    def remember(self, key, ready: bool) -> None:
+        with self._lock:
+            self._entries[key] = ready
+            self._entries.move_to_end(key)
+            if len(self._entries) > 256:
+                self._entries.popitem(last=False)
 
 
 class Database:
@@ -27,6 +49,13 @@ class Database:
         self.engine = create_engine(parsed, pool_pre_ping=True, pool_size=size,
             max_overflow=overflow, pool_timeout=timeout, hide_parameters=True,
             connect_args={"connect_timeout": 2, "options": "-c statement_timeout=5000 -c c0.content_protocol=1"})
+
+        self._embedding_coverage = _EmbeddingCoverageMemo()
+        event.listen(self.engine, "engine_disposed", self._reset_embedding_coverage)
+
+    def _reset_embedding_coverage(self, _engine) -> None:
+        # In-flight readers can only populate the old memo after disposal.
+        self._embedding_coverage = _EmbeddingCoverageMemo()
 
     def health(self) -> dict[str, str]:
         try:

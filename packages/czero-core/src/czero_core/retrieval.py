@@ -225,7 +225,7 @@ class SearchService(SpaceBound):
         usage={};scored_count=0;truncated=0;method='text';graphs=[]
         desired=('hybrid' if self.embeddings.client else 'text') if mode=='auto' else mode
         with self.database.engine.connect() as connection:
-            connection.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
+            connection.execution_options(isolation_level='REPEATABLE READ',postgresql_readonly=True)
             self._authorize(connection,actor)
             ordinary,lexical_strategy=self._text(connection,query,limit=self.limits.candidates,kind=kind)
             profile=None;ready=False
@@ -243,11 +243,17 @@ class SearchService(SpaceBound):
                     # Release DB connections before optional outbound I/O.
                     embedded=self.embeddings.client.embed([query]);usage['embedding']=embedded['usage']
                     with self.database.engine.connect() as connection:
-                        connection.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
+                        connection.execution_options(isolation_level='REPEATABLE READ',postgresql_readonly=True)
                         self._authorize(connection,actor)
-                        if self.embeddings.client.settings.input_format=='context-v1' and not self.embeddings._ready(connection,profile):
+                        current_ready=True
+                        if self.embeddings.client.settings.input_format=='context-v1':
+                            current=self.embeddings._profile(connection)
+                            current_ready=(current is not None and current['generation']==profile['generation']
+                                           and self.embeddings._ready(connection,current))
+                        if current_ready:
+                            semantic=self._semantic(connection,embedded['vectors'][0],query,kind)
+                        else:
                             semantic=[];failures.append('embedding_index_not_ready')
-                        else:semantic=self._semantic(connection,embedded['vectors'][0],query,kind)
                     if semantic:
                         hits=semantic if desired=='semantic' else reciprocal_rank_fusion(ordinary,semantic,document_level=True)
                         method=desired
