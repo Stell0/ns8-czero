@@ -153,7 +153,7 @@ def platform(monkeypatch, tmp_path):
 	monkeypatch.setenv('TCP_PORTS_RANGE', '20000-20032')
 	host = hosting.Host(state, tmp_path / 'units')
 	volumes, running, enabled, routes, calls = {}, set(), set(), {}, []
-	fail, activating = set(), set()
+	fail, activating, enabled_runtime, volume_labels = set(), set(), set(), {}
 	def run(command, **options):
 		calls.append(command)
 		if tuple(command) in fail:
@@ -161,8 +161,15 @@ def platform(monkeypatch, tmp_path):
 		if command[:3] == ['systemctl', '--user', 'is-active']:
 			return SimpleNamespace(returncode=0 if command[-1] in running else 3)
 		if command[:3] == ['systemctl', '--user', 'is-enabled']:
-			return SimpleNamespace(returncode=0 if command[-1] in enabled else 1)
+			return SimpleNamespace(returncode=0 if command[-1] in enabled | enabled_runtime else 1)
 		if command[:3] == ['systemctl', '--user', 'show']:
+			if '--property=UnitFileState' in command:
+				state = b'disabled'
+				if command[-1] in enabled:
+					state = b'enabled'
+				elif command[-1] in enabled_runtime:
+					state = b'enabled-runtime'
+				return SimpleNamespace(returncode=0, stdout=state + b'\n')
 			state = b'activating' if command[-1] in activating else b'active' if command[-1] in running else b'inactive'
 			return SimpleNamespace(returncode=0, stdout=state + b'\n')
 		if command[:3] == ['systemctl', '--user', 'start']:
@@ -172,15 +179,22 @@ def platform(monkeypatch, tmp_path):
 			activating.discard(command[-1])
 			running.discard(command[-1])
 		if command[:3] == ['systemctl', '--user', 'enable']:
-			enabled.add(command[-1])
+			links = enabled_runtime if '--runtime' in command else enabled
+			links.add(command[-1])
 		if command[:3] == ['systemctl', '--user', 'disable']:
-			enabled.discard(command[-1])
+			links = enabled_runtime if '--runtime' in command else enabled
+			links.discard(command[-1])
 			if '--now' in command:
+				activating.discard(command[-1])
 				running.discard(command[-1])
 		if command[:3] == ['podman', 'volume', 'create']:
 			if command[-1] in volumes:
 				return SimpleNamespace(returncode=125, stdout=b'', stderr=b'volume already exists')
 			volumes[command[-1]] = b''
+			volume_labels[command[-1]] = next((arg.split('=', 2)[2] for arg in command if arg.startswith('--label=')), '')
+		if command[:3] == ['podman', 'volume', 'inspect']:
+			name = command[-1]
+			return SimpleNamespace(returncode=0, stdout=f'{name} {volume_labels.get(name, "")}\n'.encode())
 		if command[:3] == ['podman', 'volume', 'export']:
 			options['stdout'].write(volumes[command[-1]])
 		if command[:3] == ['podman', 'volume', 'import']:
@@ -200,7 +214,8 @@ def platform(monkeypatch, tmp_path):
 	monkeypatch.setitem(sys.modules, 'agent', agent)
 	monkeypatch.setattr(subprocess, 'run', run)
 	monkeypatch.setattr(host, 'ready', lambda record, seconds=60: host.unit(record['id']) in running)
-	return SimpleNamespace(host=host, volumes=volumes, running=running, enabled=enabled, routes=routes, calls=calls, fail=fail, activating=activating, agent=agent)
+	return SimpleNamespace(host=host, volumes=volumes, volume_labels=volume_labels, running=running, enabled=enabled,
+		enabled_runtime=enabled_runtime, routes=routes, calls=calls, fail=fail, activating=activating, agent=agent)
 
 
 @pytest.mark.parametrize('field,value', [
@@ -334,17 +349,65 @@ def test_cli_rejects_unreadable_staged_update_before_replacing_service(
 	assert json.loads(capsys.readouterr().out) == before
 
 
-def test_failed_update_remains_visible_without_automatic_image_rollback(platform, monkeypatch):
+def test_failed_update_remains_visible_without_automatic_image_rollback(platform, monkeypatch, custom_app_cli, tmp_path, capsys):
 	p = platform
 	p.host.deploy(manifest(), start=True)
 	new = manifest()
 	new['image'] = new['image'].replace('a' * 64, 'b' * 64)
+	path = tmp_path / 'update.json'
+	write_custom_manifest(path, new)
+	ready = p.host.ready
 	monkeypatch.setattr(p.host, 'ready', lambda *a, **kw: False)
-	with pytest.raises(hosting.HostingError, match='not_ready'):
-		p.host.deploy(new, update=True)
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('update', path)
+	assert failure.value.code == 1
+	assert 'application_not_ready' in capsys.readouterr().err
 	assert p.host.inspect('first')['status'] == 'deployment_failed'
 	assert p.host.inspect('first')['image'] == new['image']
+	assert not p.host.inspect('first')['enabled']
+	# A fresh manager launches the enabled units.
+	p.running.clear()
+	p.running.update(p.enabled)
 	assert 'c0app-first.service' not in p.running
+	monkeypatch.setattr(p.host, 'ready', ready)
+	custom_app_cli('start', 'first')
+	assert p.host.inspect('first')['image'] == new['image']
+	assert p.host.inspect('first')['ready'] and 'c0app-first.service' in p.enabled
+
+
+@pytest.mark.parametrize('phase', ['previous', 'both-scopes', 'candidate'])
+def test_failed_replacement_disarms_runtime_enablement(platform, monkeypatch, custom_app_cli, tmp_path, phase):
+	p = platform
+	p.host.deploy(manifest(), start=True)
+	unit = p.host.unit('first')
+	if phase != 'candidate':
+		p.enabled_runtime.add(unit)
+	if phase == 'previous':
+		p.enabled.remove(unit)
+	path = tmp_path / 'replacement.json'
+	write_custom_manifest(path, {**manifest(), 'http_port': 8081})
+	write = p.host.write
+	runtime_at_publication = []
+
+	def record_enablement(record):
+		if record['status'] == 'deploying':
+			runtime_at_publication.append(unit in p.enabled_runtime)
+		write(record)
+
+	def fail_readiness(record, seconds=60):
+		if phase == 'candidate':
+			p.enabled_runtime.add(unit)
+		return False
+
+	monkeypatch.setattr(p.host, 'write', record_enablement)
+	monkeypatch.setattr(p.host, 'ready', fail_readiness)
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('update', path)
+
+	assert failure.value.code == 1
+	assert runtime_at_publication == [False]
+	assert p.host.record('first')['status'] == 'deployment_failed'
+	assert not p.enabled and not p.enabled_runtime and not p.running
 
 
 def test_stopped_application_stays_stopped_across_update(platform):
@@ -358,16 +421,353 @@ def test_stopped_application_stays_stopped_across_update(platform):
 	assert not p.host.inspect('first')['running']
 
 
-def test_remove_preserves_data_and_can_reinstall(platform):
+@pytest.mark.parametrize('restored', [False, True])
+def test_remove_preserves_data_and_can_reinstall(platform, custom_app_cli, tmp_path, restored):
 	p = platform
 	p.host.deploy(manifest(hostname='one.example.test'), start=True)
 	p.volumes['c0app-first-data'] = b'retained'
-	p.host.remove(p.host.record('first'))
+	custom_app_cli('remove', 'first')
+	if restored:
+		p.host.quiesce('backup')
+		p.host.export()
+		p.host.recovery.unlink()
+		p.volumes.clear()
+		custom_app_cli('restore')
 	assert not p.routes and not p.running
 	assert p.volumes['c0app-first-data'] == b'retained'
 	assert not (p.host.units / 'c0app-first.service').exists()
-	p.host.deploy(manifest())
+	p.fail.add(('systemctl', '--user', 'stop', 'c0app-first.service'))
+	previous = p.host.record('first')
+	path = tmp_path / 'reinstall.json'
+	write_custom_manifest(path, manifest())
+	custom_app_cli('install', path)
+	current = p.host.record('first')
+	assert current['port'] == previous['port']
+	assert current['previous_generation'] == previous['generation']
+	assert hosting.read_json(p.host.root / 'first' / previous['generation'] / 'deployment.json') == previous
 	assert p.volumes['c0app-first-data'] == b'retained'
+
+
+def test_first_install_can_retry_after_port_allocation_failure(platform, monkeypatch, custom_app_cli, tmp_path):
+	p = platform
+	path = tmp_path / 'install.json'
+	write_custom_manifest(path, manifest())
+	monkeypatch.delenv('TCP_PORTS_RANGE')
+
+	def allocate(*args, **kwargs):
+		raise OSError('synthetic allocator disconnect')
+
+	p.agent.allocate_ports = allocate
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('install', path)
+	assert failure.value.code == 1
+	assert not p.volumes and not p.host.records()
+	receipt = p.host.state / 'custom-app-ports.json'
+	assert hosting.read_json(receipt)['status'] == 'allocating'
+	hosting.save(receipt, {'module': p.host.module, 'status': 'allocated', 'ports': list(range(21000, 21032))})
+	custom_app_cli('install', path)
+	assert p.host.record('first')['port'] == 21000
+	assert p.volumes == {'c0app-first-data': b''}
+
+
+@pytest.mark.parametrize('update', [False, True])
+def test_failed_pull_discards_only_unpublished_private_files(platform, custom_app_cli, tmp_path, update):
+	p = platform
+	root = p.host.root / 'first'
+	if update:
+		p.host.deploy(manifest(environment={'VALUE': 'current'}), start=True)
+	previous = p.host.record('first') if update else None
+	files = {path.relative_to(root): path.read_bytes() for path in root.rglob('*') if path.is_file()}
+	new = manifest(environment={'VALUE': 'candidate'})
+	new['image'] = new['image'].replace('a' * 64, 'b' * 64)
+	path = tmp_path / 'deployment.json'
+	write_custom_manifest(path, new)
+	pull = ('podman', 'pull', new['image'])
+	p.fail.add(pull)
+	command = 'update' if update else 'install'
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli(command, path)
+	assert failure.value.code == 1
+	assert {path.relative_to(root): path.read_bytes() for path in root.rglob('*') if path.is_file()} == files
+	assert p.host.records() == ([previous] if update else [])
+	assert bool(p.running) == update
+	p.fail.remove(pull)
+	custom_app_cli(command, path)
+	assert p.host.inspect('first')['image'] == new['image']
+
+
+@pytest.mark.parametrize('state', ['inactive', 'active', 'activating'])
+def test_failed_update_publication_restores_prior_service(platform, monkeypatch, custom_app_cli, tmp_path, state):
+	p = platform
+	running = state != 'inactive'
+	p.host.deploy(manifest(), start=running)
+	if state == 'activating':
+		p.running.remove(p.host.unit('first'))
+		p.activating.add(p.host.unit('first'))
+	previous = p.host.record('first')
+	p.volumes['c0app-first-data'] = b'current data'
+	path = tmp_path / 'update.json'
+	write_custom_manifest(path, {**manifest(), 'memory_mb': 384})
+	write = p.host.write
+
+	def fail_publication(record):
+		if record['generation'] != previous['generation']:
+			raise OSError('synthetic failed registration write')
+		write(record)
+
+	monkeypatch.setattr(p.host, 'write', fail_publication)
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('update', path)
+	assert failure.value.code == 1
+	assert p.host.record('first') == previous
+	assert p.host.inspect('first')['running'] == running
+	assert (p.host.unit('first') in p.enabled) == running
+	assert p.volumes['c0app-first-data'] == b'current data'
+	assert {item.name for item in (p.host.root / 'first').iterdir() if item.is_dir()} == {previous['generation']}
+
+
+@pytest.mark.parametrize('owned', [False, True])
+def test_recover_interrupted_first_install_checks_volume_ownership(platform, monkeypatch, custom_app_cli, tmp_path, owned):
+	p = platform
+	path = tmp_path / 'install.json'
+	write_custom_manifest(path, manifest(environment={'VALUE': 'staged'}))
+	write = p.host.write
+
+	def interrupted(record):
+		p.volumes['c0app-first-data'] = b'preserved bytes'
+		raise OSError('synthetic process loss after volume creation')
+
+	monkeypatch.setattr(p.host, 'write', interrupted)
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('install', path)
+	assert failure.value.code == 1
+	assert p.host.recovery.is_file() and not p.host.records()
+	if not owned:
+		p.volume_labels.pop('c0app-first-data')
+	monkeypatch.setattr(p.host, 'write', write)
+	monkeypatch.setattr(hosting, 'process_identity', lambda pid: 'new-process')
+	custom_app_cli('recover')
+	assert not p.host.recovery.exists() and not p.running and not p.enabled
+	assert p.volumes == {'c0app-first-data': b'preserved bytes'}
+	if owned:
+		record = p.host.record('first')
+		assert record['status'] == 'removed'
+		custom_app_cli('install', path)
+		assert p.host.record('first')['port'] == record['port']
+		assert p.host.record('first')['previous_generation'] == record['generation']
+	else:
+		assert not p.host.records()
+		assert not list((p.host.root / 'first').iterdir())
+		with pytest.raises(SystemExit) as refused:
+			custom_app_cli('install', path)
+		assert refused.value.code == 1
+	assert p.volumes == {'c0app-first-data': b'preserved bytes'}
+
+
+def test_published_replacement_is_never_rolled_back(platform, monkeypatch, custom_app_cli, tmp_path):
+	p = platform
+	p.host.deploy(manifest(), start=True)
+	previous = p.host.record('first')
+	candidate = {**manifest(), 'image': manifest()['image'].replace('a' * 64, 'b' * 64)}
+	path = tmp_path / 'update.json'
+	write_custom_manifest(path, candidate)
+	write = p.host.write
+
+	def uncertain_publish(record):
+		write(record)
+		if record['status'] == 'deploying':
+			raise OSError('synthetic directory sync failure after record replacement')
+
+	monkeypatch.setattr(p.host, 'write', uncertain_publish)
+	p.calls.clear()
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('update', path)
+	assert failure.value.code == 1
+	current = p.host.inspect('first')
+	assert current['image'] == candidate['image'] and current['status'] == 'deployment_failed'
+	assert p.host.record('first')['previous_generation'] == previous['generation']
+	assert not p.running and not p.enabled and not p.host.recovery.exists()
+	assert not any(call[:3] == ['systemctl', '--user', 'start'] for call in p.calls)
+	custom_app_cli('start', 'first')
+	assert p.host.inspect('first')['image'] == candidate['image']
+	assert p.host.inspect('first')['ready']
+
+
+def test_recover_published_install_restores_unit_for_backup_and_update(platform, monkeypatch, custom_app_cli, tmp_path):
+	p = platform
+	path = tmp_path / 'install.json'
+	write_custom_manifest(path, manifest())
+	write = p.host.write
+
+	def interrupt_after_publish(record):
+		write(record)
+		if record['status'] == 'deploying':
+			assert not (p.host.units / p.host.unit('first')).exists()
+			raise OSError('synthetic interruption before writing the unit')
+
+	monkeypatch.setattr(p.host, 'write', interrupt_after_publish)
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('install', path)
+	assert failure.value.code == 1
+	recovered = p.host.record('first')
+	assert recovered['status'] == 'deployment_failed'
+	assert not p.host.recovery.exists()
+	assert not p.running and not p.enabled and not p.enabled_runtime
+
+	unit_path = p.host.units / p.host.unit('first')
+	run = subprocess.run
+
+	def require_unit_for_stop(command, **options):
+		if command[:3] == ['systemctl', '--user', 'stop'] and not unit_path.is_file():
+			return SimpleNamespace(returncode=5)
+		return run(command, **options)
+
+	monkeypatch.setattr(subprocess, 'run', require_unit_for_stop)
+	p.volumes['c0app-first-data'] = b'preserved data'
+	p.host.quiesce('backup')
+	p.host.export()
+	assert (p.host.exports / 'first.tar').read_bytes() == b'preserved data'
+	p.host.resume()
+
+	monkeypatch.setattr(p.host, 'write', write)
+	write_custom_manifest(path, {**manifest(), 'http_port': 8081})
+	custom_app_cli('update', path)
+	assert p.host.record('first')['previous_generation'] == recovered['generation']
+	assert p.host.record('first')['status'] == 'stopped'
+	assert not p.running and not p.enabled and not p.enabled_runtime
+
+
+def test_recovery_retries_unsynced_private_generation_cleanup(platform, monkeypatch, custom_app_cli, tmp_path):
+	p = platform
+	path = tmp_path / 'install.json'
+	write_custom_manifest(path, manifest(environment={'VALUE': 'unpublished private configuration'}))
+	p.fail.add(('podman', 'pull', manifest()['image']))
+	app_directory = p.host.root / 'first'
+	sync = hosting.sync_directory
+	syncs = []
+
+	def interrupt_cleanup(directory):
+		if directory == app_directory and not list(app_directory.iterdir()):
+			assert p.host.recovery.is_file()
+			syncs.append('app')
+			if syncs.count('app') == 1:
+				raise OSError('synthetic interruption before syncing discarded generation')
+		if directory == p.host.state and not p.host.recovery.exists():
+			syncs.append('state')
+		sync(directory)
+
+	monkeypatch.setattr(hosting, 'sync_directory', interrupt_cleanup)
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('install', path)
+	assert failure.value.code == 1
+	assert not list(app_directory.iterdir())
+	assert p.host.recovery.is_file()
+	assert syncs[-1:] == ['app']
+	syncs.clear()
+	monkeypatch.setattr(hosting, 'process_identity', lambda pid: 'new-process')
+
+	def retry_sync(directory):
+		if directory == app_directory:
+			assert p.host.recovery.is_file()
+			syncs.append('app')
+		if directory == p.host.state and not p.host.recovery.exists():
+			syncs.append('state')
+		sync(directory)
+
+	monkeypatch.setattr(hosting, 'sync_directory', retry_sync)
+	custom_app_cli('recover')
+	assert syncs == ['app', 'state']
+	assert not p.host.recovery.exists() and not p.volumes and not p.host.records()
+
+
+def test_live_unit_stop_failure_aborts_replacement(platform, custom_app_cli, tmp_path):
+	p = platform
+	p.host.deploy(manifest(), start=True)
+	previous = p.host.record('first')
+	path = tmp_path / 'update.json'
+	write_custom_manifest(path, {**manifest(), 'http_port': 8081})
+	p.fail.add(('systemctl', '--user', 'stop', p.host.unit('first')))
+
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('update', path)
+
+	assert failure.value.code == 1
+	assert p.host.record('first') == previous
+	assert p.host.inspect('first')['ready'] and p.host.unit('first') in p.enabled
+
+
+def test_install_cannot_record_an_unknown_deployment_owner(platform, monkeypatch, custom_app_cli, tmp_path, capsys):
+	p = platform
+	path = tmp_path / 'install.json'
+	write_custom_manifest(path, manifest())
+	monkeypatch.setattr(hosting, 'process_identity', lambda pid: None)
+
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('install', path)
+
+	assert failure.value.code == 1
+	assert capsys.readouterr().err == 'deployment_owner_unavailable\n'
+	assert not p.host.recovery.exists() and not p.volumes and not p.host.records()
+
+
+@pytest.mark.parametrize('owner_identity', [None, 'dead-process', 'live-process'])
+def test_launch_requires_proof_of_live_deployment_owner(platform, monkeypatch, custom_app_cli, capsys, owner_identity):
+	from io import BytesIO
+
+	p = platform
+	p.host.deploy(manifest())
+	generation = p.host.record('first')['generation']
+	hosting.save(p.host.recovery, {'kind': 'deployment', 'app': 'first', 'generation': generation,
+		'previous_generation': None, 'launch_generation': generation, 'owner': 123, 'identity': owner_identity})
+	monkeypatch.setattr(hosting, 'process_identity', lambda pid: 'live-process' if owner_identity else None)
+	monkeypatch.setattr(hosting.urllib.request, 'build_opener',
+		lambda *args: SimpleNamespace(open=lambda *a, **kw: BytesIO(b'{"status":"ok","service":"czero"}')))
+	commands = []
+	monkeypatch.setattr(hosting.os, 'execvp', lambda executable, command: commands.append(command))
+
+	if owner_identity == 'live-process':
+		custom_app_cli('launch', 'first')
+		assert [command[-1] for command in commands] == [manifest()['image']]
+	else:
+		with pytest.raises(SystemExit) as failure:
+			custom_app_cli('launch', 'first')
+		assert failure.value.code == 1
+		assert capsys.readouterr().err == 'deployment_recovery_required\n'
+		assert not commands
+
+
+def test_abandoned_update_blocks_unattended_work_until_recovery(platform, monkeypatch, custom_app_cli, tmp_path, capsys):
+	p = platform
+	p.host.deploy(manifest(), start=True)
+	previous = p.host.record('first')
+	path = tmp_path / 'update.json'
+	write_custom_manifest(path, {**manifest(), 'http_port': 8081})
+	write = p.host.write
+	restart = ('systemctl', '--user', 'start', p.host.unit('first'))
+
+	def fail_publication(record):
+		raise OSError('synthetic failed registration write')
+
+	monkeypatch.setattr(p.host, 'write', fail_publication)
+	p.fail.add(restart)
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('update', path)
+	assert failure.value.code == 1
+	assert 'deployment_recovery_required' in capsys.readouterr().err
+	assert p.host.recovery.is_file() and not p.running and not p.enabled
+	assert p.host.record('first') == previous
+
+	p.calls.clear()
+	custom_app_cli('apply-updates')
+	assert json.loads(capsys.readouterr().out)['outcome'] == 'deferred'
+	assert not p.calls
+	p.fail.remove(restart)
+	monkeypatch.setattr(p.host, 'write', write)
+	monkeypatch.setattr(hosting, 'process_identity', lambda pid: 'new-process')
+	custom_app_cli('recover', '--automatic')
+	assert not p.host.recovery.exists()
+	assert p.host.record('first') == previous
+	assert p.host.inspect('first')['ready'] and p.host.unit('first') in p.enabled
 
 
 def test_cold_backup_blocks_changes_until_cleanup_and_restores_running_set(platform):
@@ -915,6 +1315,30 @@ def test_hosted_update_failure_suspends_only_one_app(platform, update_cli, monke
 
 	monkeypatch.setattr(host, 'ready', previous_ready)
 	assert cli('start', 'first')[0]['update_failed_image'] is None
+
+
+def test_manual_replacement_clears_failed_image_without_starting(platform, update_cli, monkeypatch, tmp_path, custom_app_cli, capsys):
+	p = platform
+	cli, _ = update_cli
+	p.host.deploy(manifest(), start=True)
+	ready = p.host.ready
+	monkeypatch.setattr(p.host, 'ready', lambda *args, **kwargs: False)
+	result, _ = cli('apply-updates')
+	assert result['applications'][0]['reason'] == 'application_not_ready'
+	assert p.host.record('first')['update_failed_image']
+
+	monkeypatch.setattr(p.host, 'ready', ready)
+	path = tmp_path / 'manual-update.json'
+	write_custom_manifest(path, {**manifest(), 'http_port': 8081})
+	custom_app_cli('update', path)
+	current = p.host.inspect('first')
+	assert current['update_failed_image'] is None and current['status'] == 'stopped'
+	assert not current['running'] and not current['enabled']
+	capsys.readouterr()
+	assert cli('check-updates')[0]['applications'][0]['outcome'] == 'stopped'
+
+	custom_app_cli('start', 'first')
+	assert p.host.inspect('first')['ready']
 
 
 @pytest.mark.parametrize('lookup,expected', [({'channel': '', 'digest': ''}, 'tags_absent'),

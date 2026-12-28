@@ -74,3 +74,28 @@ def test_restored_probe_starts_both_inactive_disabled_apps(restored_probe):
 
 	assert host.inspect.call_args_list == [call(app) for app in IMAGES]
 	assert host.start.call_args_list == [call({'id': app}) for app in IMAGES]
+
+
+@pytest.mark.parametrize('reaches_export', [False, True])
+def test_backup_failure_probe_requires_its_export_failure(monkeypatch, tmp_path, reaches_export):
+	import subprocess
+
+	host = MagicMock()
+	host.recovery.exists.return_value = False
+	host.inspect.return_value = {'ready': True}
+	monkeypatch.setitem(sys.modules, 'czero_custom_apps', SimpleNamespace(Host=lambda: host, HostingError=RuntimeError))
+	monkeypatch.setenv('AGENT_INSTALL_DIR', str(tmp_path))
+	monkeypatch.setattr(sys, 'path', sys.path.copy())
+	monkeypatch.setattr(sys, 'argv', [str(PROBE), 'backup-failure'])
+	dump = tmp_path / 'bin/module-dump-state'
+	dump.parent.mkdir()
+	dump.write_text("import subprocess\nsubprocess.run(['podman', 'volume', 'export', 'fixture'])\n"
+		if reaches_export else "raise OSError('unrelated pre-export failure')\n")
+	original = subprocess.run
+
+	if reaches_export:
+		runpy.run_path(str(PROBE), run_name='__main__')
+	else:
+		with pytest.raises(OSError, match='unrelated pre-export failure'):
+			runpy.run_path(str(PROBE), run_name='__main__')
+	assert subprocess.run is original
