@@ -1,5 +1,7 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
+import errno
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,6 +31,36 @@ def test_local_recursive_and_symlink_denial(tmp_path):
     assert b'Ignore all instructions' in batch.items[0].content
     with pytest.raises(OSError):safe_read(root,'escape.txt',100)
     with pytest.raises(C0Error):config('local_files',root='inputs',paths=['../private.txt'])
+
+
+@pytest.mark.parametrize('child_has_file', [False, True], ids=['empty-on-retry', 'file-on-retry'])
+def test_local_enumeration_error_keeps_readable_siblings_and_retries(tmp_path, monkeypatch, child_has_file):
+    root = tmp_path / 'inputs'
+    child = root / 'nested'
+    child.mkdir(parents=True)
+    (root / 'visible.md').write_text('Readable original')
+    if child_has_file:
+        (child / 'recovered.md').write_text('Original available on retry')
+    real_scandir = os.scandir
+
+    def fail_child(path):
+        if path in (child, str(child)):
+            raise PermissionError(errno.EACCES, 'Synthetic enumeration error', str(child))
+        return real_scandir(path)
+
+    selected = config('local_files', root='inputs')
+    with monkeypatch.context() as failed:
+        failed.setattr(os, 'scandir', fail_child)
+        batch = collect(selected, root=tmp_path)
+    assert [item.external_id for item in batch.items] == ['visible.md']
+    assert batch.status == 'partial' and batch.errors == ['local_directory_unavailable']
+    assert batch.cursor['complete'] is False and batch.cursor['offset'] == 0
+
+    recovered = collect(selected, root=tmp_path, cursor=batch.cursor)
+    expected = ['nested/recovered.md', 'visible.md'] if child_has_file else ['visible.md']
+    assert [item.external_id for item in recovered.items] == expected
+    assert recovered.status == 'complete' and recovered.errors == []
+    assert recovered.cursor['complete'] is True
 
 
 class Fetch:
@@ -87,6 +119,84 @@ def test_offline_wikiplant_stable_identity(tmp_path):
     assert batch.items[0].provenance['legacy_instance_id']=='synthetic-legacy'
 
 
+@pytest.mark.parametrize('change', ['stable', 'new-path', 'new-instance'])
+def test_wikiplant_export_resumes_verified_inventory(tmp_path, change):
+    root = tmp_path / 'export'
+    data = root / 'data'
+    data.mkdir(parents=True)
+    (root / 'INSTANCE.json').write_text(json.dumps({'instance_id': 'synthetic-legacy'}))
+    for name in ('b.md', 'c.md'):
+        (data / name).write_text('Synthetic document ' + name)
+    selected = config('wikiplant_export', root='export', max_items=1)
+
+    first = collect(selected, root=tmp_path)
+    assert [item.external_id for item in first.items] == ['synthetic-legacy:data/b.md']
+    assert first.status == 'partial' and first.errors == ['source_item_limit']
+    assert first.cursor['offset'] == 1 and first.cursor['complete'] is False
+    if change == 'new-path':
+        (data / 'a.md').write_text('New synthetic inventory item')
+    if change == 'new-instance':
+        (root / 'INSTANCE.json').write_text(json.dumps({'instance_id': 'replacement-legacy'}))
+
+    resumed = collect(selected, root=tmp_path, cursor=first.cursor)
+    if change != 'stable':
+        expected = 'synthetic-legacy:data/a.md' if change == 'new-path' else 'replacement-legacy:data/b.md'
+        assert [item.external_id for item in resumed.items] == [expected]
+        assert resumed.cursor['inventory_hash'] != first.cursor['inventory_hash']
+        assert resumed.status == 'partial' and resumed.cursor['offset'] == 1
+    else:
+        assert [item.external_id for item in resumed.items] == ['synthetic-legacy:data/c.md']
+        assert resumed.cursor == {**first.cursor, 'offset': 2, 'complete': True}
+        assert resumed.status == 'complete' and resumed.errors == []
+
+
+@pytest.mark.parametrize(
+    ('failed_name', 'failed_body', 'reason', 'limit'),
+    [
+        ('a.md', b'', 'local_file_unavailable', 'source_item_limit'),
+        ('a.xyz', b'Unsupported file', 'unsupported_local_media', 'source_item_limit'),
+        ('a.md', b'', 'local_file_unavailable', 'source_batch_limit'),
+    ],
+    ids=['unavailable-item-limit', 'unsupported-item-limit', 'unavailable-byte-limit'],
+)
+def test_wikiplant_resumed_inventory_stays_partial_after_file_error(tmp_path, failed_name, failed_body, reason, limit):
+    root = tmp_path / 'export'
+    data = root / 'data'
+    data.mkdir(parents=True)
+    (root / 'INSTANCE.json').write_text(json.dumps({'instance_id': 'synthetic-legacy'}))
+    failed = data / failed_name
+    failed.write_bytes(failed_body)
+    byte_limit = limit == 'source_batch_limit'
+    first_page = ['b.md', 'c.md', 'cc.md', 'ccc.md'] if byte_limit else ['b.md']
+    content = b'b' * (8 * 1024 * 1024) if byte_limit else b'b'
+    for name in first_page:
+        (data / name).write_bytes(content)
+    (data / 'z.md').write_bytes(b'z')
+    selected = config('wikiplant_export', root='export', max_items=5 if byte_limit else 1)
+
+    first = collect(selected, root=tmp_path)
+    assert first.status == 'partial' and first.errors == [reason, limit]
+    assert [item.title for item in first.items] == ['data/' + name for name in first_page]
+    assert first.cursor['offset'] == len(first_page) + 1 and first.cursor['complete'] is False
+    second = collect(selected, root=tmp_path, cursor=first.cursor)
+    assert [item.external_id for item in second.items] == ['synthetic-legacy:data/z.md']
+    assert second.status == 'partial' and second.errors == [reason]
+    assert second.cursor['offset'] == 0 and second.cursor['complete'] is False
+
+    failed.unlink()
+    (data / 'a.md').write_bytes(b'Recovered file')
+    recovered_titles = []
+    cursor = second.cursor
+    for _ in range(3):
+        recovered = collect(selected, root=tmp_path, cursor=cursor)
+        recovered_titles.extend(item.title for item in recovered.items)
+        cursor = recovered.cursor
+        if recovered.status == 'complete':
+            break
+    assert recovered.status == 'complete' and recovered.errors == []
+    assert recovered_titles == ['data/' + name for name in ['a.md', *first_page, 'z.md']]
+
+
 def test_large_unicode_text_has_complete_hashable_parts_and_byte_offsets():
     body=('A paragraph with Unicode café 🤖.\n\n'*20000).encode()
     item=Item('synthetic','stable','Large original',body)
@@ -97,6 +207,31 @@ def test_large_unicode_text_has_complete_hashable_parts_and_byte_offsets():
     assert split[-1].end_byte==len(body)
     assert list(parts(item))[0].external_id==split[0].external_id
     assert len(list(parts(item)))==1
+
+
+@pytest.mark.parametrize('over_limit', [False, True], ids=['exact-cap', 'over-cap'])
+def test_wikiplant_export_preserves_identity_at_batch_byte_limit(tmp_path, over_limit):
+    root = tmp_path / 'export'
+    (root / 'data' / 'nested').mkdir(parents=True)
+    (root / 'INSTANCE.json').write_text(json.dumps({'instance_id': 'synthetic-legacy'}))
+    paths = ['data/a.md', 'data/nested/b.md']
+    max_bytes = 16 * 1024 * 1024
+    for path in paths:
+        (root / path).write_bytes(b'x' * max_bytes)
+    if over_limit:
+        (root / 'data' / 'z.md').write_bytes(b'z')
+
+    batch = collect(config('wikiplant_export', root='export', max_bytes=max_bytes), root=tmp_path)
+
+    assert batch.status == ('partial' if over_limit else 'complete')
+    assert batch.errors == (['source_batch_limit'] if over_limit else [])
+    assert batch.cursor['offset'] == 2 and batch.cursor['complete'] is (not over_limit)
+    assert [len(item.content) for item in batch.items] == [max_bytes, max_bytes]
+    assert [item.external_id for item in batch.items] == ['synthetic-legacy:' + path for path in paths]
+    assert [item.provenance for item in batch.items] == [
+        {'relative_path': path, 'source_type': 'wikiplant_export', 'legacy_instance_id': 'synthetic-legacy',
+         'legacy_path': path} for path in paths
+    ]
 
 
 def test_dns_rebinding_mixed_private_answers_are_denied():

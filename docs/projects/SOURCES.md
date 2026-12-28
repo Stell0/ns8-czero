@@ -97,6 +97,11 @@ depth four, 30 seconds/request. A collected connector batch is at most32 MiB;
 a saved scan is at most64 MiB. XML is at most2 MiB and rejects DTD/entities.
 Local inventories are bounded at10000 entries; publication inventory lookups
 at10000 records. Limit hits are explicit partial coverage, never silent success.
+If a local directory cannot be enumerated, the connector reports partial
+coverage with `local_directory_unavailable` and keeps readable items available
+for publication. A later scan can retry the directory.
+An older plain local-file cursor restarts its inventory once to recheck skipped
+files after upgrade. Relative-path source IDs remain stable.
 Raising an authorized bound or narrowing a selection may be necessary for a
 large inventory; this is not an unrestricted website crawler. Feed/sitemap
 polls retain a hash-bound inventory offset for partial recovery and rescan the
@@ -149,6 +154,12 @@ reconciliation is outside the website milestone.
 Remote missing/denied/invalid pages, incomplete pagination and rate limits are
 partial/blocked observations. Resume does not assert a source was searched or
 fully audited merely because its existing content was already saved.
+GitHub keeps depth-limited documentation and oversized rows pending across
+resumes. Older incomplete GitHub cursors replay once from the start, using
+cached pages and verified receipts. C0-space subscriptions apply the configured
+byte limit to UTF-8 Wiki and extracted source bodies before advancing progress.
+Local readers open leaf descriptors in nonblocking mode before checking that
+the opened input is a regular file.
 
 Local tests exercise synthetic adapters and actual signed HTTP/OAuth/SDK/Core/
 PostgreSQL text/PDF publication, uncertain-response reconciliation, expired-version
@@ -158,6 +169,16 @@ WikiPlant data has been synchronized by this implementation task.
 Publication now uses [fenced source-sync runs](WORKFLOWS.md#source-synchronization)
 while retaining the private job lock and normal source/version APIs. Scan, dry-run,
 status and verification remain read-only with respect to C0 workflow state.
+If a dry-run reports a blocked item, it returns a partial result, exits nonzero
+and keeps the available item plans. A scan selects a new checkpoint only after the
+serialized manifest and saved payloads pass the same checks as a resumed scan.
+For website jobs, standalone verification preserves the pending scan. A publishing
+sync or resume acknowledges coverage for the saved scan before it can be retired.
+Replaying a completed sync checks that its connector coverage matches the saved
+definition, cursor and document counts.
+A poll deferred by connector backoff keeps the last acknowledged scan selected.
+An older saved scan containing only deferred attempts remains recoverable until
+a replacement is staged when a connector is due again.
 
 ## Explicit private GitHub collection
 
@@ -183,8 +204,10 @@ in its destination. Public-only behavior remains the default.
 `c0_space.include` accepts `wiki`, `sources` and explicitly selected
 `objects:<registered-type-name>`. Schema and record revisions are preserved as
 source content/provenance. Knowledge and object change cursors remain separate;
-bounded partial inventories resume without treating an incomplete scan as a
-successful cursor. The worker selects the source with its own current Read
+bounded partial inventories bind their resume position to a source row. If that
+row has moved or the saved position has no row identity, the collector rescans
+the affected inventory without advancing the verified feed cursor. The worker
+selects the source with its own current Read
 authorization on every refresh. Destination approval does not grant source
 access. No graph traversal or implicit cross-space permission is introduced.
 Tests include a third protected space containing synthetic GitHub knowledge,
