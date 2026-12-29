@@ -593,7 +593,6 @@ Backup and restore into a clean disposable instance
     Should Be Equal As Integers    ${rc}    0    msg=${output}
     Log To Console    Backup phase: create native destination and schedule
     ${backup} =    Create Disposable Backup    ${module_id}
-    Set Global Variable    ${backup_repository}    ${backup}[repository]
     Log To Console    Backup phase: run native encrypted backup
     # Seed the archived preference through the environment setter only.
     ${require_test_host} =    Set Variable    import agent,os; agent.assert_exp(os.getenv('CZERO_HOST','').endswith('.test'), 'Expected a disposable .test host')
@@ -616,13 +615,16 @@ Backup and restore into a clean disposable instance
     ...    return_rc=True    return_stdout=False    timeout=180s
     Should Be Equal As Integers    ${rc}    0
     Log To Console    Backup phase: verify native snapshot
-    Verify Disposable Snapshot    ${module_id}    ${backup}[repository]    ${backup}[path]    require_lets_encrypt=${True}
+    # This backup uses a newly created disposable repository.
+    ${previous_snapshots} =    Create List
+    ${snapshot_id} =    Verify Disposable Snapshot
+    ...    ${module_id}    ${backup}[repository]    ${backup}[path]    ${previous_snapshots}    require_lets_encrypt=${True}
     # Only the disposable Czero module is destroyed; native backup data remains.
     Log To Console    Restore phase: remove donor
     Remove disposable module
     Log To Console    Restore phase: restore clean slot
     ${output}    ${rc} =    Execute Command
-    ...    api-cli run restore-module --data '{"repository":"${backup}[repository]","path":"${backup}[path]","snapshot":"latest","node":1}'
+    ...    api-cli run restore-module --data '{"repository":"${backup}[repository]","path":"${backup}[path]","snapshot":"${snapshot_id}","node":1}'
     ...    return_rc=True    timeout=180s
     Should Be Equal As Integers    ${rc}    0    msg=${output}
     ${restored_id} =    Installed Module Id    ${output}
@@ -685,7 +687,7 @@ Backup and restore into a clean disposable instance
     Should Be Equal As Integers    ${rc}    0
     Log To Console    Restore phase: replay completed archive
     ${rc} =    Execute Command
-    ...    api-cli run module/${module_id}/restore-module --data '{"repository":"${backup}[repository]","path":"${backup}[path]","snapshot":"latest","environment":{"IMAGE_URL":"${IMAGE_URL}","CZERO_HOST":"${host}","CZERO_LETS_ENCRYPT":"false","CZERO_USER_DOMAIN":"${config}[user_domain]","CZERO_IDP_UUID":"${config}[idp]","CZERO_OWNER_USERNAME":"${config}[owner]","CZERO_OWNER_LDAP_UUID":"${config}[owner_ldap_uuid]"}}'
+    ...    api-cli run module/${module_id}/restore-module --data '{"repository":"${backup}[repository]","path":"${backup}[path]","snapshot":"${snapshot_id}","environment":{"IMAGE_URL":"${IMAGE_URL}","CZERO_HOST":"${host}","CZERO_LETS_ENCRYPT":"false","CZERO_USER_DOMAIN":"${config}[user_domain]","CZERO_IDP_UUID":"${config}[idp]","CZERO_OWNER_USERNAME":"${config}[owner]","CZERO_OWNER_LDAP_UUID":"${config}[owner_ldap_uuid]"}}'
     ...    return_rc=True    return_stdout=False    timeout=180s
     Should Be Equal As Integers    ${rc}    0
     Log To Console    Restore phase: verify health and data
@@ -825,8 +827,8 @@ Preserve admitted identities through update and clean restore
     Verify Disposable Identity Persistence    ${module_id}
     # Core restore preserves logical UUID/path: keep its encryption key too.
     ${backup} =    Create Disposable Backup    ${module_id}    ${backup_repository}
-    Set Global Variable    ${backup_repository}    ${backup}[repository]
     Log To Console    SSO persistence: native encrypted backup
+    ${previous_snapshots} =    List Disposable Snapshot Ids    ${module_id}    ${backup}[repository]    ${backup}[path]
     ${observer} =    Begin Disposable Backup Observer    ${module_id}
     ${rc} =    Execute Command    api-cli run run-backup --data '{"id":${backup}[backup_id]}'
     ...    return_rc=True    return_stdout=False    timeout=180s
@@ -836,12 +838,12 @@ Preserve admitted identities through update and clean restore
     ${rc} =    Execute Command    python3 /tmp/oauth_fixture.py ${module_id} after-backup
     ...    return_rc=True    return_stdout=False    timeout=240s
     Should Be Equal As Integers    ${rc}    0    msg=Pre-backup connection must complete an authenticated MCP operation on the ready donor
-    Verify Disposable Snapshot    ${module_id}    ${backup}[repository]    ${backup}[path]
+    ${snapshot_id} =    Verify Disposable Snapshot    ${module_id}    ${backup}[repository]    ${backup}[path]    ${previous_snapshots}
     ${donor_id} =    Set Variable    ${module_id}
     Remove disposable module
     Log To Console    SSO persistence: restore a new module identity
     ${output}    ${rc} =    Execute Command
-    ...    api-cli run restore-module --data '{"repository":"${backup}[repository]","path":"${backup}[path]","snapshot":"latest","node":1}'
+    ...    api-cli run restore-module --data '{"repository":"${backup}[repository]","path":"${backup}[path]","snapshot":"${snapshot_id}","node":1}'
     ...    return_rc=True    timeout=180s
     Should Be Equal As Integers    ${rc}    0
     ${restored_id} =    Installed Module Id    ${output}

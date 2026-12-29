@@ -350,7 +350,8 @@ def test_backup_destination_helper_sanitizes_generated_password(monkeypatch):
     from robot.libraries.BuiltIn import BuiltIn
     calls=[]
     levels=[]
-    outputs=[('10.5.4.1',0),(json.dumps({'id':'destination-id','password':'synthetic-generated-value'}),0),('3',0),('czero/space-id',0)]
+    variables={}
+    outputs=[('10.5.4.1',0),(json.dumps({'id':'destination-id','password':'synthetic-generated-value'}),0),('czero/space-id',0),('3',0)]
     def execute(command,**kwargs):
         calls.append(command)
         assert levels[-1] == 'NONE'
@@ -361,9 +362,11 @@ def test_backup_destination_helper_sanitizes_generated_password(monkeypatch):
         levels.append(level)
         return previous
     monkeypatch.setattr(BuiltIn,'set_log_level',set_level)
+    monkeypatch.setattr(BuiltIn,'set_global_variable',lambda self,name,value:variables.update({name:value}))
     library=runpy.run_path(str(ROOT/'tests/CzeroBackup.py'))['CzeroBackup']()
     result=library.create_disposable_backup('czero1')
     assert result == {'repository':'destination-id','backup_id':3,'path':'czero/space-id'}
+    assert variables == {'${backup_repository}':'destination-id'}
     assert 'synthetic-generated-value' not in json.dumps(result)
     assert not any('synthetic-generated-value' in c for c in calls)
     assert levels == ['NONE','INFO']
