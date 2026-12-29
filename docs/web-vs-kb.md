@@ -29,10 +29,10 @@ ledgers, and `web-plus-kb.jsonl` containing answers, elapsed time and usage.
 historical baselines with the new result. Use `python3 scripts/web-vs-kb.py history`
 to refresh the comparison locally without model or connector calls.
 
-The rerun pins text search and uses the instance's decision model setting by
-default. Pass `--rerank off` or `--rerank filter` to measure an explicit
-policy. Use the same `--run-id` and options to resume the exact manifest after
-an interruption. Committed episode records are reused. An episode with only a
+The historical rerun pins text search and uses the instance's reranking and
+decision model settings by default. Pass `--rerank off` or `--rerank filter` to
+measure an explicit policy. Reuse the same `--run-id` and options to resume the
+exact manifest after an interruption. Committed episode records are reused. An episode with only a
 start marker is retained as an interruption. A fatal capability stop remains in
 the report. Once the blocker is resolved, use a fresh run ID for a new attempt.
 
@@ -65,11 +65,11 @@ Use the exposed pilot pack for development. Prepare and independently audit a fr
 Record the operator-verified deployed version or image digest in `WEB_KB_C0_RELEASE` for a sealed study. For acceptance, record a SHA-256 fingerprint of the verified effective retrieval settings (including providers, ranker and limits) in `WEB_KB_C0_CONFIG_SHA256`. Use `WEB_KB_START_SPACE` for the private instance's explicitly selected starting UUID. The full candidate requires the installed connector to advertise `knowledge_search_compact`. Preflight exercises actual web opens, empty native discovery, KB reads and the candidate catalog. A missing operation blocks that configuration.
 
 ```sh
-python3 scripts/web-vs-kb.py preflight --candidate --output "$study/smoke"
+python3 scripts/web-vs-kb.py preflight --candidate --rerank off --output "$study/smoke"
 WEB_KB_CANDIDATE_CHANGES=catalog python3 scripts/web-vs-kb.py run --candidate \
   --dev-per-stratum 1 --pack "$pilot_pack" --output "$study/catalog-dev"
-python3 scripts/web-vs-kb.py run --candidate --pack "$study/preparation/pack.json" \
-  --exclude-pack "$pilot_pack" --output "$study/sealed"
+WEB_KB_SEARCH_RERANK=off python3 scripts/web-vs-kb.py run --candidate \
+  --pack "$study/preparation/pack.json" --exclude-pack "$pilot_pack" --output "$study/sealed"
 ```
 
 Use a new development directory for each single change (`compact`, `routing`, `stopping`, `catalog`) and the combined candidate. `--dev-per-stratum` draws a fixed exploratory sample by seed. Final measurement checks the exposed packs for exact question overlap and pins the question and code hashes, model, budgets, arm order, catalog and settings. It fingerprints the authorized corpus before and after measurement. Keep both C0 variants on the same principal, instance and transport. Set `WEB_KB_FALLBACK_SPACES` to explicitly eligible fallback UUIDs, comma-separated. Both C0 arms have the same eligible spaces. Use separate authorized private controls for FAQ routing. Keep the sealed sample size fixed.
@@ -89,7 +89,7 @@ python3 scripts/web-vs-kb.py report --candidate --pack "$study/preparation/pack.
   --verified-config-sha256 "$verified_config_after"
 ```
 
-Confirm the deployment identity again after sealed measurement. Missing settings fingerprints leave acceptance gates unevaluated. The connector exposes provider index status but does not attest the deployed image. Both C0 arms use text search with reranking off. Automated grades are saved to `provisional-report.json`. Automated grades and development reports leave acceptance gates unevaluated. Record an independent blinded adjudicator for sealed acceptance.
+Confirm the deployment identity again after sealed measurement. Missing settings fingerprints leave acceptance gates unevaluated. The connector exposes provider index status but does not attest the deployed image. For sealed acceptance, verify that `settings.search_controls` in the saved `manifest.json` records `{"mode": "text", "rerank": "off"}` for both C0 arms. Automated grades are saved to `provisional-report.json`. Automated grades and development reports leave acceptance gates unevaluated. Record an independent blinded adjudicator for sealed acceptance.
 
 To verify the lossless projection on a previous private ledger, run `python scripts/web_kb_replay.py /path/to/run/episodes` in the C0 application environment.
 
