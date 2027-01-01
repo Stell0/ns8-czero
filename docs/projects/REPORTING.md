@@ -43,8 +43,8 @@ history preserve corrections and contradictions. An attempt's returned outcome
 must name the actual result record UUID; an arbitrary stored object cannot stand
 in for a research result.
 
-`project_result_publish` / POST `/results/publish` verifies the result against
-current actual Wiki revision UUIDs. Wiki metadata must contain:
+`project_result_publish` / POST `/api/v1/project/results/publish` verifies the
+result against current actual Wiki revision UUIDs. Wiki metadata must contain:
 
 ```json
 {"c0_project":{"project_id":"<protected-space-uuid>","result_references":["<actual-result-record-uuid>"]}}
@@ -66,29 +66,33 @@ The report identity is project + daily/weekly + local date. Use the source run's
 report phase, or claim a separate `report_publication` run to report incomplete
 research without falsely completing its daily/weekly run.
 
-1. `project_report_prepare` / POST `/reports/prepare` creates/resumes a draft.
+1. `project_report_prepare` / POST `/api/v1/project/reports/prepare`
+   creates/resumes a draft.
    Explicit amendments require `amend: true` and the current expected revision.
    Keep the returned `draft_generation` with the draft. Lease takeover can resume
    the same generation. An amendment advances it.
 2. Store readable Wiki Markdown in the project language. Metadata `c0_project`
    contains `project_id`, actual `report_reference` UUID and `language`.
-3. `project_report_member_set` / POST `/reports/members` records each actual
-   result UUID, included/deferred disposition, main/appendix location, exact
-   Wiki revision UUID and UTF-8 byte range, reason and assessment reference.
+3. `project_report_member_set` / POST `/api/v1/project/reports/members`
+   records each actual result UUID, included/deferred disposition, main/appendix
+   location, exact Wiki revision UUID and UTF-8 byte range, reason and assessment
+   reference.
    Send the prepared `draft_generation` as a top-level request field.
    Entries must contain substantive text; semantic assessment remains external.
    Main Markdown must link saved appendices using their exact
    `page_id=<uuid>&revision=<number>` target.
-4. `project_report_finalize` / POST `/reports/finalize` verifies saved Wiki
-   content/hashes and every member. Send the prepared `draft_generation`.
+4. `project_report_finalize` / POST `/api/v1/project/reports/finalize` verifies
+   saved Wiki content/hashes and every member. Send the prepared
+   `draft_generation`.
    A fresh verification of an already saved report also requires a matching
    source run at its report phase or a current `report_publication` lease.
    Every completed unreported result through
    that local date must have an entry or explicit deferral. Concurrently completed
    results cannot disappear between inventory and save. Deferred evidence remains
    due in later reports. Excess bounded inventory fails explicitly.
-5. `project_report_get` / GET `/reports` reads a chosen local date or the latest
-   saved report, immutable Wiki identity, paginated members and delivery states.
+5. `project_report_get` / GET `/api/v1/project/reports` reads a chosen local date
+   or the latest saved report, immutable Wiki identity, paginated members and
+   delivery states.
    An authorized read returns `410 content_superseded` when the saved main Wiki
    revision has retired. A Wiki edit that retains the body and its UUID but
    advances the page revision number also expires the report pin.
@@ -109,16 +113,16 @@ explicit generation.
 
 ## Independent publication observations
 
-`project_report_delivery_observe` / POST `/reports/delivery` runs under a current
-report-publication lease. Record external_result started before invoking a host,
-then report `succeeded`, `failed` or `uncertain` with actual external/evidence
-references and attribution from `operator_report`, `runner_report` or
-`sdk_simulation`. Use the `report_version` and `attempt_count` from the started
-receipt. A new lease holder can reconcile that same attempt. An observation for
-an earlier attempt cannot change the active attempt or its history. Unknown
-outcomes require reconciliation before another invocation. Failed attempts back
-off from 30 seconds to one hour, up to five attempts. A retry reuses the saved
-report without repeating research.
+`project_report_delivery_observe` / POST `/api/v1/project/reports/delivery` runs
+under a current report-publication lease. Record external_result started before
+invoking a host, then report `succeeded`, `failed` or `uncertain` with actual
+external/evidence references and attribution from `operator_report`,
+`runner_report` or `sdk_simulation`. Use the `report_version` and `attempt_count`
+from the started receipt. A new lease holder can reconcile that same attempt.
+An observation for an earlier attempt cannot change the active attempt or its
+history. Unknown outcomes require reconciliation before another invocation.
+Failed attempts back off from 30 seconds to one hour, up to five attempts.
+A retry reuses the saved report without repeating research.
 
 For legacy requests on updated Core, an omitted `attempt_count` can address only
 the first attempt of the selected version. An omitted `report_version` can

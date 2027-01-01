@@ -33,8 +33,20 @@ Source/Wiki bodies use [latest-only storage](latest-only-migration.md). Expected
 ```mermaid
 flowchart TB
     External[External collectors or agent research] --> Upload
-    Browser[Sources upload or replacement] --> Upload[Text ingestion or multipart REST upload]
+    Browser[Sources file upload or replacement] --> Upload[Text ingestion or multipart REST upload]
     Upload --> Stage[Validate input and stage replacement]
+    Editor[Editor in the selected space] --> PublicPreview[Core public-source preview]
+    Editor --> DrivePreview[Connected Drive folder preview]
+    PublicPreview --> Sample[Review samples]
+    DrivePreview --> Sample
+    Grant[Enabled definition and current background grant] --> Worker[Automatic source worker]
+    Worker --> Public[Core website or GitHub collector]
+    Public --> Stage
+    Worker --> Drive[Trusted Google Drive adapter]
+    Drive --> Parse[Parse changed files]
+    Parse --> Recheck[Recheck Drive access and file versions]
+    Recheck --> DriveStage[Stage prepared files]
+    DriveStage --> Publish
     Stage --> Normal[Ordinary registered extraction job]
     Stage -. Explicit opt-in handoff .-> Queue[Leased extraction units]
     Queue --> Units[Bounded isolated parsers and selective retry]
@@ -42,18 +54,57 @@ flowchart TB
     OCR --> Assemble
     Units --> Assemble[Assemble and validate complete document]
     Normal --> Assemble
-    Assemble --> Publish[Atomic whole-document publication]
-    Publish --> Current[Current complete body and optional retained original]
+    Assemble --> Publish[Atomic publication per document]
+    Publish --> Current[Current published text and any retained original]
     Publish --> Index[Lexical indexes and exact passages]
     Index -. If configured .-> Vectors[Background embedding index]
     Publish --> Retire[Retire superseded bodies and derivatives]
 ```
 
-Website crawling, GitHub collection and other acquisition run in [external ingestion samples](../samples/ingestion/README.md). Core does not fetch an arbitrary source URL. TXT, Markdown, PDF and DOCX use bounded extraction. Original file retention is opt-in. Readers keep the last complete publication while a replacement is staged; failed or partial work cannot replace it.
+[External collectors](../samples/ingestion/README.md) fetch material on their
+own hosts and submit it through C0's ingestion interfaces. TXT, Markdown,
+PDF and DOCX uploads use bounded extraction. For file uploads, original
+retention after publication is opt-in. A URL in submission metadata does not
+trigger a fetch.
 
-Ordinary extraction remains the default. The native `extraction.enabled` setting selects the queued-unit path; `ocr_enabled` is a separate opt-in for local Tesseract on unsupported PDF scan pages. The bounded worker pool and current-owned reuse apply to that path. They are not a promise of automatic OCR or cloud document processing. [The rollout guide](ingestion-pipeline/ROLLOUT.md) describes supported recovery and deployment gates.
+For [automatic sources](automatic-sources.md), an Editor can preview a validated
+public website or GitHub selection. The Core collector makes bounded network
+requests and returns sample metadata. The trusted Drive adapter uses the
+connected account to sample the selected folder and report which items can
+be imported or skipped. C0 pairs that sample with a short-lived proof for
+saving the definition. Both previews stop at review, before any document
+publication.
 
-A handled parser error marks processing failed and requires explicit retry. Unexpected deterministic job failures can use bounded job backoff. Queued units preserve successful work for selective recovery. Inspect the actual extraction state; job success alone may mean the handler recorded a parsing failure. Complete-document hashes, part membership and exact offsets must validate before publication. See [full-document contracts](full-documents.md).
+For scheduled updates, the worker checks the enabled definition and its
+background grant. Public website and GitHub collections stage documents for
+extraction. Selecting website PDF attachments also retains those originals
+on publication. Those attachments can use the enabled page queue through
+an explicit opt-in on the definition.
+
+The Drive adapter fetches files from the connected account's selected folder.
+The worker parses changed files before staging, rechecks remote access and
+file versions through the adapter, then stages and publishes the prepared
+documents directly under current C0 authority. Drive indexes extractable text
+and automatically retains the original PDF when a mixed PDF has textless
+pages, including image-only pages. Authorized readers can open the original
+to see the omitted pages.
+
+Readers keep the last published generation while a replacement is staged.
+Each new generation becomes current after successful publication.
+
+Ordinary extraction remains the default for uploads and public sources.
+The native `extraction.enabled` setting enables processing of explicitly
+handed-off units. The bounded worker pool and current-owned reuse apply to
+that path. The separate `ocr_enabled` setting opts in to local Tesseract on
+eligible PDF scan pages. [The rollout guide](ingestion-pipeline/ROLLOUT.md)
+describes supported recovery and deployment gates.
+
+In the ordinary extraction job, a handled parser error marks processing failed
+and requires explicit retry. Unexpected deterministic job failures can use
+bounded job backoff. Queued units preserve successful work for selective recovery.
+Inspect the actual extraction state because job success can mean the handler
+recorded a parsing failure. Complete-document hashes, part membership and exact
+offsets must validate before publication. See [full-document contracts](full-documents.md).
 
 ## Retrieval
 
@@ -88,4 +139,4 @@ Retrieval does not queue a compiler job, revise Wiki pages or execute model reas
 
 A research project adds protected-space scope, managed records, leases, budgets and reports. An ordinary Wiki needs none of that project setup. The separate compiler coordinates source-backed proposals and publication under an explicit selected-space policy. Both rely on an external agent for analysis and on an external host for recurring execution.
 
-The app consumer selects an immutable released Core through `app/pyproject.toml` and `app/uv.lock`. The producer package can contain newer capabilities; current tool discovery determines what the installed server exposes. See [development](development.md) and [the review inventory](documentation-review.md) for current source/consumer distinctions.
+The app consumer selects an immutable released Core through `app/pyproject.toml` and `app/uv.lock`. The producer package can contain newer capabilities; current tool discovery determines what the installed server exposes. See [development](development.md) and the [November 2026 review inventory](documentation-review.md) for historical context. Check the [baseline record](../PLAN.md#current-baseline) for the audited release and installation.

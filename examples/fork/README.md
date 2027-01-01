@@ -43,8 +43,10 @@ For the full NS8 application template, fork the repository itself, retain its
 native tests, and use the installed NethServer skills plus the repository's C0 development skills.
 
 Native-token pushes do not trigger push builds. Token-created PR checks need
-workflow approval or explicit dispatch. Use the current [validation workflow](../../.github/workflows/validate.yml) on an authorized module proposal branch for native acceptance. The minimal
-standalone consumer has its own focused checks. A started workflow is not a pass.
+workflow approval or explicit dispatch. For native acceptance, run the
+[upstream validation workflow](https://github.com/Stell0/ns8-czero/blob/main/.github/workflows/validate.yml)
+on an authorized module proposal branch and verify its results. The minimal
+standalone consumer has its own focused checks.
 
 For reusable contributions, isolate only Core/infrastructure improvements in a
 clean worktree based on upstream's current default branch. Keep application

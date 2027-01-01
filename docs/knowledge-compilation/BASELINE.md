@@ -137,7 +137,7 @@ Model calls/tokens/cost for M0: zero; real model quality/cost remains unknown.
 - [ ] Focused upstream PR and actual current-source C0 merge gate/selected full/native checks pass.
 - [ ] M0 accepted before any M1 implementation. M1 remains unstarted in this session.
 
-The [next implementation prompt](PLAN.md#next-codex-prompt) is for M1 only. Real
+M0 handed off to [M1, durable compilation state](PLAN.md#m1--durable-compilation-state). Real
 model/quality/coverage/cost measurement, new-table EXPLAIN, migrations, installed
 compiler skill acceptance and actual unattended hosts belong to their listed
 future milestones. No production improving-Wiki claim is made by M0.

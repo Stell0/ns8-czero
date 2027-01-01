@@ -60,10 +60,31 @@ replacement retains the previous complete current generation.
 
 ## Rollback
 
-Disable admission to new queued extraction and stop its timer/service through the
-supported module configuration before changing executable images. Preserve the
-ordinary scheduler, current complete generations, original store and private
-failure evidence. Readiness alone does not prove content, OAuth or schedule safety.
+Pause any separate producer that admits new queued extraction work. Before
+changing executable images, run the NS8 `configure-module` action with
+`extraction.enabled=false`, retaining the current `host`, `lets_encrypt` and
+other module settings. Wait for the action to complete and confirm
+`get-configuration` reports `extraction.enabled=false`.
+
+On the module host, set `module_id` to the C0 instance ID and check the
+extraction units and ordinary scheduler separately.
+
+```sh
+runagent -m "$module_id" systemctl --user show -p Id -p ActiveState -p UnitFileState \
+  czero-extraction.service czero-extraction.timer
+api-cli run "module/$module_id/get-scheduler-status"
+```
+
+Wait for `czero-extraction.service` to be inactive. The extraction timer can
+still be enabled and active. On each wake the service's execution condition
+skips worker startup while extraction is disabled. On a normally running
+module, confirm the ordinary scheduler reports `timer_active` as `true` and
+`worker_failed` as `false` after configuration. The native backup workflow
+temporarily stops both extraction units before copying data and restores the
+timer's prior activity during cleanup.
+
+Preserve current complete generations, the original store and private failure
+evidence. Readiness alone does not prove content, OAuth or schedule safety.
 
 Changing executable configuration is not a database downgrade. An older Core may
 reject a newer schema; never bypass that check or run Alembic downgrade. Either

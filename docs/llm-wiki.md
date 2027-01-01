@@ -59,7 +59,12 @@ For an explicitly requested pilot:
 
 Compiler validation checks identities and permitted operations. It cannot prove semantic entailment, source honesty or answer quality. Apply returns `applied_pending_verify`; fresh target, annotation and original-evidence readback completes matching work. Even that does not mark generated assertions independently verified. [Operations and recovery](knowledge-compilation/OPERATIONS.md) explain the full protocol.
 
-The current producer contains capabilities beyond the app's released Core selection. In particular, the external runner's weekly selected-page model reservation needs a server that advertises that input. An older server leaves that work pending. The [latest compiler quality study](knowledge-compilation/RESULTS.md) failed its gates; do not infer better retrieval from the existence of the workflow.
+For weekly reviews, the external runner checks the input schema advertised
+by `compilation_run_checkpoint` before reserving model usage for a selected
+page. If the schema omits `semantic_page_id`, the runner records the review
+as `blocked` and leaves the page pending without calling the model.
+
+The [latest compiler quality study](knowledge-compilation/RESULTS.md) failed its gates; do not infer better retrieval from the existence of the workflow.
 
 ## What happens after a search
 

@@ -16,6 +16,7 @@ from czero_core.wiki import WikiService, KnowledgeNotFound
 from czero_core.spaces import SpaceService
 from test_compilation import compiler as coordinator_fixture, enable, support, propose, claim, checkpoint
 from test_compilation import after_compiler_receipt, compilation_state
+from test_objects import objects
 from test_sources import sources, upload, execute
 from test_wiki import create_page, wiki
 from test_access import access
@@ -97,6 +98,10 @@ def test_dry_run_atomic_apply_independent_readback_and_terminal_dedup(compiler):
     data, _ = candidate(compiler)
     before = counts(compiler)
     preview = service.validate_plan(owner, data)
+    assert set(preview) == {
+        'outcome', 'plan_hash', 'identity_digest', 'task_id', 'task_revision',
+        'run_revision', 'classification', 'publication_supported',
+    }
     assert preview['outcome'] == 'needs_review' and preview['plan_hash'] == plan_hash(data['plan'])
     assert counts(compiler) == before
     with pytest.raises(CompilationDisabled):
@@ -382,6 +387,27 @@ def test_expanded_profile_preserves_contrary_claims_aliases_relationships_and_ex
     deps = service.list_dependencies(owner, logical_document_id=data['plan']['source_bindings'][0]['logical_document_id'])['dependencies']
     assert {d['target_kind'] for d in deps} == {'page','entity','claim','relation'}
     assert all(d['identities_current'] and d['state'] == 'current' for d in deps)
+
+
+def test_expanded_profile_rejects_registered_object_operation(compiler, objects):
+    service, owner, *_ = compiler
+    object_service, _, type_name, _ = objects
+    request, _ = candidate(compiler, profile_id='sourced-knowledge-v1',
+        allowed_target_kinds=['page','annotation','entity','claim','relation'])
+    assert service.validate_plan(owner, request)['outcome'] == 'needs_review'
+    assert object_service.get_type(owner, type_name)['name'] == type_name
+
+    request['plan']['operations'].append({
+        'operation': 'object.create',
+        'arguments': {'type_name': type_name, 'data': {'name': 'Synthetic compiler record'}},
+    })
+    before = counts(compiler)
+    with pytest.raises(ValueError, match='^unapproved_compilation_operation$'):
+        service.validate_plan(owner, request)
+    with pytest.raises(ValueError, match='^unapproved_compilation_operation$'):
+        apply(compiler, request)
+    assert counts(compiler) == before
+    assert object_service.in_space(service._space_id).list(owner, type_name) == []
 
 
 def test_expanded_profile_requires_policy_allowlist_and_alias_owner_wins(compiler):
