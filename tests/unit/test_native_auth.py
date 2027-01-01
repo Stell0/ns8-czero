@@ -108,6 +108,100 @@ def test_registration_failure_does_not_replace_existing_secret(monkeypatch, tmp_
     assert "sensitive" not in capsys.readouterr().err
 
 
+@pytest.mark.parametrize('foreign', [False, True], ids=['same-instance', 'foreign-route-with-404'])
+def test_retry_host_change_after_registration_failure(monkeypatch, tmp_path, capsys, foreign):
+    agent, calls = native(monkeypatch, tmp_path)
+    monkeypatch.setenv('CZERO_HOST', 'old.example.test')
+    monkeypatch.setenv('TCP_PORT', '20007')
+    routes = {'czero7': {'instance': 'czero7', 'host': 'old.example.test',
+                        'url': 'http://127.0.0.1:20007', 'path': None}}
+    published = []
+
+    def set_route(route):
+        published.append(route)
+        routes[route['instance']] = {key: value for key, value in route.items() if value is not None}
+
+    def route_in_use(domain):
+        assert domain == 'new.example.test'
+        return any(route['host'] == domain and route['instance'] == 'czero7' for route in routes.values())
+
+    agent.set_route = set_route
+    agent.http_route_in_use = route_in_use
+    agent.set_weight = lambda *_: None
+    agent.resolve_agent_id = {'traefik@node': 'traefik1'}.__getitem__
+    statuses = []
+    agent.set_status = statuses.append
+    agent.environment['CZERO_HOST'] = 'old.example.test'
+    agent.mset_env = agent.environment.update
+    bound_domains = []
+    agent.get_bound_domain_list = lambda _: bound_domains
+    def bind(domains, *, check):
+        assert check is True
+        bound_domains[:] = domains
+    agent.bind_user_domains = bind
+    register = agent.tasks.run
+    registration_attempts = []
+
+    def tasks(*args, **kwargs):
+        if kwargs['action'] == 'list-routes':
+            assert kwargs['agent_id'] == 'traefik1' and kwargs['data'] == {'expand_list': True}
+            return {'exit_code': 0, 'output': list(routes.values())}
+        assert kwargs['action'] == 'register-client'
+        registration_attempts.append(kwargs['data']['redirect_uris'])
+        if len(registration_attempts) == 1:
+            return {'exit_code': 1, 'output': None}
+        return register(*args, **kwargs)
+
+    agent.tasks.run = tasks
+    request = {'host': 'New.example.test', 'idp': PROVIDER_UUID,
+               'user_domain': 'users.example.test', 'owner': 'owner'}
+
+    def configure():
+        for step in ('10validate', '15validate-auth', '20configure-route', '25bind-user-domain',
+                     '30register-client', '40persist'):
+            monkeypatch.setattr(sys, 'stdin', StringIO(json.dumps(request)))
+            runpy.run_path(str(ROOT / 'imageroot/actions/configure-module' / step))
+
+    with pytest.raises(SystemExit) as error:
+        configure()
+    assert error.value.code == 1
+    assert 'OIDC client registration failed' in capsys.readouterr().err
+    assert routes['czero7']['host'] == 'new.example.test'
+    assert agent.environment['CZERO_HOST'] == 'old.example.test'
+    assert not (tmp_path / 'auth.env').exists()
+    assert len(published) == 1
+
+    if foreign:
+        # A foreign registry entry can yield a Traefik 404 despite occupying the host.
+        routes['other1'] = {**routes.pop('czero7'), 'instance': 'other1'}
+        assert not route_in_use('new.example.test')
+        inventory = routes.copy()
+        with pytest.raises(SystemExit) as error:
+            configure()
+        assert error.value.code == 2
+        assert statuses == ['validation-failed']
+        assert json.loads(capsys.readouterr().out) == [{
+            'field': 'host', 'parameter': 'host', 'value': 'new.example.test',
+            'error': 'domain_already_used_in_traefik',
+        }]
+        assert len(published) == 1 and routes == inventory
+        assert registration_attempts == [['https://new.example.test/auth/callback']]
+        assert agent.environment['CZERO_HOST'] == 'old.example.test'
+        assert not (tmp_path / 'auth.env').exists()
+        return
+
+    configure()
+
+    assert agent.environment['CZERO_HOST'] == 'new.example.test'
+    assert statuses == []
+    assert published == [published[0]] * 2
+    assert registration_attempts == [['https://new.example.test/auth/callback']] * 2
+    assert len(calls) == 1 and bound_domains == ['users.example.test']
+    assert (tmp_path / 'auth.env').stat().st_mode & 0o777 == 0o600
+    assert not (tmp_path / 'auth-pending.json').exists()
+    assert capsys.readouterr().out == ''
+
+
 def test_owner_key_is_preserved_for_unchanged_name_and_domain(monkeypatch, tmp_path):
     native(monkeypatch, tmp_path)
     monkeypatch.setenv('CZERO_USER_DOMAIN','users.example.test')

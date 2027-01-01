@@ -36,21 +36,127 @@ def test_valid_configuration_schema():
     Draft7Validator(schema).validate({'host':'C0.example.test','lets_encrypt':False})
 
 
-def test_owned_host_can_be_reconfigured(monkeypatch, capsys):
-    monkeypatch.setenv('CZERO_HOST', 'c0.example.test')
+@pytest.mark.parametrize('saved_host', ['c0.example.test', 'previous.example.test', None])
+def test_owned_host_can_be_reconfigured(monkeypatch, capsys, saved_host):
+    if saved_host is None:
+        monkeypatch.delenv('CZERO_HOST', raising=False)
+    else:
+        monkeypatch.setenv('CZERO_HOST', saved_host)
     run_step(monkeypatch, 'configure-module/10validate', SimpleNamespace(
-        set_weight=lambda *a: None, http_route_in_use=lambda **kw: pytest.fail('own route must be exempt')),
+        set_weight=lambda *_: None,
+        http_route_in_use=lambda **_: pytest.fail('the registered route establishes ownership'),
+        resolve_agent_id={'traefik@node': 'traefik1'}.__getitem__,
+        tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': [{
+            'instance': 'czero7', 'host': 'C0.example.test', 'url': 'http://127.0.0.1:20007',
+        }]})),
         {'host':'C0.example.test'})
     assert capsys.readouterr().out == ''
 
 
-def test_collision_reports_native_field_error(monkeypatch, capsys):
+@pytest.mark.parametrize('allocation', [
+    pytest.param(None, id='new-instance'),
+    pytest.param({'path': '/czero/czero7'}, id='legacy-path'),
+    pytest.param({'host': None, 'path': '/czero/czero7'}, id='legacy-null-host'),
+    pytest.param({'host': 'Old.example.test', 'path': None}, id='rename'),
+])
+def test_unclaimed_hostname_can_be_published(monkeypatch, capsys, allocation):
     monkeypatch.delenv('CZERO_HOST', raising=False)
+    previous = [] if allocation is None else [
+        {'instance': 'czero7', 'url': 'http://127.0.0.1:20007', **allocation},
+    ]
+    checked = []
+
+    def route_in_use(*, domain):
+        checked.append(domain)
+        return False
+
+    run_step(monkeypatch, 'configure-module/10validate', SimpleNamespace(
+        set_weight=lambda *_: None, http_route_in_use=route_in_use,
+        resolve_agent_id=lambda _: 'traefik1',
+        tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': previous})),
+        {'host': 'New.example.test'})
+    assert checked == ['new.example.test']
+    assert capsys.readouterr().out == ''
+
+
+@pytest.mark.parametrize('allocation', [
+    pytest.param({'path': False}, id='hostless-boolean-path'),
+    pytest.param({}, id='missing-host-and-path'),
+    pytest.param({'host': None, 'path': '/czero/czero8'}, id='wrong-legacy-prefix'),
+    pytest.param({'host': 'old.example.test', 'path': False}, id='old-host-boolean-path'),
+    pytest.param({'host': 'old.example.test', 'path': '/other'}, id='old-host-path'),
+    pytest.param({'host': '', 'path': None}, id='empty-host'),
+    pytest.param({'host': 'https://old.example.test', 'path': None}, id='host-with-scheme'),
+    pytest.param({'host': 'old.example.test\n', 'path': None}, id='host-with-whitespace'),
+])
+def test_invalid_own_route_blocks_hostname_change(monkeypatch, capsys, allocation):
+    checked = []
+
+    def route_in_use(*, domain):
+        checked.append(domain)
+        return False
+
+    route = {'instance': 'czero7', 'url': 'http://127.0.0.1:20007', **allocation}
     statuses = []
+    agent = SimpleNamespace(
+        set_weight=lambda *_: None, set_status=statuses.append,
+        http_route_in_use=route_in_use, resolve_agent_id=lambda _: 'traefik1',
+        tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': [route]}),
+    )
+    with pytest.raises(SystemExit) as exc:
+        run_step(monkeypatch, 'configure-module/10validate', agent, {'host': 'new.example.test'})
+    assert exc.value.code == 2
+    assert checked == []
+    assert statuses == ['validation-failed']
+    assert json.loads(capsys.readouterr().out) == [{
+        'field': 'host', 'parameter': 'host', 'value': 'new.example.test',
+        'error': 'domain_already_used_in_traefik',
+    }]
+
+
+@pytest.mark.parametrize('inventory', [
+    'foreign', 'foreign-404', 'stale-saved-host', 'other-backend', 'other-host-and-backend',
+    'missing-backend', 'user-created', 'path-route', 'invalid-path', 'ambiguous', 'duplicate-instance', 'missing',
+    'malformed', 'invalid-host', 'non-object', 'non-list', 'failed', 'boolean-code', 'float-code',
+])
+def test_collision_reports_native_field_error(monkeypatch, capsys, inventory):
+    monkeypatch.delenv('CZERO_HOST', raising=False)
+    if inventory == 'stale-saved-host':
+        monkeypatch.setenv('CZERO_HOST', 'c0.example.test')
+    statuses = []
+    own = {'instance': 'czero7', 'host': 'c0.example.test', 'url': 'http://127.0.0.1:20007', 'path': None}
+    foreign = {**own, 'instance': 'foreign1'}
+    routes = {
+        'foreign': [foreign],
+        'foreign-404': [foreign],
+        'stale-saved-host': [foreign],
+        'other-backend': [{**own, 'url': 'http://127.0.0.1:20008'}],
+        'other-host-and-backend': [{**own, 'host': 'other.example.test', 'url': 'http://127.0.0.1:20008'}],
+        'missing-backend': [{key: value for key, value in own.items() if key != 'url'}],
+        'user-created': [{**own, 'user_created': True}],
+        'path-route': [{**own, 'path': '/legacy'}],
+        'invalid-path': [{**own, 'path': False}],
+        'ambiguous': [own, foreign],
+        'duplicate-instance': [own, {**own, 'host': 'other.example.test'}],
+        'missing': [],
+        'malformed': [own, {}],
+        'invalid-host': [own, {**foreign, 'host': ['c0.example.test']}],
+        'non-object': [own],
+        'non-list': own,
+        'failed': [own],
+        'boolean-code': [own],
+        'float-code': [own],
+    }
+    codes = {'failed': 1, 'boolean-code': False, 'float-code': 0.0}
+    result = None if inventory == 'non-object' else {
+        'exit_code': codes.get(inventory, 0), 'output': routes[inventory],
+    }
+    registry = SimpleNamespace(run=lambda **_: result)
     with pytest.raises(SystemExit) as e:
         run_step(monkeypatch, 'configure-module/10validate', SimpleNamespace(
-            set_weight=lambda *a: None, http_route_in_use=lambda **kw: True,
-            set_status=statuses.append), {'host':'C0.example.test'})
+            set_weight=lambda *a: None, http_route_in_use=lambda **kw: inventory in ('foreign', 'missing'),
+            set_status=statuses.append, resolve_agent_id=lambda _: 'traefik1', tasks=registry),
+            {'host':'C0.example.test'})
     assert e.value.code == 2
     assert statuses == ['validation-failed']
     assert json.loads(capsys.readouterr().out) == [{'field':'host','parameter':'host',
@@ -104,7 +210,7 @@ def test_restore_defers_certificate_until_explicit_configuration(
                             mset_env=persist, unset_env=lambda _: None,
                             http_route_in_use=lambda **_: False, set_route=set_route,
                             resolve_agent_id=lambda _: 'traefik1',
-                            tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': []}),
+                            tasks=SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': routes[-1:]}),
                             set_weight=lambda *_: None)
     run_step(monkeypatch, 'restore-module/20persist-settings', agent, {'environment': original})
     run_step(monkeypatch, 'restore-module/50configure-route', agent, {'environment': original})
@@ -225,13 +331,16 @@ def test_upgrade_preserves_root_or_initializes_legacy_path(monkeypatch, capsys, 
     assert capsys.readouterr().out == ''
 
 
-def test_readiness_retries_then_accepts_only_health_contract(monkeypatch, capsys):
+@pytest.mark.parametrize('unexpected', [None, [{'status':'ok','service':'czero'}], 'ok', 1, True],
+                         ids=['null', 'array', 'string', 'number', 'boolean'])
+def test_readiness_retries_then_accepts_only_health_contract(monkeypatch, capsys, unexpected):
     from contextlib import contextmanager
     import urllib.request
     import time
-    responses = [OSError('starting'), {'status':'starting','service':'czero'},
+    responses = [OSError('starting'), unexpected, {'status':'starting','service':'czero'},
+                 {'status':'ok','service':'other'},
                  {'status':'ok','service':'czero'}]
-    progress = []
+    progress, delays = [], []
     @contextmanager
     def open_url(url, timeout):
         assert url == 'http://127.0.0.1:20007/api/v1/health'
@@ -241,26 +350,32 @@ def test_readiness_retries_then_accepts_only_health_contract(monkeypatch, capsys
             raise response
         yield StringIO(json.dumps(response))
     monkeypatch.setattr(urllib.request,'urlopen',open_url)
-    monkeypatch.setattr(time,'sleep',lambda seconds: None)
+    monkeypatch.setattr(time,'sleep',delays.append)
     run_step(monkeypatch,'configure-module/90wait-ready',SimpleNamespace(set_progress=progress.append))
     assert not responses
-    assert progress[-1] == 100
+    assert progress == [0, 6, 13, 20, 100]
+    assert delays == [1, 1, 1, 1]
     assert capsys.readouterr().out == ''
 
 
-def test_unready_service_fails_configuration_without_success_output(monkeypatch, capsys):
+@pytest.mark.parametrize('body', [None, '[]'], ids=['connection-error', 'non-object-json'])
+def test_unready_service_fails_configuration_without_success_output(monkeypatch, capsys, body):
     import urllib.request
     import time
-    calls = []
+    calls, progress, delays = [], [], []
     def fail(url, timeout):
-        calls.append(timeout)
-        raise OSError('unavailable')
+        calls.append((url, timeout))
+        if body is None:
+            raise OSError('unavailable')
+        return StringIO(body)
     monkeypatch.setattr(urllib.request,'urlopen',fail)
-    monkeypatch.setattr(time,'sleep',lambda seconds: None)
+    monkeypatch.setattr(time,'sleep',delays.append)
     with pytest.raises(SystemExit) as error:
-        run_step(monkeypatch,'configure-module/90wait-ready',SimpleNamespace(set_progress=lambda n: None))
+        run_step(monkeypatch,'configure-module/90wait-ready',SimpleNamespace(set_progress=progress.append))
     assert error.value.code == 1
-    assert len(calls) == 15
+    assert calls == [('http://127.0.0.1:20007/api/v1/health', 2)] * 15
+    assert progress == [int(attempt * 100 / 15) for attempt in range(15)]
+    assert delays == [1] * 15
     output = capsys.readouterr()
     assert output.out == ''
     assert 'did not become ready' in output.err

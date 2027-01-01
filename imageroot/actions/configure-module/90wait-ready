@@ -15,7 +15,11 @@ for attempt in range(15):
     try:
         with urllib.request.urlopen(url, timeout=2) as response:
             health = json.load(response)
-        if health.get("status") == "ok" and health.get("service") == "czero":
+        if (
+            isinstance(health, dict)
+            and health.get("status") == "ok"
+            and health.get("service") == "czero"
+        ):
             agent.set_progress(100)
             break
     except (OSError, ValueError):

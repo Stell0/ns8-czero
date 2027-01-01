@@ -5,14 +5,77 @@
 
 import json
 import os
+import re
 import sys
+from pathlib import Path
 import agent
+
+
+def is_czero_route_shape(host, path, module_id):
+    if host is None:
+        # M01 installs and unconfigured restores can have a path-only route.
+        return path == '/czero/' + module_id
+    if path is not None:
+        return False
+    with Path(__file__).with_name('validate-input.json').open() as schema:
+        hostname = json.load(schema)['properties']['host']
+    return (
+        hostname['minLength'] <= len(host) <= hostname['maxLength']
+        and re.fullmatch(hostname['pattern'], host) is not None
+    )
+
+
+def can_publish_host(host):
+    result = agent.tasks.run(
+        agent_id=agent.resolve_agent_id('traefik@node'),
+        action='list-routes',
+        data={'expand_list': True},
+        extra={'isNotificationHidden': True},
+    )
+    status = result.get('exit_code') if isinstance(result, dict) else None
+    if type(status) is not int or status != 0:
+        return False
+    routes = result.get('output')
+    if not isinstance(routes, list):
+        return False
+
+    module_id = os.environ['MODULE_ID']
+    backend = 'http://127.0.0.1:' + os.environ['TCP_PORT']
+    own_route = None
+    matches = []
+    for route in routes:
+        if not isinstance(route, dict):
+            return False
+        instance = route.get('instance')
+        if not isinstance(instance, str) or not instance.strip():
+            return False
+        route_host = route.get('host')
+        if route_host is not None and not isinstance(route_host, str):
+            return False
+        if instance == module_id:
+            # set-route replaces the entry keyed by MODULE_ID, including on a host change.
+            if (
+                own_route is not None
+                or route.get('url') != backend
+                or route.get('user_created', False) is not False
+                or not is_czero_route_shape(route_host, route.get('path'), module_id)
+            ):
+                return False
+            own_route = route
+        if route_host is not None and route_host.lower() == host:
+            matches.append(route)
+    if not matches:
+        # Keep the HTTP check for routes outside the expanded inventory.
+        return not agent.http_route_in_use(domain=host)
+    return len(matches) == 1 and matches[0] is own_route
+
 
 # Schema validation is supplied by Core before this step.
 agent.set_weight(os.path.basename(__file__), 0)
 data = json.load(sys.stdin)
 host = data["host"].lower()
-if host != os.getenv("CZERO_HOST", "").lower() and agent.http_route_in_use(domain=host):
+# A configure attempt may have published the route before saving CZERO_HOST.
+if not can_publish_host(host):
     agent.set_status("validation-failed")
     json.dump([{"field": "host", "parameter": "host", "value": host,
                 "error": "domain_already_used_in_traefik"}], sys.stdout)
