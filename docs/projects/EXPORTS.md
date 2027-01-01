@@ -78,13 +78,24 @@ document content.
 
 ## Static selection
 
-Supply actual immutable Wiki revision UUIDs and/or saved report object UUIDs:
+Use the project UUID from the verified snapshot. Select immutable Wiki revision
+UUIDs, saved report object UUIDs, or both. Include between 1 and 1000 entries
+across the two arrays. Either array may be empty when the other contains at
+least one entry.
+
 Report selection resolves its saved pinned revision. To change its publication
 metadata, use the existing report amendment/readback flow; changing only a later
 unrelated Wiki revision does not authorize publication of the old saved report.
 
+Replace the example UUIDs below with values from the verified snapshot.
+
 ```json
-{"schema_version":1,"project_id":"11111111-1111-4111-8111-111111111111","wiki_revisions":[],"report_references":[]}
+{
+  "schema_version": 1,
+  "project_id": "11111111-1111-4111-8111-111111111111",
+  "wiki_revisions": ["22222222-2222-4222-8222-222222222222"],
+  "report_references": []
+}
 ```
 
 Both selected and current page revisions must have

@@ -57,7 +57,12 @@ def test_standalone_fork_includes_all_developer_reference_dependencies(tmp_path)
     destination=tmp_path/'fork'
     subprocess.run(['python3',str(ROOT/'examples/fork/create.py'),str(destination)],check=True,capture_output=True)
     paths=[str(p.relative_to(destination)) for p in (destination/'.agents').rglob('*.md')]
-    assert DOCS['check'](paths,root=destination)>0
+    assert DOCS['check'](['README.md', *paths],root=destination)>0
+    workflow = '.github/workflows/validate.yml'
+    assert (ROOT/workflow).is_file()
+    target = f'https://github.com/Stell0/ns8-czero/blob/main/{workflow}'
+    for readme in (ROOT/'examples/fork/README.md', destination/'README.md'):
+        assert target in DOCS['links'](readme.read_text())
     assert not (destination/'plugins').exists()
     assert (destination/'.agents/skills/c0-project-workflows/SKILL.md').is_file()
     assert (destination/'.agents/skills/c0-test-assistant-setup/SKILL.md').is_file()

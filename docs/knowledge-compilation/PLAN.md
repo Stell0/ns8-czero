@@ -477,9 +477,11 @@ Detailed accepted implementation contract and candidate evidence: [M3](M3.md).
 Refined producer contract and acceptance: [M4](M4.md).
 
 - Dependency: accepted M3 and compiler tools present in real capability catalog.
-- Scope/contracts: bounded after-answer observation, current Wiki/task checks,
-  one deduplicated proposal or supported low-risk apply under explicit policy;
-  `c0-research` learning guidance and corresponding capability descriptions.
+- Scope/contracts: bounded after-answer observation and current Wiki/task checks,
+  with `c0-research` guidance and capability descriptions. When retrieval feedback
+  is enabled, both `queue_only` and `automatic_supported` permit at most one
+  deduplicated metadata-only proposal at this step. The separately fenced
+  [compiler workflow](M2.md) applies and verifies any subsequent publication.
 - Files: research/maintenance skills, common compiler client assessment handoff,
   agent guidance/capability tests and retrieval episode regression fixtures.
 - Non-goals: search API writes, Reader writes, query/answer logging or corpus analysis

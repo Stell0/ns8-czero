@@ -4,10 +4,16 @@ Automatic sources update a selected C0 space from public GitHub repositories, we
 A definition selects remote content; collected documents use existing C0 sources,
 extraction, latest-only publication and indexing. No model executes in the worker.
 
-App 0.70 uses the published Core 0.52.0 Git release and schema 0045. The
-forward migrations add private Google connection and folder records and raise
-the size limit for PDF originals. Existing GitHub and website definitions keep
-their space, schedule and document identities.
+Core 0.52.0 introduced Google Drive support through schema 0045. Those
+migrations added private Google connections, folder records and audience
+checks, and raised the size limit for PDF originals. Existing GitHub and
+website definitions keep their space, schedule and document identities.
+
+Check the reference app's [dependency lock](../app/uv.lock) for its selected
+Core version and that release's migration history for its schema. The
+[migration record for 0045](../packages/czero-core/src/czero_core/migrations/versions/0045_drive_audience.py)
+identifies the Drive audience change. The [baseline record](../PLAN.md#current-baseline)
+lists the schema and installed versions verified at the audit.
 
 Readers inspect definitions and run status. Editors create, revise, pause, remove
 and run definitions in their selected space with c0:write. Enabling a definition

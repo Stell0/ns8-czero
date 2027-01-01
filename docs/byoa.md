@@ -42,9 +42,10 @@ The permissions on the connected app and the account's current access to the sel
 
 ## First read and authorized edit
 
-1. Start a fresh conversation with the installed instructions and C0 connection. Ask the assistant to identify the connected account and list accessible spaces. Select the intended space. If it is empty, follow [first content](user-guide.md#first-content-on-a-new-instance).
-2. Ask the assistant to find the demonstration gauge observation in that space, read its complete source, and cite the exact passage without changing knowledge. Open the citation in C0 and check that the source records the synthetic 37-kilopascal reading.
-3. To test Write, explicitly ask for an edit to a test Wiki page in the same space. Ask the assistant to read the current revision, preserve citations, use the expected revision and a stable retry key, then read back the saved page. Open it in C0 and check the new revision. After a conflict or an uncertain response, inspect the current page before trying the edit again.
+1. Start a fresh conversation with the installed instructions and C0 connection. Ask the assistant to identify the connected account and list accessible spaces. Select the intended space.
+2. Choose a current source you can open in that space. If the space is empty, ask its owner or an Editor to add a test source and wait for extraction. For the optional [first content example](user-guide.md#first-content-on-a-new-instance), choose `c0-first-read.txt` only after it has been uploaded and processed in this space.
+3. Copy the title shown in **Sources**, which can differ from the filename. Ask the assistant to find the source by that title, read the complete document and cite a specific passage without changing anything. Open the citation in C0 and compare it with the original. If you used the example file, check that the cited passage gives the synthetic gauge limit of 37 kilopascals.
+4. Readers can stop after verifying a citation. To test an edit, use an account with editing access in this space and a connection authorized for Write. Explicitly request a change to a test Wiki page. Ask the assistant to read the current revision, preserve citations, use the expected revision and a stable retry key, then read back the saved page. Open it in C0 and check the new revision. After a conflict or an uncertain response, inspect the current page before trying the edit again.
 
 ## Reconnect or get help
 

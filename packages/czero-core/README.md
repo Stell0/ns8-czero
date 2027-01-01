@@ -41,8 +41,13 @@ websites; per-source credentials, shell execution and model calls are not suppor
 Trusted embeddings can pass `github_token=` for public GitHub API quota; the
 transport sends it only to the verified HTTPS GitHub API origin. Private
 repositories remain rejected before content collection.
-See the [contract](../../docs/automatic-sources.md). The app consumer remains on
-its immutable release until independent producer publication and adoption.
+
+**Release note.** At the `core-v0.55.0` tag, the reference app still pins
+Core 0.53.0 (schema `0046_pdf_authorization`). Core 0.52.0 introduced Drive
+support through schema `0045_drive_audience`. The Core 0.55.0 package itself
+uses schema `0048_consent_flows`. See the
+[historical automatic source guide](https://github.com/Stell0/ns8-czero/blob/core-v0.55.0/docs/automatic-sources.md)
+for source behavior. Its app dependency and schema statement is outdated.
 
 
 ## Personal Data producer (0.50, schema0041)
@@ -118,8 +123,7 @@ spaces. `CrossSpaceReferenceService` validates five stable endpoint kinds, hides
 edges without current Read on both endpoints and permits source-authorized blind
 deletion. Summaries contain no bodies, evidence or snapshots. Create requires
 Read+Write; references never grant permissions or authorize publication. See the
-[contract and acceptance plan](../../docs/cross-space-references-plan.md).
-The app's released Core lock remains independent of this producer candidate.
+[contract and acceptance plan](https://github.com/Stell0/ns8-czero/blob/core-v0.55.0/docs/cross-space-references-plan.md).
 
 ## Retrieval evidence producer (0.46)
 
@@ -134,9 +138,9 @@ Search-only whitespace normalization accepts up to 8192 raw and 512 normalized
 characters. Hybrid document fusion retains one distinct `supporting_passages`
 entry without changing its primary hit or RRF document ranking. Both passages
 retain exact current evidence references. See the
-[contracts and evaluation limits](../../docs/retrieval-evidence.md).
+[contracts and evaluation limits](https://github.com/Stell0/ns8-czero/blob/core-v0.55.0/docs/retrieval-evidence.md).
 
-> Latest-only semantics replace the previous content-history guarantee. Each logical source document and Wiki article retains one current complete generation. Old exact citations and superseded mutation replays return `content_superseded` (410); stable links open current content. Back up before the destructive upgrade and run the [read-only preflight](../../docs/latest-only-migration.md).
+> Latest-only semantics replace the previous content-history guarantee. Each logical source document and Wiki article retains one current complete generation. Old exact citations and superseded mutation replays return `content_superseded` (410); stable links open current content. Back up before the destructive upgrade and run the [read-only preflight](https://github.com/Stell0/ns8-czero/blob/core-v0.55.0/docs/latest-only-migration.md).
 
 Reusable Python services for C0 applications, independent of the NethServer
 agent SDK and the FastAPI transport. This package owns the PostgreSQL schema,
@@ -171,9 +175,26 @@ Interruption or loss of the locked database session ends the tick.
 
 Admin policy configuration requires current authority and an actual authorization reference when enabling learning. Editor operations require current selected-space authority and Write scope. Queue-only and held plans need exact-plan approval. Automatic-supported publication is limited to eligible managed operations in the approved profile. Authored changes, uncertain/contrary content and duplicate candidates remain reviewable. Validation is structural, not proof of truth; apply returns pending verification.
 
-Schema0033 introduced six coordination tables; later migrations add current-publication discovery and assessment indexing. The app's released dependency can be behind this producer tree. Core0.45 adds the alternative selected-page weekly inference reservation; callers must discover actual server support. Missing external usage retains reserved debits. Database recovery invalidates captured leases.
+Schema 0033 introduced six coordination tables. Later migrations add
+current-publication discovery and assessment indexing. Core 0.45 introduced
+the alternative selected-page weekly inference reservation. Check the
+server's advertised input before using it. Missing external usage retains
+reserved debits. Database recovery invalidates captured leases.
 
-Search remains read-only. The external `compilation_client.feedback_after_answer` helper can separately queue one bounded proposal when enabled feedback policy and actual Read+Write permit it; it never publishes. See the [LLM Wiki guide](../../docs/llm-wiki.md), [compiler contracts](../../docs/knowledge-compilation/CONTRACTS.md), [operations](../../docs/knowledge-compilation/OPERATIONS.md) and [quality results](../../docs/knowledge-compilation/RESULTS.md).
+Search remains read-only. The external `compilation_client.feedback_after_answer` helper can separately queue one bounded proposal when enabled feedback policy and actual Read+Write permit it; it never publishes. See the [LLM Wiki guide](https://github.com/Stell0/ns8-czero/blob/core-v0.55.0/docs/llm-wiki.md), [operations](https://github.com/Stell0/ns8-czero/blob/core-v0.55.0/docs/knowledge-compilation/OPERATIONS.md) and [quality results](https://github.com/Stell0/ns8-czero/blob/core-v0.55.0/docs/knowledge-compilation/RESULTS.md).
+
+**Core 0.55.0 plan rules.** A publishable plan starts with its only
+`wiki.upsert` and requires an `annotation.update` in the `verification`
+namespace on the resulting `wiki_revision`, identified by the upsert's
+`content.id` and `revision`. The annotation must set status `unverified` and
+cite the exact chunks in the primary page's evidence binding.
+`sourced-navigation-v1` permits only those two operations.
+`sourced-knowledge-v1` also permits entity creation, updates, aliases and links,
+plus sourced claim and relation creation and updates. The policy must allow the
+target kinds. Both profiles exclude generic object operations, including
+operations on registered types.
+These rules supersede the operation guidance in the
+[historical compiler contracts](https://github.com/Stell0/ns8-czero/blob/core-v0.55.0/docs/knowledge-compilation/CONTRACTS.md).
 
 ### Compilation integrity upgrade preflight
 
@@ -267,7 +288,21 @@ publication and consumer adoption remain separate acceptance steps.
 
 Version0.31.1 adds `AccessService(..., admit_readers=True)` for applications that admit new verified users as Readers. The default remains closed admission for existing consumers. An explicit `set_role(..., None)` persists a block, so repeated sign-in cannot readmit a revoked user. Migration0019 preserves existing accounts without membership as blocked; owner identity and existing explicit roles remain authoritative. An application Admin must explicitly grant an old blocked identity access. Protected-space grants and delegated scopes are unchanged.
 
-`ClientOnboardingService` stages a valid public metadata-URL authorization request for at most five minutes. Separate opaque browser/request bindings, issuer/native/resource/policy revision checks, count limits and current verified sessions protect the handoff. It never fetches metadata or approves a client. Only signed-in, CSRF-protected requests appear in the Admin queue. Trusted adapters use the ordinary reviewed CIMD flow, then atomically consume the handoff into ordinary consent with explicitly selected requested/approved scopes. State and PKCE values remain private; role changes, policy changes, expiry and replay fail closed. This is independent of HTTP/UI and preserves legacy approved-client behavior.
+`ClientOnboardingService.begin` stages a public metadata-URL authorization
+request for up to five minutes. Staging grants no approval. The trusted app
+adapter fetches and validates the metadata. Only signed-in, CSRF-protected
+submissions enter the Admin review queue.
+
+Request-bound `approve` requires the requesting account itself to be an Admin
+with the live browser binding. It checks the requested scopes, callback,
+client metadata and, for a registered client, the expected revision. A
+different Admin can review the application through the separate CIMD
+approval flow. Application approval grants no personal consent. For the
+requesting account, `complete` atomically consumes
+the handoff and starts ordinary consent for the selected scopes. Opaque
+request and browser bindings, issuer and resource checks, storage limits and
+current verified sessions protect this flow. State and PKCE values stay
+private. Expired, replayed or invalidated requests fail closed.
 
 ## Explicit background connections (0.32)
 
@@ -347,15 +382,19 @@ Core checks current membership, selected-space grants and actual bound OAuth
 authority inside service transactions, including receipt replay and after waits
 or optional provider calls. Revocation/regrant cannot revive captured tokens.
 
-Existing shared mutation fingerprints, response shapes and receipt snapshots are
-preserved. Protected receipts and uniqueness are space-bound. Re-read current
-content before revisioned writes; replay returns the original result. Immutable
-source citations retain their identities and exact evidence. Space-qualified
-transport references are an application responsibility; registered trusted
-reference resolvers must honor the canonical caller space. Workers derive
-ownership from stored parents. Optional retrieval filters candidates, counts and
-provider input by space and falls back to exact vector distance when a filtered
-approximate scan underfills. Configuration does not establish provider quality.
+Shared mutation fingerprints and response shapes are preserved. Protected
+receipts and uniqueness are space-bound. Re-read current content before
+revisioned writes. An authorized matching retry can recover the recorded result.
+If a version or revision needed to reconstruct the result has retired, Core
+raises `ContentSuperseded` (HTTP 410 `content_superseded` in the reference app).
+Check a claim's cited evidence separately. Changed inputs under the same key
+conflict. Source citations retain their exact identities, and expired evidence
+returns 410. Space-qualified transport references are an application
+responsibility. Registered trusted reference resolvers must honor the canonical
+caller space. Workers derive ownership from stored parents. Optional retrieval
+filters candidates, counts and provider input by space and falls back to exact
+vector distance when a filtered approximate scan underfills. Configuration does
+not establish provider quality.
 
 Licensed GPL-3.0-or-later; the complete license is included in both distributions.
 
@@ -390,15 +429,17 @@ published wheel across build hosts.
 
 ## Independent installation
 
-Use a Python 3.12–3.14 virtual environment and the verified release assets, or
-the immutable Git tag/subdirectory source:
+Use a Python 3.12–3.14 virtual environment. This example installs the published
+Core 0.55.0 generation (schema `0048_consent_flows`). Use the
+[release assets](https://github.com/Stell0/ns8-czero/releases/tag/core-v0.55.0)
+or the immutable Git tag at source `a85dac044bc4b38e0bb581111cda4a04a104124a`.
 
 ```sh
-uv pip install "czero-core @ git+https://github.com/Stell0/ns8-czero.git@core-v0.29.0#subdirectory=packages/czero-core"
+uv pip install "czero-core @ git+https://github.com/Stell0/ns8-czero.git@core-v0.55.0#subdirectory=packages/czero-core"
 ```
 
-For that released generation, declare the compatible range `>=0.29.0,<0.30.0` and the
-reviewed Git tag in `[tool.uv.sources]`, then commit uv.lock. Never replace the
+For this release line, declare `>=0.55.0,<0.56.0` and the reviewed Git tag in
+`[tool.uv.sources]`, then commit `uv.lock`. Never replace the
 released source with a local checkout implicitly. The template producer can
 opt in with `CZERO_CORE_SOURCE=local`; this affects only its build environment.
 Minor/breaking releases require separate compatibility and migration review.
@@ -416,10 +457,11 @@ digits, underscores, periods, colons or hyphens. Persisted Editor authorization
 is checked inside the receipt transaction, including after waiting for its lock.
 
 The result contains `source_id`, version `id`, `content_hash`, `job_id` and actual
-state at submission. A same-actor/key replay returns that original receipt, even
-after extraction finishes; poll `versions`, then use `document`, `chunks` and
-`citation` to obtain immutable ready evidence. A changed payload under the same
-key conflicts. This actor/key namespace is shared with Wiki/knowledge writes;
+state at submission. A same-actor/key replay returns that original receipt
+even after extraction finishes, unless the recorded version has retired.
+A retired version returns `content_superseded` (HTTP 410). Poll `versions`,
+then use `document`, `chunks` and `citation` to obtain ready evidence. A changed
+payload under the same key conflicts. This actor/key namespace is shared with Wiki/knowledge writes;
 use distinct keys for separate operations. Content hashes also reuse identical
 versions across distinct keys. Extraction and evidence claims retain their existing readiness checks.
 
@@ -450,18 +492,23 @@ Persisted Reader membership is checked on every lookup.
 expected_revision=None, idempotency_key=...)` creates only when the revision is
 omitted. An existing slug, including an archived page, conflicts. Supplying an
 expected revision updates only that existing page: absent slugs raise
-`KnowledgeNotFound`; stale or archived pages raise `KnowledgeConflict`. After a
-conflict, resolve again, reconcile the observations outside C0 and submit the
-new expected revision with a new key. C0 never decides how to merge prose.
+`KnowledgeNotFound`; stale or archived pages raise `KnowledgeConflict`.
 
 The return shape matches the existing page API: `id`, `revision` and immutable
 `content`, including `content_hash`. The body limit remains 131072 UTF-8 bytes,
-metadata 16 KiB JSON and title 256 characters. Same-actor/key retries return the
-original snapshot even after later edits or archive. A changed request or another
-operation under that key conflicts. Fresh persisted Editor checks occur before
-and after the existing receipt lock. Failed writes roll back page, revision,
-event and receipt together. Existing create/update operations and fingerprints
-are unchanged; no schema migration is needed.
+metadata 16 KiB JSON and title 256 characters. Core 0.26 originally retained
+snapshots after edits and archive. With latest-only storage, a matching retry
+by the same actor in the same space can recover a Wiki result while its recorded
+revision is current. An edit or archive that advances the revision causes replay
+to raise `ContentSuperseded` (HTTP 410). A changed request or another operation
+under the same key conflicts. After a conflict or 410, read the current page by
+its stable ID, or resolve its exact slug in the same space using
+`include_deleted=True` to include archived pages. Reconcile the intended write
+against that state. If a changed write is still appropriate, submit it with the
+current expected revision and a new key. Fresh persisted Editor checks occur
+before and after the existing receipt lock. Failed writes roll back page,
+revision, event and receipt together. The 0.26 addition preserved create/update
+operations and fingerprints and required no schema migration.
 
 `czero_core.knowledge.EvidenceNotReady` subclasses `KnowledgeConflict`. Claim
 creation and evidence attachment require actual immutable chunks and verify the
@@ -576,14 +623,30 @@ reserved within bundle arguments. A step cannot select another space or supply
 its own idempotency key.
 
 The result is `{space_id,results}`, ordered like the steps. One actor/space-bound
-receipt covers the complete request. Lost-response retries return its original
-snapshot, even after subsequent edits/archive; read again for current state.
-Changed payloads under the same key conflict. Current persisted role, space grant
-and actual OAuth authority are checked after lock waits and before old receipt
-replay. Revocation cannot be reversed by regranting old tokens. Existing
-individual mutation APIs/fingerprints remain unchanged; object-only batches
-retain their existing behavior. Object and knowledge event mutexes use a fixed
-order before authority locks, and domain helpers share the outer connection.
+receipt covers the complete request. Core 0.29 originally returned the stored
+whole snapshot after subsequent edits or archive. After a lost response,
+retry the original bundle with the same actor, space, operations and
+idempotency key. With latest-only storage, a matching receipt can recover
+the complete result while the revisions it checks remain available.
+A superseded revision checked during replay raises `ContentSuperseded`
+(HTTP 410) for the whole replay. This does not undo a committed bundle.
+A retry can also encounter retired evidence during a first execution.
+A 410 alone cannot tell you whether the original request committed.
+
+Read current resources by their stable IDs in the same space.
+If a lost response left a new ID unknown, use the original inputs to locate
+the resource, for example by resolving the exact Wiki slug with
+`include_deleted=True`. Stop for review on a missing or ambiguous match,
+or whenever a step's outcome is unclear. A generated object ID may have no
+unique lookup key. Repeating a create with a fresh key can duplicate it.
+Reconcile all steps and submit only necessary follow-up writes with current
+expected revisions and a new key. Changed payloads under
+the same key conflict. Current persisted role, space grant and actual OAuth
+authority are checked after lock waits and before old receipt replay. Revocation
+cannot be reversed by regranting old tokens. Existing individual mutation
+APIs/fingerprints remain unchanged; object-only batches retain their existing
+behavior. Object and knowledge event mutexes use a fixed order before authority
+locks, and domain helpers share the outer connection.
 
 ## Maintenance annotations (0.29.0)
 
@@ -784,9 +847,18 @@ Source/Wiki storage is latest-only. Migration 0023 verifies current multipart
 parents, prunes superseded bodies and derivatives, thins receipts, invalidates
 evidence and queues original-file deletion. Old writers are rejected by the
 protocol fence. Run the read-only preflight and back up before upgrade; data
-rollback needs an external pre-upgrade backup. See
-[full-document contracts](../../docs/full-documents.md) and
-[migration instructions](../../docs/latest-only-migration.md).
+rollback needs an external pre-upgrade backup. See the
+[migration instructions](https://github.com/Stell0/ns8-czero/blob/core-v0.55.0/docs/latest-only-migration.md).
+
+**Publishing at `core-v0.55.0`.** The project publisher sends plain text and
+Markdown up to 128 KiB through `sources_ingest_text`. It uses one REST upload for
+larger new text within both extraction limits (2 MiB of UTF-8 and one million
+characters). Text beyond either limit is split into at most 100 UTF-8 parts of
+at most 128 KiB each. Unchanged retries preserve existing multipart layouts.
+The publisher uploads PDF and DOCX as single files, retains their originals,
+and caps each upload at 10 MiB. Core accepts PDF uploads up to 100 MiB.
+These rules supersede the upload guidance in the
+[historical full-document guide](https://github.com/Stell0/ns8-czero/blob/core-v0.55.0/docs/full-documents.md).
 
 Expired exact evidence and stale replay requests raise `ContentSuperseded`
 (`content_superseded`, mapped by the app to 410). Stable links read current content.
@@ -813,8 +885,7 @@ scopes and spaces. Schemas0031/0032 are additive; the latter revokes prototype k
 issuance revisions cannot be reconstructed. Trusted applications must preserve
 `Actor.api_key_binding` through policy adapters and enforce it through Core
 transactions; API-key credentials are never native extraction authority.
-See [the API-key contracts](../../docs/api-keys.md). The app consumer tag/lock
-remains frozen pending independent publication and released-consumer acceptance.
+See the [API-key contracts](https://github.com/Stell0/ns8-czero/blob/core-v0.55.0/docs/api-keys.md).
 
 ## Resumable embedding indexing
 
@@ -831,26 +902,34 @@ Selected-space index status retains `indexed` and adds current eligible
 `source_indexed` and `wiki_indexed` counts.
 
 
-## Guarded external knowledge compilation (0.40 producer)
+## Guarded external knowledge compilation (introduced in 0.40)
 
-`CompilationService.in_space(space_id)` adds read-only `target_bindings`, `validate_plan`, `apply_plan` and
-`verify_plan` over the six schema0033 coordination tables and existing atomic
-knowledge services. Reasoning and model invocation remain external. Policies
-remain disabled by default; no migration, backfill, provider or schedule runs.
-The released consumer lock remains separate from this unreleased producer.
+`CompilationService.in_space(space_id)` exposes guarded plan operations over
+the six schema0033 coordination tables and existing atomic knowledge services.
+Reasoning and model invocation remain external. Policies start disabled.
 
-Task metadata supplies the managed slug; bounded target bindings supply identity
-hashes and ownership for tool-only agents without a local hashing utility. Actual
-content must still be read separately and compared. Plans bind exact original passages/hashes, current targets, dedup decisions,
-classification, profile and live run fence. Dry-run rolls back its bundle. Apply
-commits content, dependencies and metadata-only outcome together; only separate
-matching readback completes a task. Queue-only, authored, uncertain/contrary and
-expanded graph changes require an Editor's exact-plan approval. No automatic
-verified status, authored deletion or source replacement. Old exact evidence is
-never rebound after 410. `compilation_client.navigation_plan/compile_plan/verify_pending`
+Task metadata supplies the managed slug. `target_bindings` provides bounded,
+read-only lookup of target identities, hashes and ownership for tool-only agents
+without a local hashing utility. Actual content must still be read separately and
+compared. Plans bind exact original passages/hashes, current targets, dedup
+decisions, classification, profile and live run fence. `validate_plan` provides
+dry-run validation and rolls back trial writes from the bundle. `apply_plan`
+commits content, dependencies and the metadata-only outcome together, leaving the
+task `applied_pending_verify`. After matching fresh readback, `verify_plan`
+persists verification and marks the task `succeeded`. Queue-only, authored,
+uncertain/contrary and expanded graph changes require an Editor's exact-plan
+approval. No automatic verified status, authored deletion or source replacement.
+Old exact evidence is never rebound after 410.
+`compilation_client.navigation_plan/compile_plan/verify_pending`
 are optional external-process helpers, not server/worker callbacks or an LLM runtime.
-See [M2 contracts and acceptance](../../docs/knowledge-compilation/M2.md) and
-[portable agent protocol](../../plugins/c0-knowledge/references/compiler.md).
+See the [portable agent protocol](https://github.com/Stell0/ns8-czero/blob/core-v0.55.0/plugins/c0-knowledge/references/compiler.md).
+
+**Core 0.55.0 validation response.** `validate_plan` returns `outcome`,
+`plan_hash`, `identity_digest`, `task_id`, `task_revision`, `run_revision`,
+`classification` and `publication_supported`. Read individual bindings through
+`source_bindings` and `target_bindings`. This response supersedes the normalized
+metadata bindings described in the
+[historical M2 guide](https://github.com/Stell0/ns8-czero/blob/core-v0.55.0/docs/knowledge-compilation/M2.md).
 
 
 ### Incremental maintenance (producer 0.41, schema0034)
@@ -907,11 +986,10 @@ only evaluated candidates above the configured threshold. Empty candidate sets
 complete the requested search stage without contacting the provider.
 
 
-Core0.45 extends the existing metadata-only reserve_model checkpoint for a pending
-ordinary-space weekly semantic page: semantic_page_id +current source_bindings
-alternatively replace task_id +expected_task_revision. The same actor/space/fence,
+Core 0.45 extended the metadata-only `reserve_model` checkpoint for a pending
+ordinary-space weekly semantic page. Supply `semantic_page_id` and current
+`source_bindings` in place of `task_id` and `expected_task_revision`. The same actor/space/fence,
 source/target guards, shared budgets and unknown-usage recovery apply. No table,
 operation or migration is added; schema0036 and all existing task/publication
-contracts remain. External callers detect the optional input from actual server
-capabilities. See [M5](../../docs/knowledge-compilation/M5.md). This producer source
-is not a published release or permission to change a consumer/deployment.
+contracts remain. Check the server's advertised input for this capability.
+See the [M5 contract](https://github.com/Stell0/ns8-czero/blob/core-v0.55.0/docs/knowledge-compilation/M5.md).

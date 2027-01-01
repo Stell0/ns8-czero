@@ -277,16 +277,22 @@ create projects, activate schedules or publish a website.
 
 ## Full original document publication
 
-Project publication prefers one REST upload for text/Markdown above128 KiB when
-it fits the existing2 MiB/one-million-character extractor bounds.
+Project publication uses one REST upload for text or Markdown above 128 KiB
+that fits the 2 MiB and one-million-character extraction limits.
 `publication_parts` preserves an existing legacy multipart layout on unchanged
 retries; `parts(item, limit=131072)` explicitly exercises that storage format.
 The publisher reconciles uncertain uploads by stable source identity/content hash,
 verifies extraction and immutable citations, then commits a complete parent
-snapshot. Unchanged originals retain their logical revision; shrinking imports
-exclude stale parts while preserving old evidence. Read the full original using
-`source_documents_get` or resolve its cited version with
-`source_version_document_get`; never join overlapping search chunks.
+snapshot. Unchanged originals retain their logical revision. A verified shrink
+publishes one complete current generation under the same logical document ID.
+Publication retires the bodies of removed parts and superseded versions.
+
+Read the current complete document by its stable logical ID with
+`source_documents_get`. Use
+`source_version_document_get` to resolve a cited version that still belongs to
+the current generation. Authorized requests for retired part version IDs,
+document revisions or exact citations return `content_superseded` (410). Search chunks
+overlap, so use the verified document body for complete text.
 
 For bounded external knowledge compilation and scheduling, see the [compiler runner](examples/compiler/README.md). It is not part of the C0 runtime and does not activate schedules.
 

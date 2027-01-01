@@ -2,8 +2,10 @@
 
 C0 stores workflow coordination; an external agent performs reasoning and external
 calls. These operations never execute prompts, Python or shell commands. Every
-request selects the exact protected `space_id` and uses existing Write authority.
-Configuration and current grants are checked again inside the transaction.
+request selects the exact protected `space_id`. C0 rechecks current grants in
+that space. An admitted Reader with delegated Read can inspect authorized
+records in the selected project. Workflow mutations require Editor access and
+delegated Write, and also check the applicable configuration.
 
 ## Records and operations
 
@@ -13,16 +15,16 @@ and completion references. Generic object/bundle writes cannot bypass their
 policy. Existing object events retain record revisions. No new database or job
 handler is introduced.
 
-| Operation | Stored result |
-| --- | --- |
-| `project_record_get(kind, identity)` | Exact authorized record by its logical identity |
-| `project_run_claim(data)` | Logical run, actor-bound lease and fencing generation |
-| `project_run_checkpoint(data)` | Ordered phase observation and current run |
-| `project_queue_admit(data)` | Admission decision and admitted/merged/deferred work |
-| `project_queue_retune(data)` | Revision-safe urgency/priority change |
-| `project_attempt_reserve(data)` | Consumed day slot and selected queue item |
-| `project_invocation_set(data)` | Separate external-call start/outcome observation |
-| `project_research_complete(data)` | Stored result plus verified commit references |
+| Operation | Minimum effective space role and delegated scope | Stored result |
+| --- | --- | --- |
+| `project_record_get(kind, identity)` | Reader, `c0:read` | Exact authorized record by its logical identity |
+| `project_run_claim(data)` | Editor, `c0:write` | Logical run, actor-bound lease and fencing generation |
+| `project_run_checkpoint(data)` | Editor, `c0:write` | Ordered phase observation and current run |
+| `project_queue_admit(data)` | Editor, `c0:write` | Admission decision and admitted/merged/deferred work |
+| `project_queue_retune(data)` | Editor, `c0:write` | Revision-safe urgency/priority change |
+| `project_attempt_reserve(data)` | Editor, `c0:write` | Consumed day slot and selected queue item |
+| `project_invocation_set(data)` | Editor, `c0:write` | Separate external-call start/outcome observation |
+| `project_research_complete(data)` | Editor, `c0:write` | Stored result plus verified commit references |
 
 Mutation results contain `status`, `outcome` and `records`, each with actual stored
 object IDs, revisions and state. Status is `SAVED`, `QUEUED`,
@@ -35,9 +37,14 @@ notifications and human reading are separate observations.
 Claim with workflow type, unique worker `lease_owner`, acknowledged
 `config_version`, and a stable replay key. Daily/weekly identity is the project,
 workflow type and local cycle date; initialization is once per project. Other
-workflows additionally require an explicit stable `cycle_key`. New logical runs
-must use the current local day. Continuing an existing older cycle is allowed.
-A run is not a new research allowance.
+workflows additionally require an explicit stable `cycle_key`. Use the current
+local day for a new run unless claiming a missed daily or weekly occurrence.
+To create a run for an older `local_cycle_date`, `scheduled_for` must match the
+configured due instant and fall on that date in the project's timezone. New
+missed occurrences may be claimed up to eight days after their due time. Omit
+`scheduled_for` for a manual current-day claim or to resume an older run
+without asserting a scheduled occurrence. See the
+[calendar and host handoff](MONITORING.md#calendar-and-host-handoff).
 
 The lease lasts 60–900 seconds. Renew with the same owner while working and a new
 claim request key. After expiration or a partial/blocked checkpoint, reclaiming
@@ -59,8 +66,10 @@ logical run ID persists across a configuration change.
 
 Recovery order:
 
-1. Read the exact run, queue item and last attempt; recheck current access.
-2. Reclaim/renew the logical run and retain its new fence.
+1. Use `project_record_get` to read the exact run, queue item and last attempt.
+   An authorized read-only operator can do this before any lease claim.
+2. With current Write authority, reclaim or renew the logical run and retain the
+   returned fence.
 3. Resume the existing attempt using `resume_attempt_id` before requesting work.
 4. A merely reserved call can start. An interrupted started call becomes
    `uncertain` after lease transfer: reconcile with the external host and save
@@ -108,10 +117,12 @@ never changes inherited depth or lineage.
 The shared project budget reserves the first five slots for ordinary or urgent
 work and permits slots six through ten exclusively for eligible priority-zero
 work. One earlier urgent item never unlocks ordinary extra slots. Daily, weekly,
-manual and initialization runs share the same persisted day ledger. Consumed
-slots survive retries/replays. Timezone or cap changes retain the active window
-and its original caps until it ends; returning to a previously used date reuses
-its ledger. Projects have independent ledgers.
+manual and initialization runs share the same persisted day ledger. New
+reservations draw from the active ledger even for an older cycle. C0 uses the
+server-observed date in the project's timezone when opening a budget window.
+Consumed slots survive retries/replays. Timezone or cap changes retain the active
+window and its original caps until it ends; returning to a previously used date
+reuses its ledger. Projects have independent ledgers.
 
 Selection favors urgency, then a reserved final ordinary validation/contradiction
 lane when overdue, bounded ageing and anchor service. These choices retain a

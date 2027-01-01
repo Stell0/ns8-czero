@@ -101,11 +101,18 @@ batches; selection/access-loss guards invalidate late results. Relative links us
 validated provenance and local heading anchors remain local. PDF/DOCX/plain text
 retain extracted text without claiming original visual layout.
 
-The sixteen-MiB parent, 2 MiB/one-million-character per-part extraction, 10 MiB
-file-upload and 8 MiB MCP response bounds remain unchanged. The publisher uses a
-single REST upload when it fits existing extraction limits, and genuine multipart
-otherwise. Normalized UTF-8/LF Markdown must hash exactly like retained readback.
-REST/browser reads handle bodies too large for MCP without raising its bound.
+A logical parent is limited to 16 MiB. Each extracted part is limited to 2 MiB
+of UTF-8 and one million characters. The project publisher keeps new plain text
+and Markdown within both extraction limits in one part. It sends text parts up
+to 128 KiB through `sources_ingest_text` and larger single text parts as one REST
+file upload. Text beyond either extraction limit is split into at most 100
+UTF-8 parts of at most 128 KiB each. Unchanged retries preserve an existing
+multipart layout.
+
+The project publisher sends a PDF or DOCX as one REST file with the original
+retained. Its file-upload limit is 10 MiB, and it rejects larger files.
+Normalized UTF-8/LF Markdown must hash exactly like retained readback. The MCP
+response limit is 8 MiB. REST and browser reads handle larger bodies.
 
 Navigation groups explicit product, version, language and path metadata, without
 inferring dates or versions from prose. Each bounded summary page reports its own

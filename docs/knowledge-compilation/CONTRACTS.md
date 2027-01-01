@@ -110,16 +110,30 @@ contain actual kind/ID/revision/hash or create-only canonical key/slug, managed
 ownership and annotation expected revisions. Dedup decisions name actual resolved
 candidates, comparison result and source-derived rationale code. No invented IDs.
 
-`operations` reuse the existing fixed bundle operation+arguments schema; at most
-25 mutations/262144 aggregate JSON bytes and existing per-record limits. Apply
-requires at least one mutation; no-change plans use an empty list and complete
-through a checked checkpoint with original bindings. Default profile allows
-managed `wiki.upsert` and unverified `annotation.update`; expanded approved
-profiles allow entity create/update/alias/link, sourced claim create/update and
-relation create/update. No automatic delete/archive/unlink/retract, schema install,
-source ingestion, scopes, jobs, schedules, imports or commands. Existing typed
-records are opt-in and use actual registered schemas; managed project objects
-remain protected. Forward/self result references fail.
+`operations` reuse the fixed bundle operation and arguments schema. Plans are
+limited to 25 mutations, 262144 aggregate JSON bytes and the existing per-record
+limits. A no-change plan uses an empty operation list and completes through a
+checked checkpoint with original bindings.
+
+The smallest publishable plan has two operations.
+
+1. Begin with the plan's only `wiki.upsert`, including the primary page's target
+   binding and its exact source evidence.
+2. Use `annotation.update` for the `verification` namespace on the resulting
+   `wiki_revision`. Bind the target to the upsert's returned `content.id` and
+   `revision`. Set the status to `unverified` and reference the same exact chunks
+   listed in the primary binding's evidence. Result references can only point to
+   earlier operations.
+
+The default profile `sourced-navigation-v1` permits only `wiki.upsert` and
+`annotation.update`. The expanded profile `sourced-knowledge-v1` adds
+`entity.create`, `entity.update`, `entity.alias`, `entity.link`, `claim.create`,
+`claim.update`, `relation.create` and `relation.update`. The selected policy
+must allow the relevant target kinds. Both profiles exclude generic object
+operations such as `object.create`, even when the object type has a registered
+schema. They also exclude delete, archive, unlink, retract, schema installation,
+source ingestion, scope changes, jobs, schedules, imports and commands. See
+[M2's plan and apply contract](M2.md#refined-interface-and-scope).
 
 All assertions require current source support or explicit unsupported deferral.
 Unknown applicability remains unknown; literal version tags never become ranges.

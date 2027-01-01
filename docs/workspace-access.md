@@ -22,7 +22,7 @@ gives administration and implicit access to every space.
 
 ## Change a person's permissions
 
-Choose **Change permissions**, select a preset and save:
+Choose **Change permissions** and select a preset.
 
 | Preset | Core role | Permissions |
 | --- | --- | --- |
@@ -33,11 +33,23 @@ Choose **Change permissions**, select a preset and save:
 Choose one cumulative access level. The selector and saved person summary use
 the same labels. Application consent permissions remain independent selections.
 
-Saving a real change disconnects all that person's application connections.
-They must sign in and consent again. An unchanged save leaves connections in
-place. If someone else changes permissions while you are editing, refresh and
-review the new state before saving. The configured owner is labelled **Owner**
-and cannot be blocked or changed here; owner selection stays in NS8 Settings.
+Before saving, plan for interruptions to the person's automations. Promoting or
+demoting someone revokes all of their personal API keys, even for spaces they
+can still access. The change also disconnects all of their application
+connections.
+
+If someone else changes permissions while you are editing, refresh and review
+the new state. Choose **Save** to apply the change. An unchanged save leaves
+keys and connections in place.
+
+After the change, the person must sign in and consent again to reconnect their
+applications. The key owner should [create replacement keys](api-keys.md) for
+the spaces and permissions they still have. Ask them to update the secret in
+each affected workflow and read known content in the intended space with each
+replacement key.
+
+The configured owner is labelled **Owner** and cannot be blocked or changed
+here. Owner selection stays in NS8 Settings.
 
 ## Approve or decline a request
 

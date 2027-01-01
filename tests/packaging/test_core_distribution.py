@@ -4,12 +4,14 @@
 import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 import sys
 import subprocess
 import shutil
 import tarfile
 import tomllib
+from urllib.parse import urlsplit
 from uuid import uuid4
 import zipfile
 
@@ -52,6 +54,20 @@ def distributions(tmp_path_factory):
     return directory, env
 
 
+def check_standalone_readme(readme):
+    # The source archive and wheel metadata ship without the monorepo docs.
+    links = runpy.run_path(str(ROOT/'scripts/documentation.py'))['links'](readme)
+    assert links
+    for link in links:
+        if not link.startswith('#'):
+            parsed = urlsplit(link)
+            assert parsed.scheme == 'https' and parsed.hostname, link
+
+
+def test_core_readme_links_work_outside_the_repository():
+    check_standalone_readme((ROOT/'packages/czero-core/README.md').read_text())
+
+
 def test_distributions_have_license_runtime_metadata_and_complete_migrations(distributions):
     directory,_=distributions
     version=tomllib.loads((ROOT/'packages/czero-core/pyproject.toml').read_text())['project']['version']
@@ -62,6 +78,9 @@ def test_distributions_have_license_runtime_metadata_and_complete_migrations(dis
         metadata=archive.read(f'czero_core-{version}.dist-info/METADATA').decode()
         assert f'Version: {version}\n' in metadata
         assert 'License-Expression: GPL-3.0-or-later' in metadata
+        description = metadata.partition('\n\n')[2]
+        assert description.rstrip() == (ROOT/'packages/czero-core/README.md').read_text().rstrip()
+        check_standalone_readme(description)
         assert archive.read(f'czero_core-{version}.dist-info/licenses/LICENSE')==(ROOT/'LICENSE').read_bytes()
         expected={str(p.relative_to(ROOT/'packages/czero-core/src')) for p in (ROOT/'packages/czero-core/src/czero_core/migrations').rglob('*.py')}
         assert expected == {name for name in names if name.startswith('czero_core/migrations/') and name.endswith('.py')}
@@ -75,7 +94,9 @@ def test_distributions_have_license_runtime_metadata_and_complete_migrations(dis
     with tarfile.open(source) as archive:
         names=set(archive.getnames())
         assert f'czero_core-{version}/LICENSE' in names
-        assert f'czero_core-{version}/README.md' in names
+        readme = archive.extractfile(f'czero_core-{version}/README.md').read().decode()
+        assert readme == (ROOT/'packages/czero-core/README.md').read_text()
+        check_standalone_readme(readme)
         assert {f'czero_core-{version}/src/{migration}' for migration in expected} <= names
 
 
