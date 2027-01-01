@@ -21,9 +21,6 @@ Vue.use(ns8Lib);
 import VueDateFns from "vue-date-fns";
 Vue.use(VueDateFns);
 
-import LottieAnimation from "lottie-web-vue";
-Vue.use(LottieAnimation);
-
 import vueDebounce from "vue-debounce";
 Vue.use(vueDebounce);
 
@@ -42,12 +39,8 @@ import { loadLanguage } from "./i18n";
 loadI18n();
 
 async function loadI18n() {
-  const navigatorLang = navigator.language.substring(0, 2);
-  const messages = await loadLanguage(navigatorLang);
   Vue.use(VueI18n);
-  const i18n = new VueI18n();
-  i18n.setLocaleMessage(navigatorLang, messages.default);
-  i18n.locale = navigatorLang;
+  const i18n = new VueI18n(await loadLanguage(navigator.language));
 
   new Vue({
     router,

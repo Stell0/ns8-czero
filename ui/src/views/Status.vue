@@ -40,17 +40,17 @@
       </cv-column>
     </cv-row>
     <cv-row>
-      <cv-column :md="4" :max="4">
+      <cv-column v-if="showInventory" :md="4" :max="4">
         <NsInfoCard
           light
-          :title="status.instance || '-'"
+          :title="(status && status.instance) || '-'"
           :description="$t('status.app_instance')"
           :icon="Application32"
           :loading="loading.getStatus"
           class="min-height-card"
         />
       </cv-column>
-      <cv-column :md="4" :max="4">
+      <cv-column v-if="showInventory" :md="4" :max="4">
         <NsInfoCard
           light
           :title="installationNodeTitle"
@@ -61,7 +61,7 @@
           class="min-height-card"
         />
       </cv-column>
-      <cv-column :md="4" :max="4">
+      <cv-column v-if="showBackups" :md="4" :max="4">
         <NsBackupCard
           :title="core.$t('backup.title')"
           :noBackupMessage="core.$t('backup.no_backup_configured')"
@@ -83,8 +83,8 @@
           :moduleId="instanceName"
           :moduleUiName="instanceLabel"
           :repositories="backupRepositories"
-          :backups="backups"
-          :loading="loading.listBackupRepositories || loading.listBackups"
+          :backups="backups || []"
+          :loading="backupLoading"
           :coreContext="core"
           light
         />
@@ -109,12 +109,12 @@
       ><cv-column><RuntimeStatus /></cv-column
     ></cv-row>
     <!-- services -->
-    <cv-row>
+    <cv-row v-if="showInventory">
       <cv-column class="page-subtitle">
         <h4>{{ $tc("status.services", 2) }}</h4>
       </cv-column>
     </cv-row>
-    <cv-row v-if="!loading.getStatus">
+    <cv-row v-if="showInventory && !loading.getStatus">
       <cv-column v-if="!status.services.length">
         <cv-tile light>
           <NsEmptyState :title="$t('status.no_services')"> </NsEmptyState>
@@ -138,7 +138,7 @@
         />
       </cv-column>
     </cv-row>
-    <cv-row v-else>
+    <cv-row v-else-if="showInventory">
       <cv-column :md="4" :max="4">
         <cv-tile light>
           <cv-skeleton-text
@@ -149,12 +149,12 @@
       </cv-column>
     </cv-row>
     <!-- images -->
-    <cv-row>
+    <cv-row v-if="showInventory">
       <cv-column class="page-subtitle">
         <h4>{{ $tc("status.app_images", 2) }}</h4>
       </cv-column>
     </cv-row>
-    <cv-row>
+    <cv-row v-if="showInventory">
       <cv-column>
         <cv-tile light>
           <div v-if="!loading.getStatus">
@@ -202,12 +202,12 @@
       </cv-column>
     </cv-row>
     <!-- volumes -->
-    <cv-row>
+    <cv-row v-if="showInventory">
       <cv-column class="page-subtitle">
         <h4>{{ $tc("status.app_volumes", 2) }}</h4>
       </cv-column>
     </cv-row>
-    <cv-row>
+    <cv-row v-if="showInventory">
       <cv-column>
         <cv-tile light>
           <div v-if="!loading.getStatus">
@@ -258,12 +258,12 @@
 </template>
 
 <script>
-import to from "await-to-js";
 import { mapState } from "vuex";
 import {
   QueryParamService,
   TaskService,
   IconService,
+  NsBackupCard,
   UtilService,
   PageTitleService,
 } from "@nethserver/ns8-ui-lib";
@@ -272,7 +272,31 @@ import RuntimeStatus from "../components/RuntimeStatus.vue";
 
 export default {
   name: "Status",
-  components: { RuntimeStatus },
+  components: {
+    RuntimeStatus,
+    NsBackupCard: {
+      extends: NsBackupCard,
+      methods: {
+        updateData() {
+          NsBackupCard.methods.updateData.call(this);
+          // The locked card retains an order-dependent summary across refreshes.
+          const results = this.backupsContainingInstance.map(({ id }) =>
+            this.status[id] ? this.status[id].success : null
+          );
+          let success = null;
+          if (results.includes(false)) {
+            success = false;
+          } else if (
+            results.length &&
+            results.every((result) => result === true)
+          ) {
+            success = true;
+          }
+          this.summaryStatus = { success };
+        },
+      },
+    },
+  },
   mixins: [
     TaskService,
     QueryParamService,
@@ -291,15 +315,10 @@ export default {
       urlCheckInterval: null,
       isRedirectChecked: false,
       redirectTimeout: 0,
-      status: {
-        instance: "",
-        services: [],
-        images: [],
-        volumes: [],
-      },
-      taskListeners: [],
+      status: null,
+      pendingStatusTasks: {},
       backupRepositories: [],
-      backups: [],
+      backups: null,
       loading: {
         getStatus: false,
         listBackupRepositories: false,
@@ -314,6 +333,22 @@ export default {
   },
   computed: {
     ...mapState(["instanceName", "instanceLabel", "core", "appName"]),
+    showInventory() {
+      return (
+        !this.error.getStatus &&
+        (this.loading.getStatus || this.status !== null)
+      );
+    },
+    backupLoading() {
+      return this.loading.listBackupRepositories || this.loading.listBackups;
+    },
+    showBackups() {
+      return (
+        !this.error.listBackupRepositories &&
+        !this.error.listBackups &&
+        (this.backupLoading || this.backups !== null)
+      );
+    },
     installationNodeTitle() {
       if (this.status && this.status.node) {
         if (this.status.node_ui_name) {
@@ -352,186 +387,111 @@ export default {
   beforeDestroy() {
     clearTimeout(this.redirectTimeout);
     clearInterval(this.urlCheckInterval);
-    this.clearTaskListeners();
+    Object.values(this.pendingStatusTasks).forEach((settle) => settle());
   },
   created() {
     this.getStatus();
     this.listBackupRepositories();
   },
   methods: {
-    listenTask(event, handler) {
-      this.taskListeners.push({ event, handler });
-      this.core.$root.$once(event, handler);
-    },
-    clearTaskListeners(action = "") {
-      this.taskListeners = this.taskListeners.filter(({ event, handler }) => {
-        if (!action || event.startsWith(action + "-")) {
-          this.core.$root.$off(event, handler);
-          return false;
-        }
-        return true;
-      });
-    },
-    async getStatus() {
-      this.clearTaskListeners("get-status");
-      this.loading.getStatus = true;
-      this.error.getStatus = "";
-      const taskAction = "get-status";
+    async runStatusTask(action, stateKey, submit, onComplete) {
+      const previous = this.pendingStatusTasks[action];
+      if (previous) previous();
+
+      this.loading[stateKey] = true;
+      this.error[stateKey] = "";
       const eventId = this.getUuid();
+      const bus = this.core.$root;
+      const abortedEvent = `${action}-aborted-${eventId}`;
+      const validationEvent = `${action}-validation-failed-${eventId}`;
+      const completedEvent = `${action}-completed-${eventId}`;
+      const fail = (error) => {
+        if (!settle()) return;
+        this.error[stateKey] =
+          (error && this.getErrorMessage(error)) ||
+          this.$t("error.generic_error");
+        this.loading[stateKey] = false;
+      };
+      const onAborted = () => fail();
+      const onCompleted = (taskContext, taskResult) => {
+        if (!settle()) return;
+        this.loading[stateKey] = false;
+        onComplete(taskResult.output);
+      };
+      const settle = () => {
+        if (this.pendingStatusTasks[action] !== settle) return false;
+        delete this.pendingStatusTasks[action];
+        bus.$off(abortedEvent, onAborted);
+        bus.$off(validationEvent, onAborted);
+        bus.$off(completedEvent, onCompleted);
+        return true;
+      };
 
-      // register to task error
-      this.listenTask(
-        `${taskAction}-aborted-${eventId}`,
-        this.getStatusAborted
-      );
+      this.pendingStatusTasks[action] = settle;
+      bus.$once(abortedEvent, onAborted);
+      bus.$once(validationEvent, onAborted);
+      bus.$once(completedEvent, onCompleted);
 
-      // register to task completion
-      this.listenTask(
-        `${taskAction}-completed-${eventId}`,
+      try {
+        await submit({
+          action,
+          extra: {
+            title: this.$t("action." + action),
+            isNotificationHidden: true,
+            eventId,
+          },
+        });
+      } catch (error) {
+        fail(error);
+      }
+    },
+    getStatus() {
+      return this.runStatusTask(
+        "get-status",
+        "getStatus",
+        (task) => this.createModuleTaskForApp(this.instanceName, task),
         this.getStatusCompleted
       );
-
-      const res = await to(
-        this.createModuleTaskForApp(this.instanceName, {
-          action: taskAction,
-          extra: {
-            title: this.$t("action." + taskAction),
-            isNotificationHidden: true,
-            eventId,
-          },
-        })
-      );
-      const err = res[0];
-
-      if (err) {
-        this.clearTaskListeners(taskAction);
-        this.error.getStatus = this.getErrorMessage(err);
-        this.loading.getStatus = false;
-        return;
-      }
     },
-    getStatusAborted() {
-      this.clearTaskListeners("get-status");
-      this.error.getStatus = this.$t("error.generic_error");
-      this.loading.getStatus = false;
+    getStatusCompleted(output) {
+      this.status = output;
     },
-    getStatusCompleted(taskContext, taskResult) {
-      this.clearTaskListeners("get-status");
-      this.status = taskResult.output;
-      this.loading.getStatus = false;
-    },
-    async listBackupRepositories() {
-      this.clearTaskListeners("list-backup-repositories");
-      this.loading.listBackupRepositories = true;
-      this.error.listBackupRepositories = "";
-      const taskAction = "list-backup-repositories";
-      const eventId = this.getUuid();
-
-      // register to task error
-      this.listenTask(
-        `${taskAction}-aborted-${eventId}`,
-        this.listBackupRepositoriesAborted
-      );
-
-      // register to task completion
-      this.listenTask(
-        `${taskAction}-completed-${eventId}`,
+    listBackupRepositories() {
+      // A backup list belongs to the repository snapshot that requested it.
+      const cancelBackups = this.pendingStatusTasks["list-backups"];
+      if (cancelBackups) cancelBackups();
+      this.loading.listBackups = false;
+      this.error.listBackups = "";
+      return this.runStatusTask(
+        "list-backup-repositories",
+        "listBackupRepositories",
+        (task) => this.createClusterTaskForApp(task),
         this.listBackupRepositoriesCompleted
       );
-
-      const res = await to(
-        this.createClusterTaskForApp({
-          action: taskAction,
-          extra: {
-            title: this.$t("action." + taskAction),
-            isNotificationHidden: true,
-            eventId,
-          },
-        })
-      );
-      const err = res[0];
-
-      if (err) {
-        this.clearTaskListeners(taskAction);
-        this.error.listBackupRepositories = this.getErrorMessage(err);
-        this.loading.listBackupRepositories = false;
-        return;
-      }
     },
-    listBackupRepositoriesAborted() {
-      this.clearTaskListeners("list-backup-repositories");
-      this.error.listBackupRepositories = this.$t("error.generic_error");
-      this.loading.listBackupRepositories = false;
-    },
-    listBackupRepositoriesCompleted(taskContext, taskResult) {
-      this.clearTaskListeners("list-backup-repositories");
-      let backupRepositories = taskResult.output.repositories.sort(
+    listBackupRepositoriesCompleted(output) {
+      this.backupRepositories = [...output.repositories].sort(
         this.sortByProperty("name")
       );
-      this.backupRepositories = backupRepositories;
-      this.loading.listBackupRepositories = false;
       this.listBackups();
     },
-    async listBackups() {
-      this.clearTaskListeners("list-backups");
-      this.loading.listBackups = true;
-      this.error.listBackups = "";
-      const taskAction = "list-backups";
-      const eventId = this.getUuid();
-
-      // register to task error
-      this.listenTask(
-        `${taskAction}-aborted-${eventId}`,
-        this.listBackupsAborted
-      );
-
-      // register to task completion
-      this.listenTask(
-        `${taskAction}-completed-${eventId}`,
+    listBackups() {
+      return this.runStatusTask(
+        "list-backups",
+        "listBackups",
+        (task) => this.createClusterTaskForApp(task),
         this.listBackupsCompleted
       );
-
-      const res = await to(
-        this.createClusterTaskForApp({
-          action: taskAction,
-          extra: {
-            title: this.$t("action." + taskAction),
-            isNotificationHidden: true,
-            eventId,
-          },
+    },
+    listBackupsCompleted(output) {
+      this.backups = output.backups
+        .map((backup) => {
+          const repo = this.backupRepositories.find(
+            (r) => r.id == backup.repository
+          );
+          return repo ? { ...backup, repoName: repo.name } : backup;
         })
-      );
-      const err = res[0];
-
-      if (err) {
-        this.clearTaskListeners(taskAction);
-        this.error.listBackups = this.getErrorMessage(err);
-        this.loading.listBackups = false;
-        return;
-      }
-    },
-    listBackupsAborted() {
-      this.clearTaskListeners("list-backups");
-      this.error.listBackups = this.$t("error.generic_error");
-      this.loading.listBackups = false;
-    },
-    listBackupsCompleted(taskContext, taskResult) {
-      this.clearTaskListeners("list-backups");
-      let backups = taskResult.output.backups;
-      backups.sort(this.sortByProperty("name"));
-
-      // get repository name
-      for (const backup of backups) {
-        const repo = this.backupRepositories.find(
-          (r) => r.id == backup.repository
-        );
-
-        if (repo) {
-          backup.repoName = repo.name;
-        }
-      }
-      this.backups = backups;
-      this.loading.listBackups = false;
+        .sort(this.sortByProperty("name"));
     },
   },
 };

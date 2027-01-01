@@ -17,6 +17,9 @@
           :description="error.getConfiguration"
           :showCloseButton="false"
         />
+        <NsButton kind="secondary" type="button" @click="getConfiguration">
+          {{ $t("settings.retry_load") }}
+        </NsButton>
       </cv-column>
     </cv-row>
     <cv-row>
@@ -30,19 +33,19 @@
               :label="$t('settings.host')"
               :helper-text="$t('settings.host_help')"
               :invalid-message="error.host"
-              :disabled="loading.getConfiguration || loading.configureModule"
+              :disabled="configurationDisabled"
             />
             <NsToggle
               v-model="letsEncrypt"
               :label="$t('settings.lets_encrypt')"
-              :disabled="loading.getConfiguration || loading.configureModule"
+              :disabled="configurationDisabled"
             />
             <p>{{ $t("settings.certificate_help") }}</p>
             <NsToggle
               v-model="ssoEnabled"
               data-c0-sso-switch="true"
               :label="$t('settings.enable_sso')"
-              :disabled="loading.getConfiguration || loading.configureModule"
+              :disabled="configurationDisabled"
             />
             <div v-if="ssoEnabled">
               <NsComboBox
@@ -52,7 +55,7 @@
                 :label="$t('settings.choose_idp')"
                 :options="identityProviders"
                 :invalid-message="error.idp"
-                :disabled="loading.authOptions || loading.configureModule"
+                :disabled="configurationDisabled || loading.authOptions"
               />
               <NsComboBox
                 v-model="userDomain"
@@ -61,7 +64,7 @@
                 :label="$t('settings.choose_domain')"
                 :options="userDomains"
                 :invalid-message="error.user_domain"
-                :disabled="loading.authOptions || loading.configureModule"
+                :disabled="configurationDisabled || loading.authOptions"
               />
               <NsTextInput
                 v-model.trim="owner"
@@ -69,7 +72,7 @@
                 :label="$t('settings.owner')"
                 :helper-text="$t('settings.owner_help')"
                 :invalid-message="error.owner"
-                :disabled="loading.getConfiguration || loading.configureModule"
+                :disabled="configurationDisabled"
               />
               <p>{{ $t("settings.sharing_help") }}</p>
               <h3>{{ $t("settings.session_policy_title") }}</h3>
@@ -82,7 +85,7 @@
                 max="86400"
                 step="1"
                 :label="$t('settings.session_absolute')"
-                :disabled="loading.getConfiguration || loading.configureModule"
+                :disabled="configurationDisabled"
               />
               <NsTextInput
                 v-model="sessionPolicy.idle_seconds"
@@ -91,7 +94,7 @@
                 max="86400"
                 step="1"
                 :label="$t('settings.session_idle')"
-                :disabled="loading.getConfiguration || loading.configureModule"
+                :disabled="configurationDisabled"
               />
               <NsInlineNotification
                 v-if="error.session_policy"
@@ -115,7 +118,7 @@
                 max="365"
                 step="1"
                 :label="$t('settings.connection_idle_days')"
-                :disabled="loading.getConfiguration || loading.configureModule"
+                :disabled="configurationDisabled"
               />
               <NsInlineNotification
                 v-if="error.connection_idle_seconds"
@@ -127,7 +130,7 @@
             <RetrievalSettings
               :value="retrieval"
               :error="error.retrieval"
-              :disabled="loading.getConfiguration || loading.configureModule"
+              :disabled="configurationDisabled"
             />
             <p v-if="savedHost">
               <a
@@ -157,7 +160,7 @@
               kind="primary"
               :icon="Save20"
               :loading="loading.configureModule"
-              :disabled="loading.getConfiguration || loading.configureModule"
+              :disabled="configurationDisabled"
               >{{ $t("settings.save") }}</NsButton
             >
           </cv-form>
@@ -172,7 +175,10 @@ import to from "await-to-js";
 import { mapState } from "vuex";
 import RetrievalSettings from "../components/RetrievalSettings.vue";
 import { sessionPolicyForm, sessionPolicyPayload } from "../session-policy.mjs";
-import { connectionPolicyForm, connectionPolicyPayload } from "../connection-policy.mjs";
+import {
+  connectionPolicyForm,
+  connectionPolicyPayload,
+} from "../connection-policy.mjs";
 import {
   retrievalForm,
   retrievalPayload,
@@ -219,6 +225,7 @@ export default {
       userDomains: [],
       pendingIdentity: null,
       progress: 0,
+      configurationLoaded: false,
       taskListeners: [],
       loading: {
         getConfiguration: false,
@@ -241,6 +248,14 @@ export default {
   },
   computed: {
     ...mapState(["instanceName", "core", "appName"]),
+    configurationDisabled() {
+      return (
+        !this.configurationLoaded ||
+        Boolean(this.pendingIdentity) ||
+        this.loading.getConfiguration ||
+        this.loading.configureModule
+      );
+    },
   },
   beforeRouteEnter(to, from, next) {
     next((vm) => {
@@ -253,6 +268,7 @@ export default {
     next();
   },
   beforeDestroy() {
+    this.pendingIdentity = null;
     clearRetrievalKeys(this.retrieval);
     clearInterval(this.urlCheckInterval);
     this.clearTaskListeners();
@@ -262,53 +278,49 @@ export default {
     this.getConfiguration();
   },
   methods: {
-    async getAuthOptions() {
+    getAuthOptions() {
       this.loading.authOptions = true;
-      const action = "get-auth-options";
-      const eventId = this.getUuid();
-      this.listenTask(`${action}-aborted-${eventId}`, () => {
-        this.clearTaskListeners(action);
+      this.error.authOptions = "";
+      const failed = () => {
         this.loading.authOptions = false;
         this.error.authOptions = this.$t("settings.auth_options_failed");
-      });
-      this.listenTask(`${action}-completed-${eventId}`, (context, result) => {
-        this.clearTaskListeners(action);
-        this.identityProviders = result.output.providers.map((provider) => ({
-          name: provider.id,
-          value: provider.id,
-          label: provider.label,
-        }));
-        this.userDomains = result.output.domains.map((domain) => ({
-          name: domain,
-          value: domain,
-          label: domain,
-        }));
-        this.loading.authOptions = false;
         this.applyIdentitySelection();
-      });
-      const [error] = await to(
-        this.createModuleTaskForApp(this.instanceName, {
-          action,
-          extra: {
-            eventId,
-            isNotificationHidden: true,
-            title: this.$t("action." + action),
-          },
-        })
+      };
+      return this.readSettings(
+        "get-auth-options",
+        (output) => {
+          this.identityProviders = output.providers.map((provider) => ({
+            name: provider.id,
+            value: provider.id,
+            label: provider.label,
+          }));
+          this.userDomains = output.domains.map((domain) => ({
+            name: domain,
+            value: domain,
+            label: domain,
+          }));
+          this.loading.authOptions = false;
+          this.applyIdentitySelection();
+        },
+        failed
       );
-      if (error) {
-        this.clearTaskListeners(action);
-        this.loading.authOptions = false;
-        this.error.authOptions = this.$t("settings.auth_options_failed");
-      }
     },
     applyIdentitySelection() {
       if (!this.pendingIdentity || this.loading.authOptions) return;
       const selection = this.pendingIdentity;
-      this.pendingIdentity = null;
+      // The combo boxes need matching options before applying the saved values.
+      const includeSavedOption = (options, value) => {
+        if (value && !options.some((option) => option.value === value)) {
+          options.push({ name: value, value, label: value });
+        }
+      };
+      includeSavedOption(this.identityProviders, selection.idp);
+      includeSavedOption(this.userDomains, selection.userDomain);
       this.$nextTick(() => {
+        if (this.pendingIdentity !== selection) return;
         this.idp = selection.idp;
-        this.userDomain = selection.user_domain;
+        this.userDomain = selection.userDomain;
+        this.pendingIdentity = null;
       });
     },
     listenTask(event, handler, repeated = false) {
@@ -324,61 +336,78 @@ export default {
         return true;
       });
     },
-    async getConfiguration() {
-      this.loading.getConfiguration = true;
-      this.error.getConfiguration = "";
-      const taskAction = "get-configuration";
+    async readSettings(action, onComplete, onError) {
+      this.clearTaskListeners(action);
       const eventId = this.getUuid();
-
-      // register to task error
-      this.listenTask(
-        `${taskAction}-aborted-${eventId}`,
-        this.getConfigurationAborted
-      );
-
-      // register to task completion
-      this.listenTask(
-        `${taskAction}-completed-${eventId}`,
-        this.getConfigurationCompleted
-      );
-
-      const res = await to(
-        this.createModuleTaskForApp(this.instanceName, {
-          action: taskAction,
+      const completedEvent = `${action}-completed-${eventId}`;
+      const settle = () => {
+        if (!this.taskListeners.some(({ event }) => event === completedEvent)) {
+          return false;
+        }
+        this.clearTaskListeners(action);
+        return true;
+      };
+      const aborted = () => {
+        if (settle()) onError(this.$t("error.generic_error"));
+      };
+      this.listenTask(`${action}-aborted-${eventId}`, aborted);
+      this.listenTask(`${action}-validation-failed-${eventId}`, aborted);
+      this.listenTask(completedEvent, (context, result) => {
+        if (settle()) onComplete(result.output);
+      });
+      try {
+        await this.createModuleTaskForApp(this.instanceName, {
+          action,
           extra: {
-            title: this.$t("action." + taskAction),
+            title: this.$t("action." + action),
             isNotificationHidden: true,
             eventId,
           },
-        })
-      );
-      const err = res[0];
-
-      if (err) {
-        console.error(`error creating task ${taskAction}`, err);
-        this.error.getConfiguration = this.getErrorMessage(err);
-        this.loading.getConfiguration = false;
-        this.clearTaskListeners(taskAction);
-        return;
+        });
+      } catch (error) {
+        if (settle()) {
+          onError(
+            this.getErrorMessage(error) || this.$t("error.generic_error")
+          );
+        }
       }
     },
-    getConfigurationAborted() {
-      this.clearTaskListeners("get-configuration");
-      this.error.getConfiguration = this.$t("error.generic_error");
-      this.loading.getConfiguration = false;
+    getConfiguration() {
+      this.configurationLoaded = false;
+      this.pendingIdentity = null;
+      this.loading.getConfiguration = true;
+      this.error.getConfiguration = "";
+      return this.readSettings(
+        "get-configuration",
+        this.getConfigurationCompleted,
+        (error) => {
+          this.error.getConfiguration = error;
+          this.loading.getConfiguration = false;
+        }
+      );
     },
-    getConfigurationCompleted(taskContext, taskResult) {
-      this.clearTaskListeners("get-configuration");
-      this.host = taskResult.output.host;
+    getConfigurationCompleted(output) {
+      this.host = output.host;
       this.savedHost = this.host;
-      this.letsEncrypt = taskResult.output.lets_encrypt;
-      this.owner = taskResult.output.owner;
-      this.retrieval = retrievalForm(taskResult.output.retrieval);
-      this.sessionPolicy = sessionPolicyForm(taskResult.output.session_policy);
-      this.connectionIdleDays = connectionPolicyForm(taskResult.output.connection_idle_seconds);
-      this.ssoEnabled = Boolean(taskResult.output.user_domain);
-      this.pendingIdentity = taskResult.output;
-      this.applyIdentitySelection();
+      this.letsEncrypt = output.lets_encrypt;
+      this.owner = output.owner;
+      this.retrieval = retrievalForm(output.retrieval);
+      this.sessionPolicy = sessionPolicyForm(output.session_policy);
+      this.connectionIdleDays = connectionPolicyForm(
+        output.connection_idle_seconds
+      );
+      this.ssoEnabled = Boolean(output.user_domain);
+      if (this.ssoEnabled) {
+        this.pendingIdentity = {
+          idp: output.idp,
+          userDomain: output.user_domain,
+        };
+        this.applyIdentitySelection();
+      } else {
+        this.idp = "";
+        this.userDomain = "";
+      }
+      this.configurationLoaded = true;
       this.loading.getConfiguration = false;
     },
     configureModuleValidationFailed(validationErrors) {
@@ -421,6 +450,7 @@ export default {
       this.progress = progress;
     },
     async configureModule() {
+      if (this.configurationDisabled) return;
       this.error.host = "";
       this.error.configureModule = "";
       this.error.idp = "";
@@ -429,21 +459,31 @@ export default {
       this.error.retrieval = "";
       this.error.session_policy = "";
       this.error.connection_idle_seconds = "";
-      let sessionPolicy;
-      let connectionIdleSeconds;
-      try {
-        connectionIdleSeconds = connectionPolicyPayload(this.connectionIdleDays);
-      } catch (_) {
-        this.error.connection_idle_seconds = this.$t("settings.connection_policy_invalid");
-        this.focusElement("connectionIdleDays");
-        return;
-      }
-      try {
-        sessionPolicy = sessionPolicyPayload(this.sessionPolicy);
-      } catch (_) {
-        this.error.session_policy = this.$t("settings.session_policy_invalid");
-        this.focusElement("sessionPolicyAbsolute");
-        return;
+      // Omitted policy fields keep their saved values when the editors are hidden.
+      const policyUpdates = {};
+      if (this.ssoEnabled) {
+        try {
+          policyUpdates.connection_idle_seconds = connectionPolicyPayload(
+            this.connectionIdleDays
+          );
+        } catch (_) {
+          this.error.connection_idle_seconds = this.$t(
+            "settings.connection_policy_invalid"
+          );
+          this.$nextTick(() => this.$refs.connectionIdleDays?.focus());
+          return;
+        }
+        try {
+          policyUpdates.session_policy = sessionPolicyPayload(
+            this.sessionPolicy
+          );
+        } catch (_) {
+          this.error.session_policy = this.$t(
+            "settings.session_policy_invalid"
+          );
+          this.$nextTick(() => this.$refs.sessionPolicyAbsolute?.focus());
+          return;
+        }
       }
       if (!this.host) {
         this.error.host = this.$t("common.required");
@@ -493,8 +533,7 @@ export default {
             user_domain: this.ssoEnabled ? this.userDomain : "",
             owner: this.ssoEnabled ? this.owner : "",
             retrieval: retrievalPayload(this.retrieval),
-            session_policy: sessionPolicy,
-            connection_idle_seconds: connectionIdleSeconds,
+            ...policyUpdates,
           },
           extra: {
             title: this.$t("settings.configure_instance", {
