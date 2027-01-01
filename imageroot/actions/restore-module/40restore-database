@@ -41,14 +41,21 @@ def write_state(path, value):
     sync_state()
 
 
-def receipt_matches(expected):
+def matching_receipt(expected):
     try:
         prior = json.loads(receipt.read_text())
     except (FileNotFoundError, ValueError):
-        return False
-    return (isinstance(prior, dict) and type(prior.get('format')) is int
-            and all(prior.get(key) == value for key, value in expected.items()))
+        return None
+    if (isinstance(prior, dict) and type(prior.get('format')) is int
+            and all(prior.get(key) == value for key, value in expected.items())):
+        return prior
+    return None
 
+
+marker_query = '''SELECT substr(setting, length('czero_native.restore_attempt=') + 1)
+FROM pg_db_role_setting CROSS JOIN LATERAL unnest(setconfig) AS setting
+WHERE setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND setrole = 0 AND split_part(setting, '=', 1) = 'czero_native.restore_attempt';'''
 
 restore_functions = r'''
 set -o pipefail
@@ -66,10 +73,7 @@ restore_archive() {
 }
 restore_marker() {
     restore_sql -At <<'SQL'
-SELECT split_part(setting, '=', 2)
-FROM pg_db_role_setting CROSS JOIN LATERAL unnest(setconfig) AS setting
-WHERE setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
-  AND setrole = 0 AND split_part(setting, '=', 1) = 'czero_native.restore_attempt';
+''' + marker_query + r'''
 SQL
 }
 restore_fingerprint() {
@@ -162,14 +166,73 @@ exit "$status"
     return nonce
 
 
+def service_active(unit):
+    status = subprocess.run(['systemctl', '--user', 'is-active', unit],
+                            stdout=subprocess.PIPE, text=True, timeout=10)
+    if status.returncode == 3 and status.stdout.strip() in {'inactive', 'failed'}:
+        return False
+    if status.returncode == 0 and status.stdout.strip() == 'active':
+        return True
+    sys.exit(f'Cannot confirm service state for {unit}')
+
+
+def running_replay(digest):
+    # A module-level replay can reach this step on a serving target.
+    # Only an offline target may enter the isolated import/recovery path.
+    if not service_active('czero-postgres.service'):
+        if service_active('czero.service'):
+            sys.exit('Cannot verify a running C0 application without PostgreSQL')
+        if service_active('czero-pod.service'):
+            sys.exit('Cannot verify a running C0 pod without PostgreSQL')
+        return False
+    proof = matching_receipt({'format': 1, 'dump_sha256': digest})
+    if pending.exists() or proof is None:
+        sys.exit('Running C0 database requires a completed matching restore receipt')
+    # Legacy receipts predate the database marker.
+    expected = ''
+    if 'nonce' in proof:
+        nonce = proof['nonce']
+        if not isinstance(nonce, str) or not re.fullmatch(r'[a-f0-9]{32}', nonce):
+            sys.exit('Invalid C0 restore receipt')
+        expected = f'{nonce}:{digest}\n'
+    if subprocess.run(['podman', 'volume', 'exists', 'czero-db-data'], timeout=10).returncode:
+        sys.exit('Cannot inspect the C0 restore target volume')
+    marker = subprocess.run(['podman', 'exec', 'czero-postgres', 'psql', '-X', '-v', 'ON_ERROR_STOP=1',
+                             '-U', 'czero', '-d', 'czero', '-At', '-c', marker_query],
+                            stdout=subprocess.PIPE, text=True, timeout=15)
+    if marker.returncode or marker.stdout != expected:
+        sys.exit('Cannot confirm the running C0 restore target')
+    return True
+
+
 with (state / 'restore-database.lock').open('a') as lock, (state / 'czero.pg_dump').open('rb') as source:
     os.fchmod(lock.fileno(), 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     digest = hashlib.file_digest(source, 'sha256').hexdigest()
+    try:
+        replay = running_replay(digest)
+    except (OSError, subprocess.TimeoutExpired):
+        sys.exit('Cannot complete the C0 restore target checks')
+    # Only an accepted replay may stop a serving target. Configuration and
+    # identity are restored next. Step 80 starts the updated app only if it
+    # was active in the backup, so skipping this stop could leave it running.
     subprocess.run(['systemctl', '--user', 'stop', 'czero-pod.service'], check=True)
-    probe = subprocess.run([*container, '--entrypoint=sh', image,
-        '-c', 'test -s /var/lib/postgresql/data/PG_VERSION'])
-    if probe.returncode == 0:
+    if replay:
+        sys.exit(0)
+    probe = subprocess.run([*container, '--entrypoint=sh', image, '-c', r'''
+cd /var/lib/postgresql/data || exit 1
+# Confirm the mounted directory is readable and empty before admitting import.
+child=$(find . -mindepth 1 -maxdepth 1 -print -quit) || exit 1
+if [ -z "$child" ]; then
+    printf 'fresh\n'
+else
+    find ./PG_VERSION -maxdepth 0 -type f -readable -size +0c -printf 'initialized\n'
+fi
+'''], stdout=subprocess.PIPE)
+    fresh = probe.returncode == 0 and probe.stdout == b'fresh\n'
+    if fresh:
+        nonce = import_archive(source, digest)
+    elif probe.returncode == 0 and probe.stdout == b'initialized\n':
         # A newer attempt takes priority over any receipt left by a prior volume.
         proof_path = pending if pending.exists() else receipt
         nonce = None
@@ -184,14 +247,12 @@ with (state / 'restore-database.lock').open('a') as lock, (state / 'czero.pg_dum
         if nonce is None:
             print('C0 restore requires a fresh database volume', file=sys.stderr)
             sys.exit(1)
-    elif probe.returncode == 1:
-        nonce = import_archive(source, digest)
     else:
         print('Cannot inspect the C0 restore target volume', file=sys.stderr)
         sys.exit(1)
     completed = {'format': 1, 'dump_sha256': digest, 'nonce': nonce}
     # Recovery can find both the pending attempt and the receipt enriched by route setup.
-    if probe.returncode != 0 or not receipt_matches(completed):
+    if fresh or matching_receipt(completed) is None:
         write_state(receipt, completed)
     pending.unlink(missing_ok=True)
     sync_state()

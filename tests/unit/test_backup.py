@@ -375,6 +375,18 @@ def test_backup_destination_helper_sanitizes_generated_password(monkeypatch):
     assert '2099-01-01 00:00:00' in schedule_command
 
 
+def offline_database(monkeypatch, run):
+    import subprocess
+
+    def command(args, **kwargs):
+        if args[:3] == ['systemctl', '--user', 'is-active'] and args[3] in {
+                'czero-postgres.service', 'czero.service', 'czero-pod.service'}:
+            return SimpleNamespace(returncode=3, stdout='inactive\n')
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'run', command)
+
+
 @pytest.mark.parametrize('fail',[False,True])
 def test_offline_restore_is_transactional_and_failure_has_no_receipt(monkeypatch,tmp_path,fail):
     import subprocess
@@ -385,7 +397,7 @@ def test_offline_restore_is_transactional_and_failure_has_no_receipt(monkeypatch
     calls=[]
     def run(command,**kwargs):
         calls.append(command)
-        if '--entrypoint=sh' in command: return SimpleNamespace(returncode=1)
+        if '--entrypoint=sh' in command: return SimpleNamespace(returncode=0, stdout=b'fresh\n')
         if '--interactive' in command:
             script=(tmp_path/'restore-database/10restore.sh').read_text()
             assert 'BEGIN;' in script and 'COMMIT;' in script and 'ON_ERROR_STOP=1' in script
@@ -394,7 +406,7 @@ def test_offline_restore_is_transactional_and_failure_has_no_receipt(monkeypatch
             assert '--network=none' in command
             if fail: raise subprocess.CalledProcessError(1,command)
         return SimpleNamespace(returncode=0)
-    monkeypatch.setattr(subprocess,'run',run)
+    offline_database(monkeypatch, run)
     script=str(ROOT/'imageroot/actions/restore-module/40restore-database')
     if fail:
         with pytest.raises(subprocess.CalledProcessError): runpy.run_path(script)
@@ -413,7 +425,8 @@ def test_initialized_restore_target_cannot_be_overwritten(monkeypatch,tmp_path,c
     monkeypatch.setenv('AGENT_STATE_DIR',str(tmp_path))
     monkeypatch.setenv('CZERO_POSTGRES_IMAGE','database-image')
     (tmp_path/'czero.pg_dump').write_bytes(b'PGDMP fixture')
-    monkeypatch.setattr(subprocess,'run',lambda command,**kwargs: calls.append(command) or SimpleNamespace(returncode=0))
+    offline_database(monkeypatch, lambda command,**kwargs: calls.append(command) or SimpleNamespace(
+        returncode=0, stdout=b'initialized\n'))
     with pytest.raises(SystemExit) as error:
         runpy.run_path(str(ROOT/'imageroot/actions/restore-module/40restore-database'))
     assert error.value.code == 1
@@ -449,7 +462,8 @@ def test_completed_restore_receipt_preserves_initialized_data(monkeypatch,tmp_pa
     archive=b'PGDMP fixture'
     (tmp_path/'czero.pg_dump').write_bytes(archive)
     (tmp_path/'restore-receipt.json').write_text(json.dumps({'format':1,'dump_sha256':hashlib.sha256(archive).hexdigest()}))
-    monkeypatch.setattr(subprocess,'run',lambda command,**kwargs: calls.append(command) or SimpleNamespace(returncode=0))
+    offline_database(monkeypatch, lambda command,**kwargs: calls.append(command) or SimpleNamespace(
+        returncode=0, stdout=b'initialized\n'))
     with pytest.raises(SystemExit) as error:
         runpy.run_path(str(ROOT/'imageroot/actions/restore-module/40restore-database'))
     assert error.value.code == 0
@@ -480,7 +494,7 @@ def test_restore_rebuilds_receipt_after_committed_import(monkeypatch, tmp_path):
     def run(command, **kwargs):
         nonlocal marker, imports
         if '--entrypoint=sh' in command:
-            return SimpleNamespace(returncode=int(not imports))
+            return SimpleNamespace(returncode=0, stdout=b'initialized\n' if imports else b'fresh\n')
         if '--interactive' in command:
             imports += 1
             if pending.exists():
@@ -492,7 +506,7 @@ def test_restore_rebuilds_receipt_after_committed_import(monkeypatch, tmp_path):
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(sys.modules['agent'], 'safe_open', write)
-    monkeypatch.setattr(subprocess, 'run', run)
+    offline_database(monkeypatch, run)
     script = str(ROOT / 'imageroot/actions/restore-module/40restore-database')
     with pytest.raises(OSError, match='receipt interrupted'):
         runpy.run_path(script)
@@ -525,9 +539,11 @@ def test_restore_refuses_unproven_import_attempt(monkeypatch, tmp_path, mismatch
 
     def run(command, **kwargs):
         commands.append(command)
+        if '--entrypoint=sh' in command:
+            return SimpleNamespace(returncode=0, stdout=b'initialized\n')
         return SimpleNamespace(returncode=0, stdout=f'{"c" * 32}:{digest}\n')
 
-    monkeypatch.setattr(subprocess, 'run', run)
+    offline_database(monkeypatch, run)
     with pytest.raises(SystemExit, match='1'):
         runpy.run_path(str(ROOT / 'imageroot/actions/restore-module/40restore-database'))
     assert not (tmp_path / 'restore-receipt.json').exists()
@@ -569,13 +585,13 @@ def test_restore_pending_import_takes_precedence_over_old_matching_receipt(monke
         nonlocal initialized
         commands.append(command)
         if '--entrypoint=sh' in command:
-            return SimpleNamespace(returncode=int(not initialized))
+            return SimpleNamespace(returncode=0, stdout=b'initialized\n' if initialized else b'fresh\n')
         if '--interactive' in command:
             initialized = True
             raise subprocess.CalledProcessError(1, command)
         return SimpleNamespace(returncode=0, stdout='')
 
-    monkeypatch.setattr(subprocess, 'run', run)
+    offline_database(monkeypatch, run)
     script = str(ROOT / 'imageroot/actions/restore-module/40restore-database')
     with pytest.raises(subprocess.CalledProcessError):
         runpy.run_path(script)
@@ -605,7 +621,7 @@ def test_new_restore_receipt_identifies_the_completed_database(monkeypatch, tmp_
     def run(command, **kwargs):
         nonlocal imports, marker
         if '--entrypoint=sh' in command:
-            return SimpleNamespace(returncode=int(not imports))
+            return SimpleNamespace(returncode=0, stdout=b'initialized\n' if imports else b'fresh\n')
         if '--interactive' in command:
             imports += 1
             attempt = json.loads(pending.read_text())
@@ -615,7 +631,7 @@ def test_new_restore_receipt_identifies_the_completed_database(monkeypatch, tmp_
             return SimpleNamespace(returncode=0, stdout=marker)
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(subprocess, 'run', run)
+    offline_database(monkeypatch, run)
     script = str(ROOT / 'imageroot/actions/restore-module/40restore-database')
     runpy.run_path(script)
     assert not pending.exists()
@@ -671,6 +687,8 @@ def test_restore_retries_interrupted_import_only_on_owned_bootstrap(monkeypatch,
     attempts = []
 
     def run(command, **kwargs):
+        if '--entrypoint=sh' in command:
+            return SimpleNamespace(returncode=0, stdout=b'initialized\n')
         if '--entrypoint=bash' in command:
             assert '--network=none' in command
             if '--interactive' in command:
@@ -680,14 +698,21 @@ def test_restore_retries_interrupted_import_only_on_owned_bootstrap(monkeypatch,
                 return SimpleNamespace(returncode=0, stdout=marker + '\n')
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(subprocess, 'run', run)
+    offline_database(monkeypatch, run)
     runpy.run_path(str(ROOT / 'imageroot/actions/restore-module/40restore-database'))
     assert attempts == [archive]
     assert json.loads(receipt.read_text()) == {'format': 1, 'dump_sha256': digest, 'nonce': nonce}
     assert not pending.exists()
 
 
-def test_restore_refuses_an_orphaned_temporary_container(monkeypatch, tmp_path):
+@pytest.mark.parametrize(('returncode', 'stdout'), [
+    (125, b''),  # A surviving temporary container can hold the restore name.
+    (0, b''),
+    (0, b'fresh'),
+    (0, b'fresh\nextra\n'),
+    (1, b'fresh\n'),
+])
+def test_restore_requires_an_exact_successful_volume_probe(monkeypatch, tmp_path, returncode, stdout):
     import subprocess
 
     (tmp_path / 'czero.pg_dump').write_bytes(b'PGDMP fixture')
@@ -699,19 +724,116 @@ def test_restore_refuses_an_orphaned_temporary_container(monkeypatch, tmp_path):
     def run(command, **kwargs):
         commands.append(command)
         if '--entrypoint=sh' in command:
-            if '--name=czero-restore-database' in command:
-                assert '--rm' in command and '--replace' not in command
-                return SimpleNamespace(returncode=125)
-            return SimpleNamespace(returncode=1)
+            assert '--name=czero-restore-database' in command
+            assert '--rm' in command and '--replace' not in command
+            return SimpleNamespace(returncode=returncode, stdout=stdout)
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(subprocess, 'run', run)
-    with pytest.raises(SystemExit) as collision:
+    offline_database(monkeypatch, run)
+    with pytest.raises(SystemExit) as denied:
         runpy.run_path(str(ROOT / 'imageroot/actions/restore-module/40restore-database'))
-    assert collision.value.code == 1
+    assert denied.value.code == 1
     assert sum(command[:2] == ['podman', 'run'] for command in commands) == 1
     assert not (tmp_path / 'restore-database-attempt.json').exists()
     assert not (tmp_path / 'restore-receipt.json').exists()
+
+
+@pytest.mark.parametrize('target', [
+    'empty', 'initialized', 'missing', 'not-directory', 'hidden-child', 'newline-child',
+    'empty-marker', 'marker-directory', 'marker-loop', 'unreadable-directory',
+    'unsearchable-directory', 'unreadable-marker',
+])
+def test_restore_volume_probe_runs_in_a_real_shell(monkeypatch, tmp_path, target):
+    from hashlib import sha256
+    import os
+    from shlex import quote
+    import subprocess
+
+    if target in {'unreadable-directory', 'unsearchable-directory', 'unreadable-marker'} and os.geteuid() == 0:
+        pytest.skip('Permission checks need an unprivileged user')
+    data = tmp_path / 'database volume'
+    marker = data / 'PG_VERSION'
+    if target == 'not-directory':
+        data.touch()
+    elif target != 'missing':
+        data.mkdir()
+    if target in {'initialized', 'unreadable-marker'}:
+        marker.write_text('17\n')
+    elif target == 'empty-marker':
+        marker.touch()
+    elif target == 'marker-directory':
+        marker.mkdir()
+    elif target == 'marker-loop':
+        marker.symlink_to(marker.name)
+    elif target in {'hidden-child', 'newline-child'}:
+        (data / ('.leftover' if target == 'hidden-child' else '\n')).touch()
+
+    archive = b'PGDMP fixture'
+    (tmp_path / 'czero.pg_dump').write_bytes(archive)
+    attempt = {'dump_sha256': sha256(archive).hexdigest(), 'nonce': 'a' * 32}
+    pending = tmp_path / 'restore-database-attempt.json'
+    receipt = tmp_path / 'restore-receipt.json'
+    pending.write_text(json.dumps(attempt))
+    receipt.write_text(json.dumps({'format': 1, **attempt, 'host': 'restore.test'}, indent=2))
+    before = pending.read_bytes(), receipt.read_bytes()
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    monkeypatch.setenv('CZERO_POSTGRES_IMAGE', 'database-image')
+    agent_fixture(monkeypatch)
+    probes = []
+    operations = []
+    shell_run = subprocess.run
+
+    def run(command, **kwargs):
+        if command[:2] != ['podman', 'run']:
+            assert command == ['systemctl', '--user', 'stop', 'czero-pod.service']
+            return SimpleNamespace(returncode=0)
+        if '--entrypoint=sh' in command:
+            script = command[command.index('-c') + 1]
+            script = script.replace('/var/lib/postgresql/data', quote(str(data)))
+            result = shell_run(['sh', '-c', script], capture_output=True, timeout=5)
+            probes.append((result.returncode, result.stdout))
+            return result
+        if '--entrypoint=bash' in command:
+            operations.append('isolated marker check')
+            return SimpleNamespace(returncode=0, stdout=f"{attempt['nonce']}:{attempt['dump_sha256']}\n")
+        operations.append('import')
+        assert '--interactive' in command and '--env=POSTGRES_DB=czero' in command
+        assert not any(arg.startswith('--entrypoint=') for arg in command)
+        assert kwargs['stdin'].read() == archive
+        return SimpleNamespace(returncode=0)
+
+    offline_database(monkeypatch, run)
+    permissions = {
+        'unreadable-directory': (data, 0o300),
+        'unsearchable-directory': (data, 0o600),
+        'unreadable-marker': (marker, 0o000),
+    }.get(target)
+    try:
+        if permissions:
+            permissions[0].chmod(permissions[1])
+        if target in {'empty', 'initialized'}:
+            runpy.run_path(str(RESTORE / '40restore-database'))
+        else:
+            with pytest.raises(SystemExit) as denied:
+                runpy.run_path(str(RESTORE / '40restore-database'))
+            assert denied.value.code == 1
+    finally:
+        if permissions:
+            permissions[0].chmod(0o700)
+
+    if target == 'empty':
+        assert probes == [(0, b'fresh\n')]
+        assert operations == ['import'] and not pending.exists()
+        completed = json.loads(receipt.read_text())
+        assert completed['dump_sha256'] == attempt['dump_sha256'] and completed['nonce'] != attempt['nonce']
+    elif target == 'initialized':
+        assert probes == [(0, b'initialized\n')]
+        assert operations == ['isolated marker check'] and not pending.exists()
+        assert receipt.read_bytes() == before[1]
+    else:
+        assert len(probes) == 1
+        assert not operations
+        assert (pending.read_bytes(), receipt.read_bytes()) == before
 
 
 @pytest.mark.parametrize('receipt_kind', ['same', 'legacy', 'wrong-nonce', 'wrong-digest', 'wrong-format'])
@@ -756,8 +878,8 @@ def test_restore_recovery_keeps_only_the_verified_route_receipt(monkeypatch, tmp
     agent.resolve_agent_id = {'traefik@node': 'traefik1'}.__getitem__
     agent.tasks = SimpleNamespace(run=lambda **_: {'exit_code': 0, 'output': [{
         'instance': module_id, 'host': host, 'url': 'http://127.0.0.1:22222', 'path': None}]})
-    monkeypatch.setattr(subprocess, 'run', lambda command, **kwargs: SimpleNamespace(
-        returncode=0, stdout=f'{nonce}:{digest}\n',
+    offline_database(monkeypatch, lambda command, **kwargs: SimpleNamespace(
+        returncode=0, stdout=b'initialized\n' if '--entrypoint=sh' in command else f'{nonce}:{digest}\n',
     ))
     syncs_with_pending = []
     fsync = os.fsync
@@ -784,3 +906,104 @@ def test_restore_recovery_keeps_only_the_verified_route_receipt(monkeypatch, tmp
         assert json.loads(stage40_receipt) == completed and not routes
         assert syncs_with_pending == [True, False]
     assert not pending.exists()
+
+
+@pytest.mark.parametrize('case', [
+    'state-failure', 'state-timeout', 'transition', 'app-active', 'app-unknown', 'app-starting',
+    'pod-active', 'pod-activating', 'pod-deactivating', 'pod-restarting', 'pod-unknown', 'pod-timeout',
+    'volume-failure', 'volume-timeout', 'marker-failure', 'marker-timeout', 'wrong-marker',
+    'wrong-archive', 'missing-receipt', 'malformed-receipt', 'pending', 'invalid-nonce',
+    'legacy-mismatch', 'legacy-empty-marker',
+    'match', 'legacy',
+])
+def test_running_restore_checks_target_before_stopping(monkeypatch, tmp_path, case):
+    from hashlib import sha256
+    import subprocess
+
+    agent_fixture(monkeypatch)
+    monkeypatch.setenv('AGENT_STATE_DIR', str(tmp_path))
+    monkeypatch.setenv('CZERO_POSTGRES_IMAGE', 'database-image')
+    archive = b'PGDMP fixture'
+    (tmp_path / 'czero.pg_dump').write_bytes(archive)
+    digest = sha256(archive).hexdigest()
+    proof = {'format': 1, 'dump_sha256': digest, 'nonce': 'c' * 32, 'module_id': 'czero9', 'host': 'restore.test'}
+    if case == 'wrong-archive':
+        proof['dump_sha256'] = 'a' * 64
+    if case.startswith('legacy'):
+        del proof['nonce']
+    if case == 'invalid-nonce':
+        proof['nonce'] = 'short'
+    if case != 'missing-receipt':
+        (tmp_path / 'restore-receipt.json').write_text('{' if case == 'malformed-receipt' else json.dumps(proof))
+    if case == 'pending':
+        (tmp_path / 'restore-database-attempt.json').write_text(json.dumps(proof))
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    services = {'czero-pod.service': 'active', 'czero.service': 'active', 'czero-postgres.service': 'active'}
+    if case.startswith('app-'):
+        services['czero-postgres.service'] = 'failed'
+    if case == 'transition':
+        services['czero-postgres.service'] = 'activating'
+    if case == 'app-starting':
+        services['czero.service'] = 'activating'
+    if case.startswith('pod-'):
+        services.update({'czero.service': 'inactive', 'czero-postgres.service': 'inactive',
+                         'czero-pod.service': case.removeprefix('pod-')})
+    original_services = services.copy()
+    events = []
+
+    def run(command, **kwargs):
+        if command[:3] == ['systemctl', '--user', 'is-active']:
+            unit = command[3]
+            events.append(unit)
+            if case == 'state-timeout' or (case == 'pod-timeout' and unit == 'czero-pod.service'):
+                raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+            if (case == 'state-failure' or (case == 'app-unknown' and unit == 'czero.service')
+                    or (case == 'pod-unknown' and unit == 'czero-pod.service')):
+                return SimpleNamespace(returncode=1, stdout='')
+            status = services[unit]
+            return SimpleNamespace(returncode=0 if status == 'active' else 3, stdout=f'{status}\n')
+        if command == ['podman', 'volume', 'exists', 'czero-db-data']:
+            events.append('volume')
+            if case == 'volume-timeout':
+                raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+            return SimpleNamespace(returncode=int(case == 'volume-failure'))
+        if command[:4] == ['podman', 'exec', 'czero-postgres', 'psql']:
+            assert 'pg_db_role_setting' in command[-1]
+            events.append('marker')
+            if case == 'marker-timeout':
+                raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+            if case == 'legacy':
+                return SimpleNamespace(returncode=0, stdout='')
+            if case == 'legacy-empty-marker':
+                return SimpleNamespace(returncode=0, stdout='\n')
+            nonce = 'b' * 32 if case == 'wrong-marker' else 'c' * 32
+            return SimpleNamespace(returncode=int(case == 'marker-failure'), stdout=f'{nonce}:{digest}\n')
+        if command == ['systemctl', '--user', 'stop', 'czero-pod.service']:
+            events.append('stop')
+            services.update(dict.fromkeys(services, 'inactive'))
+            return SimpleNamespace(returncode=0)
+        if command[:2] == ['podman', 'run'] and '--entrypoint=sh' in command:
+            events.append('isolated-probe')
+            return SimpleNamespace(returncode=0, stdout=b'initialized\n')
+        if command[:2] == ['podman', 'run'] and '--entrypoint=bash' in command and '--interactive' not in command:
+            events.append('isolated-probe')
+            return SimpleNamespace(returncode=0, stdout=f'{"b" * 32}:{digest}\n')
+        pytest.fail('A running target must never start an isolated database or import an archive')
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    with pytest.raises((SystemExit, ValueError)) as result:
+        runpy.run_path(str(RESTORE / '40restore-database'))
+    if case in {'match', 'legacy'}:
+        assert result.value.code == 0
+        assert set(services.values()) == {'inactive'}
+        assert events == ['czero-postgres.service', 'volume', 'marker', 'stop']
+    else:
+        assert services == original_services
+        assert isinstance(result.value, SystemExit)
+        assert result.value.code
+        assert 'stop' not in events
+        assert 'isolated-probe' not in events
+        if case.startswith('pod-'):
+            assert 'czero-pod.service' in events
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()
+            if p.name != 'restore-database.lock'} == before
