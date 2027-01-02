@@ -305,16 +305,28 @@ def test_partial_checkpoint_can_resume_and_finish_same_phase(project):
 
 
 def test_project_budgets_and_configuration_changes_do_not_reset_allowances(project):
-    service,owner=setup(project);lease=claim(service,owner);admit(service,owner,'first');reserve(service,owner,lease)
+    service,owner=setup(project);lease=claim(service,owner);admit(service,owner,'first')
+    first = reserve(service, owner, lease)
+    assert row(first, 'attempt_v1')['data']['slot'] == 1
+    original_budget = row(first, 'budget_v1')
+    assert (original_budget['data']['used'], original_budget['data']['ordinary_limit']) == (1, 5)
+    day = original_budget['data']['local_date']
     current=service.get(owner);config=deepcopy(current['data']['manifest'])
     config['timezone']='Pacific/Honolulu';config['research']['normal_daily_attempts']=9
     service.configure(owner,config,expected_revision=1,authorization_ref='synthetic:user',idempotency_key='timezone')
     with pytest.raises(ProjectConflict):reserve(service,owner,lease)
     run=service.claim_run(owner,'daily','worker-one',2,local_cycle_date='2026-10-25',idempotency_key='config-aware')['records'][0]['data']
     current_lease={k:run[k] for k in ('run_id','lease_owner','fencing_generation')}
-    reserve(service,owner,current_lease)
-    budget=service.get_record(owner,'budget_v1','2026-10-25')['data']
-    assert (budget['used'],budget['ordinary_limit'])==(1,5)
+    admit(service, owner, 'second')
+    second = reserve(service, owner, current_lease)
+    assert second['outcome'] == 'attempt_reserved'
+    attempt = row(second, 'attempt_v1')['data']
+    assert (attempt['queue_id'], attempt['local_date'], attempt['slot']) == ('second', day, 2)
+    budget = service.get_record(owner, 'budget_v1', day)
+    assert budget['id'] == original_budget['id']
+    assert budget['data']['window_end'] == original_budget['data']['window_end']
+    assert budget['data']['used'] == 2
+    assert budget['data']['ordinary_limit'] == original_budget['data']['ordinary_limit']
     other,manifest=project[3]();other.initialize(owner,manifest,authorization_ref='synthetic:setup',idempotency_key='setup');topic(other,owner)
     other_lease=claim(other,owner);admit(other,owner,'first')
     assert row(reserve(other,owner,other_lease),'attempt_v1')['data']['slot']==1

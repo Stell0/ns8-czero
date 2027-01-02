@@ -52,9 +52,11 @@ def test_installed_skill_multiple_source_only_concepts_apply_and_read_back_over_
                     headers={'Authorization':'Bearer '+token.access_token}) as http:
                 async with Client(streamable_http_client(ORIGIN+'/mcp',http_client=http),mode=mode) as client:
                     calls = []
-                    async def call(name, arguments):
+                    async def call(name, arguments, *, discard_reply=False):
                         calls.append(name)
                         result = await client.call_tool(name, arguments)
+                        if discard_reply:
+                            raise TimeoutError('synthetic lost apply reply')
                         return C0.decode(name,result.model_dump(mode='json',by_alias=True,exclude_none=True))
                     names = {t.name:t for t in (await client.list_tools()).tools}
                     assert all(n in names for n in ('compilation_plan_validate','compilation_apply','compilation_verify'))
@@ -125,11 +127,28 @@ def test_installed_skill_multiple_source_only_concepts_apply_and_read_back_over_
                                 'expected_task_revision':saved['task']['revision'],'policy_revision':1,'plan_hash':preview['plan_hash'],
                                 'observations':observed,'source_bindings':bindings['source_bindings']},'idempotency_key':'verify-tool-only'}})
                         elif index == 1:
-                            # Simulate a lost response after the actual server commit; recover from SQL outcome.
-                            saved = await call('compilation_apply',{'space_id':fixture.space,'data':{'data':{
-                                **request,'plan_hash':preview['plan_hash'], 'approval':{
-                                    'plan_hash':preview['plan_hash'],'reference':'synthetic:exact-plan-review'}},'idempotency_key':'apply-'+record['key']}})
-                            actual = await verify_pending(call,fixture.space,task['id'],run['lease'],saved['run']['revision'],idempotency_key='verify-'+record['key'])
+                            with pytest.raises(TimeoutError, match='synthetic lost apply reply'):
+                                await call('compilation_apply', {'space_id': fixture.space, 'data': {'data': {
+                                    **request, 'plan_hash': preview['plan_hash'], 'approval': {
+                                        'plan_hash': preview['plan_hash'], 'reference': 'synthetic:exact-plan-review'}},
+                                    'idempotency_key': 'apply-'+record['key']}}, discard_reply=True)
+                            status = await call('compilation_status_get', {
+                                'space_id': fixture.space, 'run_id': run['run']['id']})
+                            assert status['tasks']['applied_pending_verify'] == 1
+                            current_run, = status['runs']
+                            assert current_run['id'] == run['run']['id'] and current_run['lease_valid']
+                            assert current_run['revision'] > request['expected_revision']
+                            pending = await call('compilation_tasks_get', {
+                                'space_id': fixture.space, 'task_id': task['id']})
+                            assert pending['state'] == 'applied_pending_verify'
+                            publication = pending['publication']
+                            assert publication['plan_hash'] == preview['plan_hash']
+                            assert {saved['kind'] for saved in publication['records']} == {'page', 'annotation'}
+                            assert [saved['revision'] for saved in publication['records']] == [1, 1]
+                            actual = await verify_pending(call, fixture.space, task['id'], run['lease'],
+                                current_run['revision'], idempotency_key='verify-'+record['key'])
+                            assert actual['task']['id'] == task['id'] and actual['task']['state'] == 'succeeded'
+                            assert actual['records'] == publication['records']
                         else:
                             actual = await compile_plan(call,fixture.space,request,apply=True,
                                 approval={'plan_hash':preview['plan_hash'],'reference':'synthetic:exact-plan-review'},idempotency_key='apply-'+record['key'])

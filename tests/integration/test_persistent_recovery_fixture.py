@@ -18,6 +18,7 @@ from czero_core.oidc import OidcConfig
 from czero_core.oauth_grants import pkce_challenge
 from czero_core.renewal import ConnectionPolicy,NativeAuthorityService,RenewalResult
 from czero_core.sessions import SessionService
+from test_auth_http import create_synthetic_app
 from test_persistent_oauth import persistent,RESOURCE
 
 
@@ -27,7 +28,6 @@ def test_exact_recovery_helpers_keep_null_expiry_and_reject_previous_native_bind
     monkeypatch.setenv('CZERO_MODULE_ID','czero901')
     monkeypatch.setenv('CZERO_DATABASE_URL',os.environ['CZERO_TEST_DATABASE_URL'])
     from czero_app.auth import AppAuth
-    from czero_app.main import create_app
     import oauth_fixture,oidc_fixture
     monkeypatch.setattr(oauth_fixture,'STATE',tmp_path)
     def command(arguments):
@@ -40,7 +40,8 @@ def test_exact_recovery_helpers_keep_null_expiry_and_reject_previous_native_bind
         sessions=SessionService(f['access'],native,authority=authority,now=lambda:f['current'][0])
         provider=SimpleNamespace(config=OidcConfig(f['access'].issuer,native,secret,'https://c0.example.test'),close=lambda:None)
         auth=AppAuth(f['access'],sessions,provider)
-        app=create_app('czero901',root/'app/frontend/dist','',f['database'],auth=auth)
+        app = create_synthetic_app(monkeypatch, tmp_path / native, 'czero901',
+                                   root/'app/frontend/dist', '', f['database'], auth=auth)
         app.state.delegated_grants._now=lambda:f['current'][0]
         http=TestClient(app,base_url='https://c0.example.test');opened.append(http)
         cookie=sessions.create(f['identity'],renewal=RenewalResult(f['identity'],'offline-fixture',offline=True),

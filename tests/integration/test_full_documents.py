@@ -11,6 +11,7 @@ from sqlalchemy import text
 from czero_core.documents import DocumentService
 from czero_core.current_content import ContentSuperseded
 from czero_core.identity import PermissionDenied
+from czero_core.spaces import SpaceService
 from test_sources import sources, upload, execute
 from test_access import access
 
@@ -133,13 +134,27 @@ def test_multipart_exact_order_shrink_repeat_history_and_old_citation(logical):
     assert len(service.browse_documents(actor)) == 1
 
 
-@pytest.mark.parametrize('fault', ['missing', 'malformed', 'queued', 'missing_document', 'hash', 'order', 'parent', 'space', 'offset', 'range_size', 'total_size', 'number_type', 'offset_type'])
-def test_snapshot_fail_closed_without_partial_body(logical, knowledge_http, fault):
+@pytest.mark.parametrize('fault', ['missing', 'malformed', 'queued', 'missing_document', 'hash', 'order', 'parent', 'missing_version', 'space', 'offset', 'range_size', 'total_size', 'number_type', 'offset_type'])
+def test_snapshot_fail_closed_without_partial_body(logical, knowledge_http, space_http, fault):
     client, definition, service, actor, path = logical
     body = '# Complete\n\n' + 'Fabricated original paragraph.\n\n' * 9500
     saved, receipts = publish(client, definition, path, body)
     initial = service.browse_documents(actor)
     assert len(initial) == 1 and initial[0]['id'] == UUID(saved['id']) and initial[0]['state'] == 'ready'
+    if fault == 'space':
+        spaces = SpaceService(service.database, service.access)
+        foreign = spaces.create(actor, 'Foreign part fixture ' + uuid4().hex, idempotency_key=uuid4().hex)
+        space_http[1].append(foreign['id'])
+        app = knowledge_http[0]
+        foreign_sources = app.state.sources.in_space(foreign['id'])
+        foreign_body = 'Independent evidence in a different protected space.'
+        version = foreign_sources.ingest(actor, BytesIO(foreign_body.encode()), title='Foreign part fixture',
+                                         filename='foreign.txt', media_type='text/plain')
+        execute((foreign_sources, actor, app.state.jobs.registry, []), 'source.extract', version['id'])
+        document = foreign_sources.document(actor, version['id'])
+        assert document['version_id'] == version['id'] and document['body'] == foreign_body
+    elif fault == 'missing_version':
+        fault_version = uuid4()
     with service.database.engine.begin() as connection:
         if fault in ('missing', 'malformed'):
             # A missing later receipt is invisible to a first-part-only check.
@@ -176,13 +191,18 @@ def test_snapshot_fail_closed_without_partial_body(logical, knowledge_http, faul
             receipt = saved['data']['part_receipt_ids'][1]
             if fault == 'parent':
                 connection.execute(text("UPDATE c0_objects SET data=jsonb_set(data,'{parent_external_id}', '\"different.md\"') WHERE id=CAST(:id AS uuid)"), {'id':receipt})
+            elif fault == 'space':
+                connection.execute(text('''UPDATE c0_objects SET data=data || jsonb_build_object(
+                    'source_id', CAST(:source AS text), 'version_id', CAST(:version AS text))
+                    WHERE id=CAST(:id AS uuid)'''),
+                    {'id':receipt,'source':str(version['source_id']),'version':str(version['id'])})
             else:
-                # A receipt from an unrelated space cannot be joined through UUID alone.
+                # The receipt must resolve its version inside the selected space.
                 connection.execute(text("UPDATE c0_objects SET data=jsonb_set(data,'{version_id}', to_jsonb(CAST(:version AS text))) WHERE id=CAST(:id AS uuid)"),
-                    {'id':receipt,'version':str(uuid4())})
+                    {'id':receipt,'version':str(fault_version)})
     summary = service.browse_documents(actor)[0]
     assert summary['id'] == UUID(saved['id'])
-    if fault in ('missing', 'queued', 'missing_document', 'space'):
+    if fault in ('missing', 'queued', 'missing_document', 'missing_version', 'space'):
         assert summary['state'] == 'incomplete' and summary['error_code'] == 'missing_or_unready_part'
         if fault == 'missing':
             listed = client.call('source_documents_list')['documents'][0]
@@ -555,17 +575,32 @@ def test_corrupt_staged_replacement_never_displaces_current_generation(logical):
     client,definition,service,actor,path=logical
     first,_=publish(client,definition,path,'# Current\n\nCURRENT-BEFORE-CORRUPT-REPLACEMENT\n')
     before=service.read_document(actor,first['id'])
-    changed=Item('documents','manual.md','Synthetic full manual',b'# Replacement\n\nVALID-REPLACEMENT-BYTES\n','text/markdown')
+    marker = 'replacement canary marmalade'
+    query = f'"{marker}"'
+    assert marker not in before['body']
+    changed = Item('documents', 'manual.md', 'Synthetic full manual',
+                   f'# Replacement\n\n{marker}\n'.encode(), 'text/markdown')
     pending=sync_part(client,next(parts(changed)),path/'pending.json',definition_hash=sha(definition),attempts=4,seconds=0)
     with service.database.engine.begin() as connection:
+        assert connection.execute(text("""SELECT EXISTS (
+            SELECT 1 FROM c0_chunks c JOIN c0_documents d ON c.document_id=d.id
+            WHERE d.version_id=:version
+                AND c.search_vector @@ phraseto_tsquery('simple', :marker))"""),
+            {'version': UUID(pending['version_id']), 'marker': marker}).scalar_one()
         connection.execute(text("UPDATE c0_documents SET body=body||'CORRUPTED-PART' WHERE version_id=CAST(:id AS uuid)"),{'id':pending['version_id']})
-    with pytest.raises(C0Error):save_snapshot(client,changed,[pending])
+    with pytest.raises(C0Error) as rejected:
+        save_snapshot(client,changed,[pending])
+    assert rejected.value.code == 'invalid_project_request'
     assert service.read_document(actor,first['id'])==before
-    assert client.call('sources_search',query='"CORRUPTED-PART"')['citations']==[]
+    citations = client.call('sources_search', query=query)['citations']
+    assert all(citation['version_id'] != pending['version_id'] for citation in citations)
     with service.database.engine.begin() as connection:
         connection.execute(text('UPDATE c0_documents SET body=:body WHERE version_id=CAST(:id AS uuid)'),{'id':pending['version_id'],'body':changed.content.decode()})
     current=save_snapshot(client,changed,[pending])
     assert current['id']==first['id'] and service.read_document(actor,current['id'])['body']==changed.content.decode()
+    citations = client.call('sources_search', query=query)['citations']
+    assert any(citation['version_id'] == pending['version_id'] and marker in citation['body']
+               for citation in citations)
 
 
 @pytest.mark.parametrize('lost_at',['prepared','submitted'])

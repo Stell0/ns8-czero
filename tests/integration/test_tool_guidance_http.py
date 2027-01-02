@@ -93,9 +93,27 @@ def test_all_sdk_wire_capability_and_openapi_hints_match_actual_behavior(transpo
             wire.extend(value.get('result',{}).get('tools',[]))
         async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
                 headers={'Authorization':'Bearer '+owner_token}) as http:
-            rest = (await http.get('/agents/capabilities.json')).json()
+            capabilities_response = await http.get('/agents/capabilities.json')
+            assert capabilities_response.status_code == 200
+            rest = capabilities_response.json()
             rest_by_name = {item['name']:item for item in rest['operations']}
             assert len(rest_by_name) == TOOL_COUNT and rest['guidance']['version'] == 8
+            openapi = await http.get('/openapi.json')
+            assert openapi.status_code == 200
+            bound = set()
+            for path, methods in openapi.json()['paths'].items():
+                for method, route in methods.items():
+                    if not isinstance(route, dict) or 'x-c0-operation' not in route:
+                        continue
+                    operation = route['x-c0-operation']
+                    name = operation['name']
+                    hints = operation['annotations']
+                    assert set(hints) == set(keys)
+                    for key in keys:
+                        assert type(hints[key]) is bool, (method, path, key)
+                        assert hints[key] is rest_by_name[name]['annotations'][key], (method, path, key)
+                    bound.add(name)
+            assert {'get_profile', 'objects_delete'} <= bound
             guidance=json.dumps(rest['guidance'])
             assert 'content_superseded (410)' in guidance
             assert 'preserve revision history' not in guidance

@@ -20,23 +20,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from czero_core.identity import PermissionDenied, Role
 from czero_core.oauth_clients import OAuthClientService
 from czero_core.oauth_grants import OAuthGrantService, pkce_challenge
+from czero_app import mcp_metrics
 from czero_app.mcp_transport import create_mcp_app
-from test_auth_http import application, ORIGIN, PrivateFixture
+from test_auth_http import application, create_synthetic_app, ORIGIN, PrivateFixture
 from test_knowledge_http import knowledge_http
 
 pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
 RESOURCE = ORIGIN + '/mcp'
 ISSUER = ORIGIN + '/oauth'
 CALLBACK = 'https://client.example.test/callback'
-
-
-@pytest.fixture
-def metrics_file(tmp_path, monkeypatch):
-    from czero_app import mcp_metrics
-    path = tmp_path / 'tool-counts.json'
-    monkeypatch.setenv('CZERO_MODULE_ID', 'czero1')
-    monkeypatch.setattr(mcp_metrics, 'METRICS_FILE', path)
-    return path
 
 
 @pytest.fixture
@@ -86,15 +78,12 @@ def transport(application):
         connection.execute(text('DELETE FROM c0_oauth_clients WHERE id=:id'), {'id': UUID(client['client_id'])})
 
 
-@pytest.fixture
-def recorded_transport(metrics_file, request):
-    # Set up recording before the imported transport creates the app.
-    return request.getfixturevalue('transport')
+def test_official_sdk_current_legacy_tools_resources_match_real_rest(transport, tmp_path):
+    metrics_file = tmp_path / 'tool-counts.json'
+    assert json.loads(metrics_file.read_text()) == {'success': 0, 'error': 0}
 
-
-def test_official_sdk_current_legacy_tools_resources_match_real_rest(recorded_transport, metrics_file):
     async def check():
-        app, child, _, _, pair, _, owner_token, _ = recorded_transport
+        app, child, _, _, pair, _, owner_token, _ = transport
         async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN,
                 headers={'Authorization': 'Bearer ' + owner_token}) as rest:
             response = await rest.get('/api/v1/object-types')
@@ -135,6 +124,33 @@ def test_official_sdk_current_legacy_tools_resources_match_real_rest(recorded_tr
     asyncio.run(check())
     assert json.loads(metrics_file.read_text()) == {'success': 6, 'error': 4}
     assert metrics_file.stat().st_mode & 0o777 == 0o600
+
+
+def test_synthetic_apps_keep_tool_counts_in_their_fixture_directories(transport, tmp_path, monkeypatch):
+    first, _, _, _, pair, *_ = transport
+    second_directory = tmp_path / 'second'
+    second = create_synthetic_app(monkeypatch, second_directory, 'czero900', first.state.website.directory, '',
+                                  first.state.auth.access.database, auth=first.state.auth)
+
+    metrics_file = tmp_path / 'tool-counts.json'
+    second_path = second_directory / 'tool-counts.json'
+    assert metrics_file.is_file() and second_path.is_file()
+    initial = {'success': 0, 'error': 0}
+    assert json.loads(metrics_file.read_text()) == json.loads(second_path.read_text()) == initial
+
+    async def call(app, name):
+        async with app.router.lifespan_context(app):
+            async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=ORIGIN,
+                    headers={'Authorization': 'Bearer ' + pair.access_token}) as http:
+                async with Client(streamable_http_client(RESOURCE, http_client=http)) as client:
+                    return (await client.call_tool(name, {})).is_error
+
+    assert not asyncio.run(call(first, 'object_types_list'))
+    assert json.loads(metrics_file.read_text()) == {'success': 1, 'error': 0}
+    assert json.loads(second_path.read_text()) == initial
+    assert asyncio.run(call(second, 'unregistered_operation'))
+    assert json.loads(second_path.read_text()) == {'success': 0, 'error': 1}
+    assert json.loads(metrics_file.read_text()) == {'success': 1, 'error': 0}
 
 
 def test_reader_scope_and_current_revocation_are_enforced_by_real_sdk(transport):
@@ -616,7 +632,7 @@ def test_profile_rejects_token_revoked_after_transport_verification(transport,mo
     asyncio.run(check())
 
 
-def test_mcp_wait_deadline_includes_database_slots(transport,monkeypatch):
+def test_mcp_wait_deadline_includes_database_slots(transport,monkeypatch,tmp_path):
     from threading import Event
     app, _, grants, _, pair, *_ = transport
     entered, release = Event(), Event()
@@ -629,7 +645,11 @@ def test_mcp_wait_deadline_includes_database_slots(transport,monkeypatch):
         assert release.wait(5)
         return original(*args, **kwargs)
     monkeypatch.setattr(registry, 'execute', slow)
-    child = create_mcp_app(registry, grants, issuer_url=ISSUER)
+    directory = tmp_path / 'limited-mcp'
+    directory.mkdir()
+    with monkeypatch.context() as child_patch:
+        child_patch.setattr(mcp_metrics, 'METRICS_FILE', directory / 'tool-counts.json')
+        child = create_mcp_app(registry, grants, issuer_url=ISSUER)
     async def check():
         async with child.router.lifespan_context(child):
             async with AsyncClient(transport=ASGITransport(app=child),base_url=ORIGIN) as http:

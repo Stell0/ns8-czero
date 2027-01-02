@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Real protected-space, worker, SDK and current-generation semantic contracts."""
 import asyncio
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 import json
 import os
@@ -20,6 +21,37 @@ from c0_ingest.client import C0
 from c0_ingest.errors import C0Error
 
 pytestmark=pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'),reason='disposable PostgreSQL required')
+
+
+def test_paired_fixture_isolates_mcp_tool_counts(tmp_path, monkeypatch):
+    from czero_app import mcp_metrics
+
+    # Match full-suite collection and redirect shared writes before the fixture can import main.
+    monkeypatch.setenv('CZERO_MODULE_ID', 'czero99')
+    shared_path = tmp_path / 'shared-tool-counts.json'
+    shared_snapshot = b'{"success": 17, "error": 3}\n'
+    shared_path.write_bytes(shared_snapshot)
+    monkeypatch.setattr(mcp_metrics, 'METRICS_FILE', shared_path)
+
+    async def check():
+        admin = os.environ['CZERO_TEST_DATABASE_URL']
+        sources = json.loads((ROOT / 'tests/evaluation/agentic_sources.json').read_text())[:1]
+        async with paired_fixture(admin, tmp_path, sources) as (raw, enriched, _):
+            for fixture, successes in ((raw, 1), (enriched, 2)):
+                async with fixture.mcp('reader-denial') as client:
+                    for _ in range(successes):
+                        result = await client.call_tool('sources_search', {
+                            'space_id': fixture.space, 'query': sources[0]['product'],
+                        })
+                        assert not result.is_error
+            assert mcp_metrics.METRICS_FILE == shared_path
+
+        assert shared_path.read_bytes() == shared_snapshot
+        for arm, successes in (('raw', 1), ('enriched', 2)):
+            snapshot = tmp_path / arm / 'tool-counts.json'
+            assert json.loads(snapshot.read_text()) == {'success': successes, 'error': 0}
+
+    asyncio.run(check())
 
 
 def test_paired_real_sources_readonly_semantics_idempotency_and_expired_support(tmp_path):
@@ -84,21 +116,52 @@ def test_paired_real_sources_readonly_semantics_idempotency_and_expired_support(
     asyncio.run(check())
 
 
-def test_retained_pair_resumes_exact_ids_and_ownership_checked_cleanup(tmp_path):
-    from agentic_retrieval.fixture import cleanup_pair,owned_binding
+@contextmanager
+def finalized_pair(admin, checkpoint):
+    from agentic_retrieval.fixture import cleanup_pair
+
+    try:
+        yield
+    finally:
+        if checkpoint.exists():
+            cleanup_pair(admin, checkpoint)
+
+
+@pytest.mark.parametrize('fail_body', [False, True], ids=['resume', 'assertion-failure'])
+def test_retained_pair_resumes_exact_ids_and_ownership_checked_cleanup(tmp_path, fail_body):
+    from agentic_retrieval.fixture import owned_binding
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+
     async def check():
         admin=os.environ['CZERO_TEST_DATABASE_URL'];checkpoint=tmp_path/'binding.json'
         sources=json.loads((ROOT/'tests/evaluation/agentic_sources.json').read_text())[:1]
-        async with paired_fixture(admin,tmp_path/'fixture',sources,checkpoint=checkpoint) as (a,b,corpus):
-            frozen=deepcopy(corpus);space=a.space
-        assert checkpoint.stat().st_mode & 0o077==0
-        async with paired_fixture(admin,tmp_path/'fixture',sources,checkpoint=checkpoint) as (a,b,corpus):
-            assert corpus==frozen and a.space==b.space==space
-            async with a.mcp('reader-denial') as client:
-                assert not (await client.call_tool('sources_search',{'space_id':space,'query':'Orion'})).is_error
-        binding=json.loads(checkpoint.read_text());wrong={**binding,'nonce':'incorrect'}
-        with pytest.raises(ValueError,match='ownership'):owned_binding(admin,wrong)
-        cleanup_pair(admin,checkpoint);assert not checkpoint.exists()
+        outcome = pytest.raises(AssertionError, match='synthetic assertion after checkpoint') if fail_body else nullcontext()
+        with outcome, finalized_pair(admin, checkpoint):
+            async with paired_fixture(admin,tmp_path/'fixture',sources,checkpoint=checkpoint) as (a,b,corpus):
+                frozen=deepcopy(corpus);space=a.space
+            assert checkpoint.stat().st_mode & 0o077==0
+            binding=json.loads(checkpoint.read_text())
+            owned_binding(admin, binding)
+            names = {make_url(binding[key]).database for key in ('a_url', 'b_url')}
+            assert len(names) == 2
+            with pytest.raises(ValueError,match='ownership'):
+                owned_binding(admin, {**binding, 'nonce':'incorrect'})
+            assert not fail_body, 'synthetic assertion after checkpoint'
+            async with paired_fixture(admin,tmp_path/'fixture',sources,checkpoint=checkpoint) as (a,b,corpus):
+                assert corpus==frozen and a.space==b.space==space
+                async with a.mcp('reader-denial') as client:
+                    assert not (await client.call_tool('sources_search',{'space_id':space,'query':'Orion'})).is_error
+        assert not checkpoint.exists()
+        engine = create_engine(admin, hide_parameters=True)
+        try:
+            with engine.connect() as connection:
+                remaining = connection.execute(
+                    text('SELECT datname FROM pg_database WHERE datname=ANY(CAST(:names AS text[]))'),
+                    {'names': sorted(names)}).scalars().all()
+                assert not remaining
+        finally:
+            engine.dispose()
     asyncio.run(check())
 
 

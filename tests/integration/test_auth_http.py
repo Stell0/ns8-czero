@@ -31,12 +31,24 @@ class PrivateFixture(tuple):
         return "<private authentication fixture>"
 
 
+def create_synthetic_app(monkeypatch, directory, *args, **kwargs):
+    from czero_app import mcp_metrics
+
+    directory.mkdir(exist_ok=True)
+    with monkeypatch.context() as app_patch:
+        # A first import can construct an MCP child for the ASGI entry point.
+        app_patch.setattr(mcp_metrics, 'METRICS_FILE', directory / 'entrypoint-tool-counts.json')
+        from czero_app.main import create_app
+
+        app_patch.setattr(mcp_metrics, 'METRICS_FILE', directory / 'tool-counts.json')
+        return create_app(*args, **kwargs)
+
+
 @pytest.fixture
-def application(monkeypatch):
+def application(monkeypatch, tmp_path):
     monkeypatch.setenv("CZERO_MODULE_ID", "czero900")
     monkeypatch.setenv("CZERO_DATABASE_URL", os.environ["CZERO_TEST_DATABASE_URL"])
     from czero_app.auth import AppAuth
-    from czero_app.main import create_app
     database = Database(os.environ["CZERO_TEST_DATABASE_URL"])
     migrate_database(database)
     issuer = "https://idp.example.test/realms/" + str(uuid4())
@@ -63,7 +75,8 @@ def application(monkeypatch):
             pass
     access = AccessService(database, issuer, owner_key)
     auth = AppAuth(access, SessionService(access, "czero900"), Provider())
-    app = create_app("czero900", Path(__file__).resolve().parents[2] / "app/frontend/dist", "", database, auth=auth)
+    app = create_synthetic_app(monkeypatch, tmp_path, "czero900",
+                               Path(__file__).resolve().parents[2] / "app/frontend/dist", "", database, auth=auth)
     yield PrivateFixture((app, token(owner_key, "owner"), token(member_key, "member", role="admin"), token(owner_key, "owner", "ID"), database, issuer))
     with database.engine.begin() as connection:
         connection.execute(text("DELETE FROM c0_login_states WHERE issuer = :issuer"), {"issuer": issuer})

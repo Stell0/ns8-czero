@@ -290,4 +290,12 @@ def test_invalid_annotation_values_leave_no_revision_event_or_receipt(annotation
     with pytest.raises(ValueError): write(annotations, wiki[1], target, namespace, value, key='bad')
     assert wiki[0].changes(wiki[1]) == before
     with annotations.database.engine.connect() as c:
+        counts = c.execute(text('''
+            SELECT count(t.id), count(a.id), count(r.id)
+            FROM c0_annotation_targets t
+            LEFT JOIN c0_annotations a ON a.space_id=t.space_id AND a.anchor_id=t.id
+            LEFT JOIN c0_annotation_revisions r ON r.space_id=a.space_id AND r.annotation_id=a.id
+            WHERE t.kind=:kind AND t.target_id=:target AND t.content_revision=:revision
+        '''), {'kind': target.kind, 'target': target.id, 'revision': target.revision}).one()
+        assert counts == (0, 0, 0)  # No target, annotation or revision.
         assert c.execute(text('SELECT count(*) FROM c0_knowledge_receipts WHERE actor_id=:id AND key=\'bad\''), {'id': wiki[1].user_id}).scalar_one() == 0

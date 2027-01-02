@@ -3,6 +3,7 @@
 """Controlled-clock native lifecycle on an isolated real PostgreSQL database."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import os
 import time
 from uuid import uuid4
@@ -535,9 +536,18 @@ def test_missing_provider_refresh_keeps_fixed_session_cap(renewable, fixed_limit
     authority.policy = SessionPolicy(28800, 3600)
     sessions = SessionService(authority.access, authority.client_id, authority=authority,
                               max_session_seconds=fixed_limit, now=lambda: clock[0])
+    started = datetime.fromtimestamp(clock[0], timezone.utc)
+    clock[0] = started.timestamp()
     long_identity = replace(identity, expires_at=clock[0] + 14400)
     cookie = sessions.create(long_identity)
     context = sessions.get(cookie)
     assert context.native_authority_id is None
-    assert context.expires_at.timestamp() == pytest.approx(clock[0] + fixed_limit)
+    expected = started + timedelta(seconds=fixed_limit)
+    assert context.expires_at == expected
+
+    clock[0] = (expected - timedelta(microseconds=1)).timestamp()
+    assert sessions.get(cookie).expires_at == expected
+    clock[0] = expected.timestamp()
+    with pytest.raises(SessionRejected):
+        sessions.get(cookie)
     assert calls == []

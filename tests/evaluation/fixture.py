@@ -76,15 +76,24 @@ class Fixture:
         self.access = AccessService(self.db,issuer,self.keys['owner'])
         auth = AppAuth(self.access,SessionService(self.access,'czero900'),Provider())
         from unittest.mock import patch
-        with patch.dict(os.environ,{"CZERO_MODULE_ID":"czero900","CZERO_DATABASE_URL":url}):
-            from czero_app.main import create_app
-        # Explicitly disable optional providers; never inherit pilot settings.
-        prior = os.environ.pop('CZERO_RETRIEVAL_CONFIG_B64',None)
-        try:
-            self.app = create_app('czero900',None,'',self.db,auth=auth)
-        finally:
-            if prior is not None: os.environ['CZERO_RETRIEVAL_CONFIG_B64'] = prior
-        self.app.state.sources.originals.root = Path(directory)/'originals'
+        from czero_app import mcp_metrics
+
+        directory = Path(directory)
+        if os.getenv('CZERO_MODULE_ID'):
+            directory.mkdir(parents=True, exist_ok=True)
+        # Disable optional providers during both constructions.
+        with patch.dict(os.environ):
+            os.environ.pop('CZERO_RETRIEVAL_CONFIG_B64', None)
+            # A first import can construct an MCP child for the ASGI entry point.
+            with (
+                patch.object(mcp_metrics, 'METRICS_FILE', directory / 'entrypoint-tool-counts.json'),
+                patch.dict(os.environ, {'CZERO_MODULE_ID': 'czero900', 'CZERO_DATABASE_URL': url}),
+            ):
+                from czero_app.main import create_app
+
+            with patch.object(mcp_metrics, 'METRICS_FILE', directory / 'tool-counts.json'):
+                self.app = create_app('czero900', None, '', self.db, auth=auth)
+        self.app.state.sources.originals.root = directory / 'originals'
         self.native = {}
         for name,key in self.keys.items():
             self.native[name] = jwt.encode({'alg':'RS256','kid':'evaluation'},

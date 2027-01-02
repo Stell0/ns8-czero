@@ -99,6 +99,11 @@ def test_nebula_fonts_are_local_and_bound_to_the_instance_prefix(client, weight)
     assert client('/czero/czero17/vendor/poppins-latin-700-normal.woff2').status_code == 404
     assert not any('poppins' in path for path in client('/czero/czero17/openapi.json').json()['paths'])
 
+def assert_html_page(response):
+    assert response.status_code == 200
+    assert response.headers.get('content-type', '').partition(';')[0] == 'text/html'
+
+
 @pytest.mark.parametrize('page', ['', 'wiki', 'sources', 'search', 'agents', 'explore', 'admin'])
 def test_user_templates_have_balanced_elements_and_no_duplicate_attributes(client, page):
     from html.parser import HTMLParser
@@ -111,8 +116,11 @@ def test_user_templates_have_balanced_elements_and_no_duplicate_attributes(clien
             super().__init__()
             self.stack = []
             self.errors = []
+            self.has_document = False
 
         def handle_starttag(self, tag, attrs):
+            if tag == 'html':
+                self.has_document = True
             names = [key for key, value in attrs]
             if len(names) != len(set(names)):
                 self.errors.append(('duplicate attributes', tag))
@@ -130,8 +138,11 @@ def test_user_templates_have_balanced_elements_and_no_duplicate_attributes(clien
             elif self.stack:
                 self.stack.pop()
 
+    response = client('/czero/czero17/' + page)
+    assert_html_page(response)
     markup = Markup()
-    markup.feed(client('/czero/czero17/' + page).text)
+    markup.feed(response.text)
+    assert markup.has_document
     assert not markup.errors
     assert not markup.stack
 
@@ -141,22 +152,38 @@ def test_user_templates_have_balanced_elements_and_no_duplicate_attributes(clien
     'admin', 'admin/spaces', 'admin/work', 'admin/advanced'])
 def test_compiled_website_routes_preserve_mount_and_local_csp(client, page):
     from html.parser import HTMLParser
+
     class Assets(HTMLParser):
-        def __init__(self):super().__init__();self.urls=[];self.base=None
-        def handle_starttag(self,tag,attrs):
-            attrs=dict(attrs)
-            if tag=='base':self.base=attrs['href']
-            if tag=='script' and attrs.get('src'):self.urls.append(attrs['src'])
-            if tag=='link' and attrs.get('rel') in ('stylesheet','modulepreload'):self.urls.append(attrs['href'])
-    response=client('/czero/czero17/'+page)
-    assert response.status_code==200 and response.headers['cache-control']=='no-store'
+        def __init__(self):
+            super().__init__()
+            self.base = None
+            self.scripts = []
+            self.links = []
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == 'base':
+                self.base = attrs['href']
+            if tag == 'script' and attrs.get('src'):
+                self.scripts.append(attrs['src'])
+            if tag == 'link' and attrs.get('rel') in ('stylesheet', 'modulepreload'):
+                self.links.append(attrs['href'])
+
+    response = client('/czero/czero17/' + page)
+    assert_html_page(response)
+    assert response.headers['cache-control'] == 'no-store'
     assert "script-src 'self'" in response.headers['content-security-policy']
     assert 'unsafe-inline' not in response.headers['content-security-policy']
-    markup=Assets();markup.feed(response.text)
-    assert markup.base=='/czero/czero17/' and markup.urls
-    for url in markup.urls:
+    markup = Assets()
+    markup.feed(response.text)
+    assert markup.base == '/czero/czero17/' and markup.scripts
+    for url in markup.scripts + markup.links:
         assert url.startswith('./assets/')
-        assert client('/czero/czero17/'+url[2:]).status_code==200
+        asset = client(markup.base + url[2:])
+        assert asset.status_code == 200
+        if url in markup.scripts or url.endswith('.js'):
+            assert asset.headers['content-type'].partition(';')[0] == 'text/javascript'
+            assert asset.content == (FRONTEND / url).read_bytes()
     assert 'id="app"' in response.text and 'id="c0-boot"' in response.text
 
 

@@ -1,9 +1,10 @@
 # Copyright (C) 2026 C0 contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 import os
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
@@ -83,19 +84,38 @@ def test_unverified_domain_or_expired_identity_never_gains_membership(access, ch
     assert service.list_accounts(owner) == before
 
 
-def test_default_reader_has_shared_only_and_no_administration(access):
+@contextmanager
+def owned_protected_space(spaces, owner):
+    key = uuid4().hex
+    protected = spaces.create(owner, 'Private ' + uuid4().hex, idempotency_key=key)
+    try:
+        yield protected['id']
+    finally:
+        with spaces.database.engine.begin() as connection:
+            connection.execute(text('DELETE FROM c0_space_receipts WHERE actor_id=:actor AND key=:key'),
+                               {'actor': owner.user_id, 'key': key})
+            connection.execute(text('DELETE FROM c0_embedding_coverage_epochs WHERE space_id=:id'),
+                               {'id': UUID(protected['id'])})
+            connection.execute(text('DELETE FROM c0_spaces WHERE id=:id'), {'id': UUID(protected['id'])})
+
+
+@pytest.mark.parametrize('fail_body', [False, True], ids=['normal', 'assertion-failure'])
+def test_default_reader_has_shared_only_and_no_administration(access, fail_body):
     service = open_access(access)
     owner = owner_actor(access)
     spaces = SpaceService(service.database, service)
-    protected = spaces.create(owner, 'Private ' + uuid4().hex, idempotency_key=uuid4().hex)
-    reader = service.resolve(identity(service, uuid4(), 'shared-reader'))
-    visible = spaces.list(reader)['spaces']
-    assert len(visible) == 1 and visible[0]['shared']
-    with service.database.engine.connect() as connection:
+    outcome = pytest.raises(AssertionError, match='synthetic assertion in owned space') if fail_body else nullcontext()
+    with outcome, owned_protected_space(spaces, owner) as protected_id:
+        assert spaces.get(owner, protected_id)['id'] == protected_id
+        reader = service.resolve(identity(service, uuid4(), 'shared-reader'))
+        visible = spaces.list(reader)['spaces']
+        assert len(visible) == 1 and visible[0]['shared']
+        with service.database.engine.connect() as connection:
+            with pytest.raises(PermissionDenied):
+                spaces.authorize(connection, reader, space_id=protected_id)
         with pytest.raises(PermissionDenied):
-            spaces.authorize(connection, reader, space_id=protected['id'])
-    with pytest.raises(PermissionDenied):
-        service.list_accounts(reader)
-    with service.database.engine.begin() as connection:
-        connection.execute(text('DELETE FROM c0_space_receipts WHERE actor_id=:id'), {'id': owner.user_id})
-        connection.execute(text('DELETE FROM c0_spaces WHERE id=:id'), {'id': protected['id']})
+            service.list_accounts(reader)
+        assert not fail_body, 'synthetic assertion in owned space'
+    with service.database.engine.connect() as connection:
+        assert connection.execute(text('SELECT id FROM c0_spaces WHERE id=:id'),
+                                  {'id': UUID(protected_id)}).scalar_one_or_none() is None

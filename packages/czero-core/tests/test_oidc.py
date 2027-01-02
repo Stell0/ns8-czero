@@ -1,5 +1,7 @@
 # Copyright (C) 2026 C0 contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
+import base64
+import hashlib
 import json
 import gzip
 import errno
@@ -149,7 +151,8 @@ def test_login_uses_exact_callback_nonce_and_s256_pkce(provider):
     assert query["state"] == [pending.state]
     assert query["nonce"] == [nonce]
     assert query["code_challenge_method"] == ["S256"]
-    assert query["code_challenge"] != [verifier]
+    expected = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+    assert parse_qs(urlsplit(url).query, keep_blank_values=True)["code_challenge"] == [expected]
     assert "unit-only-client-value" not in url
     client.authorization_url(pending)
     assert calls.count("/realms/users.example.test/.well-known/openid-configuration") == 1

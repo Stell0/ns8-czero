@@ -2,14 +2,13 @@
 """Fake agent over actual signed OAuth/SDK/Core/PG; no external runner claim."""
 import asyncio
 import os
-from copy import deepcopy
 from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
 import pytest
 from c0_projects.model import Item,sha
 from c0_projects.publish import save_snapshot,parts,sync_part
-from c0_projects.reports import save_report,render
+from c0_projects.reports import save_report,render,validate_plan
 from c0_ingest.errors import C0Error
 from test_ingestion_samples_http import sample_connection
 from test_knowledge_http import knowledge_http
@@ -152,8 +151,13 @@ def test_italian_renderer_uses_byte_ranges_and_rejects_oversized_or_missing_tran
     title,body,ranges=render(plan,'it');entry,start,end=ranges[0]
     assert 'Nuove conoscenze' in body and body.encode()[start:end].decode()==entry['text'] and 'Rapporto' in title
     with pytest.raises(C0Error,match='localized'):render(plan,'fr')
-    huge=deepcopy(plan);huge['entries']*=500
-    with pytest.raises(C0Error):render(huge,'it')
+    entries = [{**entry, 'result_reference': str(uuid4()), 'text': 'à' * 4096} for _ in range(16)]
+    _, inside_limit, _ = render({**plan, 'entries': entries[:-1]}, 'it')
+    assert len(inside_limit.encode('utf-8')) < 131072
+    oversized = {**plan, 'entries': entries}
+    validate_plan(oversized)
+    with pytest.raises(C0Error, match='^report_body_requires_saved_appendices$'):
+        render(oversized, 'it')
 
 
 def test_report_cli_conflicting_dry_run_apply_stops_before_auth_or_network(tmp_path):

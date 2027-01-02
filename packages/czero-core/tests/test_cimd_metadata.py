@@ -83,8 +83,47 @@ def test_invalid_or_unsupported_metadata_is_rejected(changes):
         parse_metadata(URL, document(**changes))
 
 
-@pytest.mark.parametrize('body', [b'\xff', b'{}', b'[]', b'{"client_id":1,"client_id":2}',
-    b'{"unused":NaN}', b' ' * 32769, b'{"unused":' + b'[' * 17 + b'0' + b']' * 17 + b'}'])
-def test_bounded_strict_json_rejects_duplicate_keys_encoding_constants_and_depth(body):
-    with pytest.raises(MetadataRejected):
-        parse_metadata(URL, body)
+@pytest.mark.parametrize('valid,invalid', [
+    (b'"unused":1', b'"unused":1,"unused":1'),
+    (b'"unused":0', b'"unused":NaN'),
+    (b'"unused":0', b'"unused":Infinity'),
+    (b'"unused":0', b'"unused":-Infinity'),
+    (b'"unused":"x"', b'"unused":"\xff"'),
+], ids=['duplicate', 'nan', 'infinity', 'negative-infinity', 'utf8'])
+def test_strict_json_applies_even_to_unused_metadata(valid, invalid):
+    prefix = document()[:-1] + b','
+    assert parse_metadata(URL, prefix + valid + b'}') == parse_metadata(URL, document())
+    with pytest.raises(MetadataRejected, match='^invalid_client_metadata$'):
+        parse_metadata(URL, prefix + invalid + b'}')
+
+
+def test_metadata_requires_an_object_with_client_id():
+    body = document()
+    assert parse_metadata(URL, body).client_id == URL
+    missing_id = json.loads(body)
+    del missing_id['client_id']
+    for invalid in (b'[' + body + b']', json.dumps(missing_id).encode()):
+        with pytest.raises(MetadataRejected, match='^invalid_client_metadata$'):
+            parse_metadata(URL, invalid)
+
+
+def test_metadata_bytes_below_at_and_above_limit():
+    body = document()
+    expected = parse_metadata(URL, body)
+    assert parse_metadata(URL, body.ljust(32767, b' ')) == expected
+    assert parse_metadata(URL, body.ljust(32768, b' ')) == expected
+    with pytest.raises(MetadataRejected, match='^invalid_client_metadata$'):
+        parse_metadata(URL, body.ljust(32769, b' '))
+
+
+def test_metadata_depth_below_at_and_above_limit():
+    # A scalar in the root extension starts at depth one.
+    below_limit = 0
+    for _ in range(14):
+        below_limit = [below_limit]
+    at_limit = [below_limit]
+    expected = parse_metadata(URL, document())
+    assert parse_metadata(URL, document(unused=below_limit)) == expected
+    assert parse_metadata(URL, document(unused=at_limit)) == expected
+    with pytest.raises(MetadataRejected, match='^invalid_client_metadata$'):
+        parse_metadata(URL, document(unused=[at_limit]))

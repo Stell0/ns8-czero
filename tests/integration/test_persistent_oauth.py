@@ -244,16 +244,31 @@ def test_logout_preserves_only_explicit_background_grants(persistent):
 
 
 def test_connection_view_is_private_and_disconnect_revokes_only_selected_grant(persistent):
-    f=persistent;one=f['issue']();two=f['issue']()
-    rows=f['grants'].connections(f['context'].actor);assert len(rows)==2
-    assert all(set(row)=={'id','client_name','scopes','persistent','expires_at','idle_until','last_used_at'} for row in rows)
-    with pytest.raises(PermissionDenied):f['grants'].connections(f['grants'].verify(one.access_token,resource=RESOURCE).actor)
-    f['grants'].disconnect(f['context'].actor,UUID(rows[0]['id']))
-    successes=0
-    for pair in (one,two):
-        try:refresh(f,pair);successes+=1
-        except GrantRejected:pass
-    assert successes==1
+    grants = persistent['grants']
+    actor = persistent['context'].actor
+    selected = persistent['issue'](scopes={'c0:read'})
+    sibling = persistent['issue'](scopes={'c0:read', 'c0:write'})
+    rows = grants.connections(actor)
+    assert len(rows) == 2
+    assert all(set(row) == {'id', 'client_name', 'scopes', 'persistent', 'expires_at', 'idle_until', 'last_used_at'}
+               for row in rows)
+    by_scopes = {frozenset(row['scopes']): row['id'] for row in rows}
+    selected_id, sibling_id = by_scopes[selected.scopes], by_scopes[sibling.scopes]
+    selected_access = grants.verify(selected.access_token, resource=RESOURCE)
+    assert selected_access.scopes == selected.scopes
+    assert grants.verify(sibling.access_token, resource=RESOURCE).scopes == sibling.scopes
+    with pytest.raises(PermissionDenied):
+        grants.connections(selected_access.actor)
+
+    grants.disconnect(actor, UUID(selected_id))
+    assert [row['id'] for row in grants.connections(actor)] == [sibling_id]
+    with pytest.raises(GrantRejected):
+        grants.verify(selected.access_token, resource=RESOURCE)
+    with pytest.raises(GrantRejected):
+        refresh(persistent, selected)
+    assert grants.verify(sibling.access_token, resource=RESOURCE).scopes == sibling.scopes
+    rotated = refresh(persistent, sibling)
+    assert grants.verify(rotated.access_token, resource=RESOURCE).scopes == sibling.scopes
 
 
 def test_public_revoke_accepts_an_old_issued_refresh_generation(persistent):
