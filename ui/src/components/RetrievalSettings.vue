@@ -57,7 +57,7 @@
         type="number"
         min="0.05"
         max="5"
-        step="0.05"
+        step="any"
         :label="$t('settings.provider_timeout')"
         :disabled="disabled"
       />
@@ -80,7 +80,7 @@
       type="number"
       min="0"
       max="1"
-      step="0.01"
+      step="any"
       :label="$t('settings.scorer_threshold')"
       :helper-text="$t('settings.threshold_help')"
       :disabled="disabled"

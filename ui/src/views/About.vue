@@ -159,7 +159,6 @@
 </template>
 
 <script>
-import to from "await-to-js";
 import { mapState } from "vuex";
 import {
   QueryParamService,
@@ -183,6 +182,7 @@ export default {
       urlCheckInterval: null,
       app: null,
       version: "",
+      cancelVersionTask: null,
       error: {
         moduleInfo: "",
         version: "",
@@ -212,6 +212,10 @@ export default {
     clearInterval(this.urlCheckInterval);
     next();
   },
+  beforeDestroy() {
+    clearInterval(this.urlCheckInterval);
+    if (this.cancelVersionTask) this.cancelVersionTask();
+  },
   methods: {
     getModuleInfo() {
       this.loading.moduleInfo = true;
@@ -226,55 +230,58 @@ export default {
       return this.getAppCategories(app, this.core) || "-";
     },
     async listInstalledModules() {
+      if (this.cancelVersionTask) this.cancelVersionTask();
+      this.loading.version = true;
+      this.error.version = "";
+      this.version = "";
       const taskAction = "list-installed-modules";
       const eventId = this.getUuid();
+      const bus = this.core.$root;
+      const abortedEvent = `${taskAction}-aborted-${eventId}`;
+      const completedEvent = `${taskAction}-completed-${eventId}`;
 
-      // register to task error
-      this.core.$root.$once(
-        `${taskAction}-aborted-${eventId}`,
-        this.listInstalledModulesAborted
-      );
+      const onAbort = () => {
+        if (settle()) this.listInstalledModulesAborted();
+      };
+      const onComplete = (...args) => {
+        if (settle()) this.listInstalledModulesCompleted(...args);
+      };
+      const settle = () => {
+        if (this.cancelVersionTask !== settle) return false;
+        this.cancelVersionTask = null;
+        bus.$off(abortedEvent, onAbort);
+        bus.$off(completedEvent, onComplete);
+        return true;
+      };
+      this.cancelVersionTask = settle;
+      bus.$once(abortedEvent, onAbort);
+      bus.$once(completedEvent, onComplete);
 
-      // register to task completion
-      this.core.$root.$once(
-        `${taskAction}-completed-${eventId}`,
-        this.listInstalledModulesCompleted
-      );
-
-      const res = await to(
-        this.createClusterTaskForApp({
+      try {
+        await this.createClusterTaskForApp({
           action: taskAction,
           extra: {
             title: this.$t("action." + taskAction),
             isNotificationHidden: true,
             eventId,
           },
-        })
-      );
-      const err = res[0];
-
-      if (err) {
-        console.error(`error creating task ${taskAction}`, err);
-        this.error.version = this.getErrorMessage(err);
+        });
+      } catch (err) {
+        if (!settle()) return;
+        this.error.version =
+          this.getErrorMessage(err) || this.$t("error.generic_error");
         this.loading.version = false;
-        return;
       }
     },
-    listInstalledModulesAborted(taskResult, taskContext) {
-      console.error(`${taskContext.action} aborted`, taskResult);
+    listInstalledModulesAborted() {
       this.error.version = this.$t("error.generic_error");
       this.loading.version = false;
     },
     listInstalledModulesCompleted(taskContext, taskResult) {
-      let apps = [];
-
-      for (let instanceList of Object.values(taskResult.output)) {
-        for (let instance of instanceList) {
-          apps.push(instance);
-        }
-      }
-      const app = apps.find((el) => el.id == this.instanceName);
-      this.version = app.version;
+      const app = Object.values(taskResult.output)
+        .flat()
+        .find((instance) => instance.id === this.instanceName);
+      this.version = app?.version || this.$t("about.version_unavailable");
       this.loading.version = false;
     },
   },

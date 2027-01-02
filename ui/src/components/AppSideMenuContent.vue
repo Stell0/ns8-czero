@@ -68,7 +68,7 @@ export default {
   },
   beforeDestroy() {
     // remove event listener
-    this.$root.$off("appNavigation");
+    this.$root.$off("appNavigation", this.onAppNavigation);
   },
   methods: {
     isLinkActive(page) {
