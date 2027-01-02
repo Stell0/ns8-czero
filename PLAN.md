@@ -116,6 +116,15 @@ consumer adoption and installed verification retains its own evidence.
 [Codebase review index](CODEBASE_REVIEW.md#29-november-distributed-review) ·
 [Consolidation audit](https://github.com/Stell0/ns8-czero/pull/183)
 
+### NS8 domain sign-in feasibility
+
+The approved comparison covers Dex, direct LDAP through NS8 and the current
+Keycloak baseline. The [comparison fixture](tests/development/domain-auth/README.md)
+starts with the OpenLDAP and Samba Active Directory cases. The native decision
+also needs the C0 renewal, revocation, migration and real assistant checks
+described there. Use the resulting provider decision to scope the changes to
+NS8 configuration, Core authority, diagnostics, supported upgrade and restore.
+
 ### M22 — Runtime stabilization
 
 **P0 / installed, acceptance closeout.** Core 0.55.0, the locked reference
