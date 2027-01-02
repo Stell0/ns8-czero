@@ -176,13 +176,16 @@ image identities or starting services. App failures remain visible separately.
 
 If a process or machine stops during deployment or maintenance, the recovery timer checks the
 recorded owner PID, process start identity and boot ID. It restores C0's writer
-states first, then the saved running apps. It retains the record on any recovery
-failure. An active owner prevents recovery; the operator may inspect and run:
+states first, then the saved running apps. An active owner prevents recovery.
+App changes and hosted updates wait until both backup recovery records are gone.
+Between recovery attempts, `inspect` reports `recovery_required`. The operator can run:
 
 ```sh
 runagent -m czero1 czero-custom-app recover
 ```
 
+Use this command after an interrupted standalone database dump. The recovery
+timer leaves standalone dumps for explicit recovery.
 Do not delete a recovery record merely to unblock changes. Verify the original
 operation has ended and complete recovery. A failed hook or health check does not
 constitute a successful backup, restore or update.
@@ -201,18 +204,49 @@ exports plus the C0 PostgreSQL dump, with operating headroom. App and C0 writes
 are unavailable from quiescing until the native backup copy and cleanup finish.
 Each app must honor its shutdown timeout; the container is terminated after the
 configured grace period. An application must recover interrupted work on startup.
+Backup refuses to quiesce a running or pending hosted app while C0 is inactive.
+If an interrupted legacy backup recorded C0 as inactive with hosted apps still
+registered to run, explicitly start C0 before retrying recovery.
+Backup also refuses hosted apps with a stop in progress or with a pending job
+whose intent cannot be confirmed. Every hosted service stopped by the backup
+must be inactive and job-free before the database dump and volume exports.
+If a stopped service fails this check, preparation aborts and leaves both
+recovery records for cleanup. A service that was already failed and job-free
+remains untouched.
 
 Cleanup restores prior service states, including pending automatic restarts, and
-removes exports. Explicitly stopped applications stay stopped. Dump/export failures
-attempt cleanup immediately. Some NS8 backup failures can exit before cleanup;
-the durable recovery record and timer handle the abandoned operation. A failed
-recovery keeps both the record and exports for inspection and retry.
+removes the backup's temporary exports. Explicitly stopped applications stay
+stopped. Cleanup verifies that temporary PostgreSQL or pod units it stops reach
+job-free inactivity, including PostgreSQL when the pod stop propagates. An
+unconfirmed shutdown keeps the recovery records for retry. Dump/export failures
+attempt cleanup immediately. Some NS8 backup failures can exit before cleanup,
+leaving recovery to the durable records and timer. Cleanup keeps the hosted
+journal and exports until the saved apps pass
+readiness and C0 activation is reconciled. A hosted start can wake an enabled
+timer even while C0 is already running. After each hosted start, cleanup
+restores the pause for timers that were idle before the start and preserves
+independently active or queued timers. It does this before polling the hosted
+app's readiness. Cleanup also records those pauses and the hosted services'
+restart counts while it waits for readiness. When it observes an automatic
+restart in the same C0 invocation, including on a later recovery attempt, it
+rechecks the timers that were last observed idle and verifies the restarted
+app's readiness. After readiness checks, cleanup verifies that every resumed
+service is active and has no pending systemd job. A service still restarting or
+waiting on a job keeps the recovery records available for retry.
+If export or record removal is interrupted, recovery can finish on the next attempt.
 
 Restore validates the complete inventory and archive checksums before importing
 any app volume. It checks all destination receipts and volumes before allocating
-ports or changing app registrations. A matching receipt requires the destination
-volume to exist. An existing volume without a receipt also blocks restore. If either
-check fails, keep the archive and any receipt for operator investigation.
+ports or changing app registrations, then rechecks each destination before import.
+A matching receipt and existing destination volume skip the import on replay.
+If the receipt matches and Podman confirms the volume is missing, restore stops
+with `restore_volume_recovery_required`. Preserve
+`state/custom-app-backup/<id>.tar` and `state/custom-app-restored-<id>.json` for
+operator recovery. An indeterminate volume lookup with a matching receipt stops
+with `registered_volume_unavailable`. A mismatched receipt or an existing volume
+without a receipt also blocks restore. Keep the archive and any receipt for
+investigation in these cases as well.
+Module update and update recovery preserve retained restore evidence.
 Active registrations require their exact image; unavailable images fail explicitly.
 Removed registrations restore their retained data without pulling an obsolete image
 or recreating a service. The destination

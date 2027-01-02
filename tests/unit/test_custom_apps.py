@@ -170,8 +170,12 @@ def platform(monkeypatch, tmp_path):
 				elif command[-1] in enabled_runtime:
 					state = b'enabled-runtime'
 				return SimpleNamespace(returncode=0, stdout=state + b'\n')
-			state = b'activating' if command[-1] in activating else b'active' if command[-1] in running else b'inactive'
-			return SimpleNamespace(returncode=0, stdout=state + b'\n')
+			state = 'activating' if command[-1] in activating else 'active' if command[-1] in running else 'inactive'
+			if options.get('text'):
+				properties = next(arg.split('=', 1)[1] for arg in command if arg.startswith('--property='))
+				fields = {'LoadState': 'loaded', 'ActiveState': state, 'Job': '', 'NRestarts': '0'}
+				return SimpleNamespace(returncode=0, stdout=''.join(f'{name}={fields[name]}\n' for name in properties.split(',')))
+			return SimpleNamespace(returncode=0, stdout=(state + '\n').encode())
 		if command[:3] == ['systemctl', '--user', 'start']:
 			activating.discard(command[-1])
 			running.add(command[-1])
@@ -820,7 +824,43 @@ def test_failed_recovery_retains_intent_for_retry(platform):
 	assert not p.host.recovery.exists()
 
 
-def test_restore_verifies_archive_and_never_activates_external_writers(platform):
+@pytest.mark.parametrize('completion', ['maintenance-end', 'automatic-recovery'])
+def test_module_update_preserves_restore_evidence(platform, custom_app_cli, capsys, completion):
+	p = platform
+	p.host.deploy(manifest())
+	volume = 'c0app-first-data'
+	p.volumes[volume] = b'restore fixture'
+	p.host.quiesce('backup')
+	p.host.export()
+	p.host.recovery.unlink()
+	del p.volumes[volume]
+	custom_app_cli('restore')
+	del p.volumes[volume]
+	with pytest.raises(SystemExit) as failure:
+		custom_app_cli('restore')
+	assert failure.value.code == 1
+	assert capsys.readouterr().err == 'restore_volume_recovery_required\n'
+	evidence = {path: path.read_bytes() for path in (
+		p.host.exports / 'first.tar', p.host.exports / 'inventory.json',
+		p.host.state / 'custom-app-restored-first.json',
+	)}
+
+	custom_app_cli('maintenance-begin')
+	journal = hosting.read_json(p.host.recovery)
+	assert journal['kind'] == 'update'
+	if completion == 'automatic-recovery':
+		hosting.save(p.host.recovery, {**journal, 'identity': 'previous-boot'})
+		custom_app_cli('recover', '--automatic')
+	else:
+		custom_app_cli('maintenance-end')
+
+	assert not p.host.recovery.exists() and not p.running and volume not in p.volumes
+	for path, content in evidence.items():
+		assert path.is_file(), f'Update discarded {path.name} needed for restore recovery'
+		assert path.read_bytes() == content
+
+
+def test_restore_verifies_archive_and_never_activates_external_writers(platform, custom_app_cli):
 	p = platform
 	p.host.deploy(manifest(), start=True)
 	p.host.deploy(manifest('second'), start=True)
@@ -835,10 +875,15 @@ def test_restore_verifies_archive_and_never_activates_external_writers(platform)
 	assert not p.running and not p.enabled
 	assert all(r['status'] == 'restored_stopped' for r in p.host.records())
 	assert not any(c[:3] == ['systemctl', '--user', 'start'] for c in p.calls)
-	# Same completed restoration is a readback, never a second import.
+	# A completed restore keeps destination data written since the import.
+	p.volumes['c0app-first-data'] = b'first-current'
+	files = [*p.host.state.glob('custom-app-restored-*.json'), *p.host.exports.iterdir()]
+	evidence = {path: path.read_bytes() for path in files}
 	p.calls.clear()
-	p.host.restore()
-	assert not any(c[:3] == ['podman', 'volume', 'import'] for c in p.calls)
+	custom_app_cli('restore')
+	assert p.volumes == {'c0app-first-data': b'first-current', 'c0app-second-data': b'second-data'}
+	assert {path: path.read_bytes() for path in files} == evidence
+	assert not any(c[:3] in (['podman', 'volume', 'create'], ['podman', 'volume', 'import']) for c in p.calls)
 
 
 @pytest.mark.parametrize('scenario', [
@@ -917,8 +962,13 @@ def test_restored_app_updates_defer_routing_until_explicit_start(platform, monke
 
 
 @pytest.mark.parametrize('removed', [False, True])
-@pytest.mark.parametrize('lookup_status', [1, 125], ids=['missing', 'lookup-error'])
-def test_restore_replay_refuses_unavailable_registered_data(platform, monkeypatch, custom_app_cli, capsys, removed, lookup_status):
+@pytest.mark.parametrize('scenario,diagnostic', [
+	('missing', 'restore_volume_recovery_required'),
+	('late-missing', 'restore_volume_recovery_required'),
+	('lookup-error', 'registered_volume_unavailable'),
+	('mismatched-receipt', 'restore_receipt_mismatch'),
+])
+def test_restore_replay_refuses_unavailable_registered_data(platform, monkeypatch, custom_app_cli, capsys, removed, scenario, diagnostic):
 	p = platform
 	p.host.deploy(manifest())
 	if removed:
@@ -931,30 +981,47 @@ def test_restore_replay_refuses_unavailable_registered_data(platform, monkeypatc
 	p.host.restore()
 	receipt = p.host.state / 'custom-app-restored-first.json'
 	archive = p.host.exports / 'first.tar'
+	if scenario == 'mismatched-receipt':
+		hosting.save(receipt, {**hosting.read_json(receipt), 'sha256': '0' * 64})
 	receipt_before = receipt.read_bytes()
 	record_before = p.host.record('first')
-	if lookup_status == 1:
-		p.volumes.clear()
-	else:
+	volume = 'c0app-first-data'
+	lookup = ['podman', 'volume', 'exists', volume]
+	if scenario in ('missing', 'mismatched-receipt'):
+		del p.volumes[volume]
+	elif scenario == 'late-missing':
+		port_pool = p.host.port_pool
+		def disappear_after_preflight():
+			assert p.calls.count(lookup) == 1
+			ports = port_pool()
+			del p.volumes[volume]
+			return ports
+		monkeypatch.setattr(p.host, 'port_pool', disappear_after_preflight)
+	elif scenario == 'lookup-error':
 		run = subprocess.run
 		def fail_lookup(command, **options):
-			if command == ['podman', 'volume', 'exists', 'c0app-first-data']:
+			if command == lookup:
+				p.calls.append(command)
 				return SimpleNamespace(returncode=125)
 			return run(command, **options)
 		monkeypatch.setattr(subprocess, 'run', fail_lookup)
 	volumes_before = dict(p.volumes)
+	if scenario == 'late-missing':
+		del volumes_before[volume]
 	p.calls.clear()
 
 	with pytest.raises(SystemExit) as failure:
 		custom_app_cli('restore')
 
 	assert failure.value.code == 1
-	assert capsys.readouterr().err == 'registered_volume_unavailable\n'
+	assert p.calls.count(lookup) == {'late-missing': 2, 'mismatched-receipt': 0}.get(scenario, 1)
 	assert receipt.read_bytes() == receipt_before
 	assert archive.read_bytes() == b'first-data'
 	assert p.host.record('first') == record_before
 	assert p.volumes == volumes_before and not p.running and not p.enabled
-	assert not any(c[:3] in (['podman', 'volume', 'create'], ['podman', 'volume', 'import']) for c in p.calls)
+	assert not p.host.recovery.exists()
+	assert all(c == lookup or c[:3] == ['systemctl', '--user', 'is-active'] for c in p.calls)
+	assert capsys.readouterr().err == diagnostic + '\n'
 
 
 def test_restore_replay_preflights_later_missing_volume_before_writing(platform, custom_app_cli, capsys):
@@ -981,12 +1048,12 @@ def test_restore_replay_preflights_later_missing_volume_before_writing(platform,
 		custom_app_cli('restore')
 
 	assert failure.value.code == 1
-	assert capsys.readouterr().err == 'registered_volume_unavailable\n'
 	assert p.host.records() == records
 	assert p.volumes == {'c0app-first-data': b'first-current'}
 	assert {path: path.read_bytes() for path in files} == evidence
 	assert not ports.exists()
 	assert all(c[:3] in (['podman', 'volume', 'exists'], ['systemctl', '--user', 'is-active']) for c in p.calls)
+	assert capsys.readouterr().err == 'restore_volume_recovery_required\n'
 
 
 def test_restore_preflights_later_unreceipted_volume_before_importing(platform, custom_app_cli, capsys):
@@ -1148,18 +1215,16 @@ def test_launcher_refuses_missing_registered_data(platform, monkeypatch, custom_
 	assert not commands and not p.volumes
 
 
-def test_recovery_waits_for_owner_then_restores_after_owner_exit(platform, monkeypatch):
+def test_recovery_waits_for_owner_then_restores_after_owner_exit(platform, custom_app_cli):
 	p = platform
 	p.host.deploy(manifest(), start=True)
 	p.host.quiesce('backup')
-	monkeypatch.setattr(hosting, 'Host', lambda: p.host)
-	monkeypatch.setattr(sys, 'argv', ['czero-custom-app', 'recover', '--automatic'])
-	hosting.main()
+	custom_app_cli('recover', '--automatic')
 	assert p.host.recovery.exists() and not p.running
 	journal = hosting.read_json(p.host.recovery)
 	journal['identity'] = 'previous-boot'
 	hosting.save(p.host.recovery, journal)
-	hosting.main()
+	custom_app_cli('recover', '--automatic')
 	assert not p.host.recovery.exists() and p.host.inspect('first')['ready']
 
 
