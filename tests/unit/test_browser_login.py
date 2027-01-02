@@ -3,6 +3,7 @@
 import hashlib
 import json
 import runpy
+import traceback
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
@@ -62,6 +63,51 @@ def test_disposable_login_obeys_core_contract_and_hides_password(monkeypatch):
     assert all(password not in args for _, args in robot_calls)
     assert fills[0][1].startswith("czero-ci-")
     assert levels == ["NONE", "INFO"]
+
+
+@pytest.mark.parametrize(
+    ("login_fails", "cleanup_fails", "message"),
+    [
+        (False, True, "Disposable browser login cleanup failed"),
+        (True, False, "Disposable browser login failed (ValueError)"),
+        (True, True, "Disposable browser login failed (ValueError)"),
+    ],
+)
+def test_disposable_login_restores_logging_on_failure(monkeypatch, login_fails, cleanup_fails, message):
+    events = []
+
+    def execute(command, **kwargs):
+        if command.startswith("rm -f "):
+            events.append("cleanup")
+            if cleanup_fails:
+                raise OSError("private cleanup detail")
+        return "", 0
+
+    def fill_text(field, value):
+        if login_fails and field == 'text="Password"':
+            raise ValueError("private login detail")
+
+    def log_level(self, level):
+        events.append(level)
+        return "DEBUG"
+
+    ssh = SimpleNamespace(put_file=lambda *args, **kwargs: None, execute_command=execute)
+    browser = SimpleNamespace(fill_text=fill_text)
+    monkeypatch.setattr(BuiltIn, "get_library_instance", lambda self, name: {
+        "SSHLibrary": ssh, "Browser": browser
+    }[name])
+    monkeypatch.setattr(BuiltIn, "run_keyword", lambda *args: None)
+    monkeypatch.setattr(BuiltIn, "set_log_level", log_level)
+
+    library = runpy.run_path(str(ROOT / "tests/CzeroBrowser.py"))["CzeroBrowser"]()
+    with pytest.raises(Exception) as failure:
+        library.login_to_disposable_cluster("disposable.invalid")
+    assert events == ["NONE", "cleanup", "DEBUG"]
+    assert isinstance(failure.value, AssertionError)
+    assert str(failure.value) == message
+    formatted = "".join(traceback.format_exception(failure.value))
+    assert "private cleanup detail" not in formatted
+    assert "private login detail" not in formatted
 
 
 @pytest.mark.parametrize('exposed', [False, True])

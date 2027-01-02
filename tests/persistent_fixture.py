@@ -224,7 +224,8 @@ def run(module_id):
         assert native(module_id,{'operation':'revoke','id':snapshot['id']})=={'provider_revoked':True}
         snapshot=None
         measured=int(time.monotonic()-started)
-        assert policy_change(module_id,settings,personas)
+        if not policy_change(module_id,settings,personas):
+            raise AssertionError('Background policy change was not verified')
         return validate({'browser_absolute_seconds':120,'elapsed_seconds':measured,
             **{key:True for key in FIELDS-{'browser_absolute_seconds','elapsed_seconds'}}})
     finally:
@@ -232,30 +233,95 @@ def run(module_id):
         if snapshot is not None:native(module_id,{'operation':'revoke','id':snapshot['id']})
 
 
+def grant_activity(rows, access_token, authority_id):
+    from oauth_fixture import parse_grant_expiry
+
+    digest = hashlib.sha256(access_token.encode('ascii')).hexdigest()
+    grant_ids = [token['grant_id'] for token in rows['tokens'] or []
+                 if token['kind'] == 'access' and token['hash'] == digest]
+    matches = [grant for grant in rows['grants'] or [] if grant['id'] in grant_ids]
+    if len(grant_ids) != 1 or len(matches) != 1:
+        raise AssertionError('Could not identify the fixture background grant')
+    grant = matches[0]
+    if (grant['native_authority_id'] != authority_id or grant['persistent'] is not True
+            or grant['expires_at'] is not None):
+        raise AssertionError('Could not identify the fixture background grant')
+    return grant['id'], parse_grant_expiry(grant['last_used_at']), parse_grant_expiry(grant['idle_until'])
+
+
+def verify_grant_window(last_used, idle_until, idle_seconds):
+    if abs((idle_until - last_used).total_seconds() - idle_seconds) >= 1:
+        raise AssertionError('Renewed background grant changed inactivity policy')
+
+
+def refresh_with_policy(module_id, browser, client, pair, authority_id, idle_seconds):
+    from oauth_fixture import snapshot
+    from renewal_fixture import public_refresh
+
+    client_id = client['client_id']
+    original_id, previous_use, _ = grant_activity(snapshot(module_id, client_id), pair['access_token'], authority_id)
+    started = time.time()
+    status, renewed = public_refresh(browser, client, pair)
+    finished = time.time()
+    if status != 200:
+        raise AssertionError('Background policy connection could not renew')
+    access_token = renewed.get('access_token') if isinstance(renewed, dict) else None
+    if not isinstance(access_token, str) or not access_token or access_token == pair['access_token']:
+        raise AssertionError('Background refresh did not issue a new access token')
+    grant_id, last_used, idle_until = grant_activity(snapshot(module_id, client_id), access_token, authority_id)
+    if grant_id != original_id:
+        raise AssertionError('Background refresh changed the fixture grant')
+    if last_used <= previous_use or not started - 1 <= last_used.timestamp() <= finished + 1:
+        raise AssertionError('Background grant activity did not reflect the refresh')
+    verify_grant_window(last_used, idle_until, idle_seconds)
+    return grant_id, access_token
+
+
 def policy_change(module_id,settings,personas):
     """New consent gets the current setting; old grants keep their snapshot."""
     from oidc_fixture import task
     from oidc_probe import Browser
-    from oauth_fixture import registered
-    from renewal_fixture import public_refresh
-    original=settings['connection_idle_seconds'];assert original==30*86400
+    from oauth_fixture import registered, snapshot
+    original = settings['connection_idle_seconds']
+    if original != 30 * 86400:
+        raise AssertionError('Unexpected background policy before change')
     browser=Browser('https://'+personas['host']);profile=browser.login('c0owner',personas['password'])
     client=registered(browser,profile,client_name='Disposable background policy')
-    snapshots=[];changed=False
+    authority_ids = []
+    changed = False
     def capture():
         cookie=next(c.value for c in browser.cookies if c.name=='c0_session')
-        row=native(module_id,{'operation':'snapshot','cookie':cookie});snapshots.append(row)
+        row=native(module_id,{'operation':'snapshot','cookie':cookie})
+        if row['id'] not in authority_ids:
+            authority_ids.append(row['id'])
         return row
     try:
         first,profile=issue(browser,profile,client,personas['password'],offline=True)
-        assert capture()['idle_seconds']==original
+        first_authority = capture()
+        if first_authority['idle_seconds'] != original:
+            raise AssertionError('Original background consent used the wrong inactivity policy')
         changed=True
+        new_window = 7 * 86400
         task('module/'+module_id+'/configure-module',{'host':settings['host'],
-            'lets_encrypt':settings['lets_encrypt'],'connection_idle_seconds':7*86400})
-        second,profile=issue(browser,profile,client,personas['password'],offline=True,expect_policy=7*86400)
-        assert capture()['idle_seconds']==7*86400
-        assert public_refresh(browser,client,first)[0]==200, 'Policy change invalidated an existing connection'
-        assert public_refresh(browser,client,second)[0]==200, 'New policy connection could not renew'
+            'lets_encrypt':settings['lets_encrypt'],'connection_idle_seconds':new_window})
+        second,profile=issue(browser,profile,client,personas['password'],offline=True,expect_policy=new_window)
+        second_authority = capture()
+        if second_authority['idle_seconds'] != new_window or second_authority['id'] == first_authority['id']:
+            raise AssertionError('New background consent did not establish its own short inactivity policy')
+        first_grant, first_access = refresh_with_policy(module_id, browser, client, first, first_authority['id'], original)
+        second_grant, second_access = refresh_with_policy(module_id, browser, client, second, second_authority['id'], new_window)
+        if first_grant == second_grant:
+            raise AssertionError('Policy probe did not verify two distinct background grants')
+        # A later refresh must preserve the window on every existing grant.
+        rows = snapshot(module_id, client['client_id'])
+        for expected_grant, access_token, authority_id, idle_seconds in (
+            (first_grant, first_access, first_authority['id'], original),
+            (second_grant, second_access, second_authority['id'], new_window),
+        ):
+            grant_id, last_used, idle_until = grant_activity(rows, access_token, authority_id)
+            if grant_id != expected_grant:
+                raise AssertionError('Background refresh changed the fixture grant')
+            verify_grant_window(last_used, idle_until, idle_seconds)
     finally:
         if changed:
             task('module/'+module_id+'/configure-module',{'host':settings['host'],
@@ -264,12 +330,16 @@ def policy_change(module_id,settings,personas):
         if status!=200:
             browser=Browser('https://'+personas['host']);profile=browser.login('c0owner',personas['password'])
         else:profile=json.loads(body)
-        assert browser.api('/api/v1/oauth/clients/'+client['client_id'],
-            {'enabled':False,'expected_revision':client['revision']},'PUT',profile['csrf_token'])[0]==200
-        for row in snapshots:
-            assert native(module_id,{'operation':'revoke','id':row['id']})=={'provider_revoked':True}
-        assert browser.api('/auth/logout',{},'POST',profile['csrf_token'])[0]==200
-        assert task('module/'+module_id+'/get-configuration',{})['connection_idle_seconds']==original
+        if browser.api('/api/v1/oauth/clients/'+client['client_id'],
+            {'enabled':False,'expected_revision':client['revision']},'PUT',profile['csrf_token'])[0] != 200:
+            raise AssertionError('Background policy fixture client cleanup failed')
+        for authority_id in authority_ids:
+            if native(module_id, {'operation': 'revoke', 'id': authority_id}) != {'provider_revoked': True}:
+                raise AssertionError('Background policy fixture authority cleanup failed')
+        if browser.api('/auth/logout', {}, 'POST', profile['csrf_token'])[0] != 200:
+            raise AssertionError('Background policy fixture logout failed')
+        if task('module/'+module_id+'/get-configuration', {})['connection_idle_seconds'] != original:
+            raise AssertionError('Original background policy was not restored')
     return True
 
 

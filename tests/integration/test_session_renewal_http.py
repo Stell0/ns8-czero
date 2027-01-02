@@ -402,6 +402,15 @@ def test_exact_native_renewal_probe_through_signed_http_with_controlled_clock(re
                 else:
                     response=self.http.get(location)
             raise AssertionError('Disposable renewal redirect loop')
+        def session_profile(self, cookie):
+            path = '/api/v1/me'
+            response = self.http.get(path, headers={
+                'Origin': self.origin, 'Cookie': 'c0_session=' + cookie,
+            }, follow_redirects=False)
+            url = str(response.url)
+            if 300 <= response.status_code < 400 or url != self.origin + path:
+                raise AssertionError('Session profile check unexpectedly redirected')
+            return response.status_code, response.content, url
         def api(self,path,data=None,method=None,csrf=None):
             headers={'Origin':self.origin,**({'X-C0-CSRF':csrf} if csrf else {})}
             if data is not None:headers['Content-Type']='application/json'

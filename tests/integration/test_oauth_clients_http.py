@@ -115,12 +115,14 @@ def test_client_limit_and_stale_actor_revocation_use_actual_database(application
                 connection.execute(text('DELETE FROM c0_oauth_clients WHERE id=:id'), {'id':identifier})
 
 
-def test_exact_disposable_client_seed_and_recovery_verifier_use_signed_rest(application):
+def test_exact_disposable_client_seed_and_recovery_verifier_use_signed_rest(application, monkeypatch):
     app, owner, _, _, db, _ = application
-    path = Path(__file__).resolve().parents[1] / 'oidc_probe.py'
-    specification = importlib.util.spec_from_file_location('oauth_fixture_probe', path)
-    probe = importlib.util.module_from_spec(specification)
-    specification.loader.exec_module(probe)
+    test_dir = Path(__file__).resolve().parents[1]
+    with monkeypatch.context() as imports:
+        imports.syspath_prepend(str(test_dir))
+        specification = importlib.util.spec_from_file_location('oauth_fixture_probe', test_dir / 'oidc_probe.py')
+        probe = importlib.util.module_from_spec(specification)
+        specification.loader.exec_module(probe)
     saved = []
     with TestClient(app, base_url=ORIGIN, headers={'Authorization':'Bearer ' + owner}) as client:
         class Browser:

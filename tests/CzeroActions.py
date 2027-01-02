@@ -10,10 +10,13 @@ from robot.api.deco import keyword
 from robot.libraries.BuiltIn import BuiltIn
 
 
+_MODULE_ID = re.compile(r'czero[0-9]+')
+
+
 class CzeroActions:
     @keyword
     def verify_installed_candidate_images(self, module_id, source):
-        if not re.fullmatch(r'czero[0-9]+', module_id):
+        if not _MODULE_ID.fullmatch(module_id):
             raise AssertionError('Invalid module identity')
         if not re.fullmatch(r'[0-9a-f]{40}', source):
             raise AssertionError('Invalid expected source')
@@ -46,6 +49,6 @@ class CzeroActions:
         if not isinstance(result, dict):
             raise AssertionError("Installation result must be a dictionary")
         module_id = result.get("module_id")
-        if not isinstance(module_id, str) or not module_id.startswith("czero"):
+        if not isinstance(module_id, str) or not _MODULE_ID.fullmatch(module_id):
             raise AssertionError("Installation did not return a Czero module id")
         return module_id

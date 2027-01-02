@@ -24,32 +24,46 @@ UPDATES_SERVICE = 'czero-custom-app-updates.service'
 host = hosting.Host()
 
 
+def check(condition, message):
+	# Robot may run the probe with Python optimizations enabled.
+	if not condition:
+		raise AssertionError(message)
+
+
 def verify(restored=False):
 	results = [host.inspect(app) for app in APPS]
-	assert results[0]['port'] != results[1]['port']
-	assert results[0]['image'] == NEW and results[1]['image'] == OLD
-	assert results[0]['ready'] == (not restored)
+	check(results[0]['port'] != results[1]['port'], 'fixture apps share a port')
+	check(results[0]['image'] == NEW and results[1]['image'] == OLD, 'fixture image identities did not match')
+	check(results[0]['ready'] == (not restored), 'unexpected readiness for the updated fixture')
 	if restored:
-		for result in results:
-			app = result['id']
-			assert not result['running'], f'{app} is running before explicit start'
+		for app, result in zip(APPS, results):
+			check(not result['running'], f'{app} is running before explicit start')
 			properties = hosting.run('systemctl', '--user', 'show',
-				'--property=ActiveState', '--property=UnitFileState', host.unit(app)).decode().splitlines()
-			assert 'ActiveState=inactive' in properties, f'{app} must be inactive before explicit start ({", ".join(properties)})'
-			assert 'UnitFileState=disabled' in properties, f'{app} must be disabled before explicit start ({", ".join(properties)})'
+				'--property=ActiveState', '--property=UnitFileState', host.unit(app)).splitlines()
+			active_states = [line for line in properties if line.startswith(b'ActiveState=')]
+			unit_states = [line for line in properties if line.startswith(b'UnitFileState=')]
+			check(active_states == [b'ActiveState=inactive'], f'{app} must be inactive before explicit start')
+			check(unit_states == [b'UnitFileState=disabled'], f'{app} must be disabled before explicit start')
+			# An inactive unit does not establish that its container has stopped.
+			container_states = hosting.run('podman', 'ps', '--all', '--filter', f'name=^{host.name(app)}$',
+				'--format', '{{.State}}').splitlines()
+			check(container_states in ([], [b'created'], [b'exited'], [b'stopped']),
+				f'{app} container must be stopped before explicit start')
 		hosting.run('systemctl', '--user', 'is-enabled', UPDATES_TIMER)
 		hosting.run('systemctl', '--user', 'is-active', UPDATES_TIMER)
-		assert results[0]['pinned']
-		assert not any(result['enabled'] for result in results)
+		check(results[0]['pinned'], 'restored fixture lost its update pin')
+		check(not any(result['enabled'] for result in results), 'restored fixture registration is enabled')
 		for app in APPS:
 			host.start(host.record(app))
 	else:
-		assert not results[1]['running']
+		check(not results[1]['running'], 'stopped fixture is running')
 	for app in APPS:
 		if not hosting.active(host.unit(app)):
 			host.start(host.record(app))
-		assert hosting.run('podman', 'exec', host.name(app), 'cat', '/usr/share/nginx/html/retained.txt').strip() == app.encode()
-		assert hosting.run('podman', 'exec', host.name(app), 'printenv', 'SYNTHETIC_NAME').strip() == app.encode()
+		data = hosting.run('podman', 'exec', host.name(app), 'cat', '/usr/share/nginx/html/retained.txt')
+		check(data.strip() == app.encode(), f'{app} retained data did not match')
+		environment = hosting.run('podman', 'exec', host.name(app), 'printenv', 'SYNTHETIC_NAME')
+		check(environment.strip() == app.encode(), f'{app} retained environment did not match')
 		host.stop(host.record(app))
 	if not restored:
 		host.start(host.record(APPS[0]))
@@ -62,17 +76,20 @@ def exercise_updates():
 	timer_override = unit_directory / '90-acceptance.conf'
 	config_home = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
 	registries = config_home / 'containers/registries.conf.d'
-	registries.mkdir(parents=True, exist_ok=True)
 	registry_override = registries / '90-c0-acceptance.conf'
-	assert not timer_override.exists() and not registry_override.exists()
+	check(not any(path.exists() or path.is_symlink() for path in (timer_override, registry_override)),
+		'fixture override already exists')
+	registries.mkdir(parents=True, exist_ok=True)
 	hosting.run('systemctl', '--user', 'is-enabled', UPDATES_TIMER)
 	hosting.run('systemctl', '--user', 'is-active', UPDATES_TIMER)
 	hosting.run('czero-custom-app', 'pin', APPS[0])
+	created_overrides = []
 	hosting.run('podman', 'run', '--detach', '--rm', '--name', registry, '--publish=127.0.0.1::5000', REGISTRY)
 	try:
 		address = hosting.run('podman', 'port', registry, '5000/tcp').decode().strip()
 		hosting.run('curl', '--fail', '--silent', '--retry', '10', '--retry-connrefused', '--retry-delay', '1', 'http://' + address + '/v2/')
 		with registry_override.open('x') as file:
+			created_overrides.append(registry_override)
 			file.write(f'[[registry]]\nlocation = "{address}"\ninsecure = true\n')
 		repository = address + '/acceptance/image'
 		with tempfile.TemporaryDirectory(dir=host.state) as temporary:
@@ -97,10 +114,12 @@ def exercise_updates():
 			return next(row for row in result['applications'] if row['id'] == app)
 
 		selected = preview()
-		assert selected['channel'] == 'ci' and selected['candidate_image'] == candidate
+		check(selected['channel'] == 'ci' and selected['candidate_image'] == candidate,
+			'update preview did not select the fixture CI image')
 		hosting.run('systemctl', '--user', 'stop', UPDATES_TIMER)
 		unit_directory.mkdir(exist_ok=True)
 		with timer_override.open('x') as file:
+			created_overrides.append(timer_override)
 			file.write('[Timer]\nOnCalendar=\nOnActiveSec=2s\nRandomizedDelaySec=0\n')
 		hosting.run('systemctl', '--user', 'daemon-reload')
 		before = hosting.run('systemctl', '--user', 'show', '--property=LastTriggerUSec', '--value', UPDATES_TIMER)
@@ -116,14 +135,16 @@ def exercise_updates():
 		else:
 			raise AssertionError('nightly timer did not replace the fixture')
 		triggered = hosting.run('systemctl', '--user', 'show', '--property=LastTriggerUSec', '--value', UPDATES_TIMER)
-		assert triggered != before and triggered.strip() not in {b'', b'n/a'}, 'timer trigger did not advance'
+		check(triggered != before and triggered.strip() not in {b'', b'n/a'}, 'timer trigger did not advance')
 		# Podman may report a different digest for the same locally stored image
 		# when it was previously pulled from another repository.
 		image_name, image_id = hosting.run('podman', 'container', 'inspect', '--format', '{{.ImageName}} {{.Image}}', host.name(app)).decode().split()
 		candidate_id = hosting.run('podman', 'image', 'inspect', '--format', '{{.Id}}', candidate).decode().strip()
-		assert image_name == candidate and image_id == candidate_id, 'container did not launch the selected repository digest'
-		assert hosting.run('podman', 'exec', host.name(app), 'printenv', 'PRIVATE_VALUE').strip() == b'synthetic-private-value', 'private environment was lost'
-		assert hosting.run('systemctl', '--user', 'show', '--property=Result', '--value', UPDATES_SERVICE).strip() == b'success', 'updater service did not succeed'
+		check(image_name == candidate and image_id == candidate_id, 'container did not launch the selected repository digest')
+		private_environment = hosting.run('podman', 'exec', host.name(app), 'printenv', 'PRIVATE_VALUE')
+		check(private_environment.strip() == b'synthetic-private-value', 'private environment was lost')
+		service_result = hosting.run('systemctl', '--user', 'show', '--property=Result', '--value', UPDATES_SERVICE)
+		check(service_result.strip() == b'success', 'updater service did not succeed')
 		manifest_url = 'http://' + address + '/v2/acceptance/image/manifests/'
 		accept = ', '.join(('application/vnd.docker.distribution.manifest.v2+json', 'application/vnd.docker.distribution.manifest.list.v2+json',
 			'application/vnd.oci.image.manifest.v1+json', 'application/vnd.oci.image.index.v1+json'))
@@ -131,9 +152,10 @@ def exercise_updates():
 			blob = response.read()
 			media_type = response.headers['Content-Type']
 		with urllib.request.urlopen(urllib.request.Request(manifest_url + 'release', data=blob, headers={'Content-Type': media_type}, method='PUT'), timeout=10) as response:
-			assert response.headers['Docker-Content-Digest'] == candidate.split('@')[1]
+			check(response.headers['Docker-Content-Digest'] == candidate.split('@')[1],
+				'registry promotion returned an unexpected digest')
 		promoted = preview()
-		assert promoted['channel'] == 'release' and promoted['outcome'] == 'unchanged', 'promotion changed the image identity'
+		check(promoted['channel'] == 'release' and promoted['outcome'] == 'unchanged', 'promotion changed the image identity')
 		return candidate
 	finally:
 		try:
@@ -141,8 +163,8 @@ def exercise_updates():
 			if (host.root / app / 'record.json').exists():
 				hosting.run('czero-custom-app', 'remove', app)
 		finally:
-			timer_override.unlink(missing_ok=True)
-			registry_override.unlink(missing_ok=True)
+			for override in reversed(created_overrides):
+				override.unlink(missing_ok=True)
 			hosting.run('podman', 'rm', '--force', '--ignore', registry)
 			hosting.run('systemctl', '--user', 'daemon-reload')
 			hosting.run('systemctl', '--user', 'start', UPDATES_TIMER)
@@ -153,7 +175,7 @@ result = {'phase': phase, 'verified': True}
 try:
 	if phase == 'seed':
 		with host.locked():
-			assert not host.records(), 'fixture requires a clean disposable registry'
+			check(not host.records(), 'fixture requires a clean disposable registry')
 			for app in APPS:
 				manifest = {'version': 1, 'id': app, 'image': OLD, 'http_port': 8080,
 					'readiness_path': '/', 'data_path': '/usr/share/nginx/html', 'memory_mb': 128,
@@ -192,13 +214,13 @@ try:
 				raise AssertionError('expected synthetic backup failure')
 		finally:
 			subprocess.run = original
-		assert not host.recovery.exists()
-		assert host.inspect(APPS[0])['ready']
+		check(not host.recovery.exists(), 'backup failure left a recovery record')
+		check(host.inspect(APPS[0])['ready'], 'backup failure did not restore readiness')
 	elif phase == 'interrupt':
 		# Returning before cleanup simulates loss of the native backup parent process.
 		runpy.run_path(str(Path(os.environ['AGENT_INSTALL_DIR']) / 'bin/module-dump-state'))
-		assert host.recovery.exists()
-		assert not any(host.inspect(app)['running'] for app in APPS)
+		check(host.recovery.exists(), 'interrupted backup did not leave a recovery record')
+		check(not any(host.inspect(app)['running'] for app in APPS), 'interrupted backup left an application running')
 	else:
 		raise ValueError('unknown fixture phase')
 	print(json.dumps(result))

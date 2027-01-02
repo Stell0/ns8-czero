@@ -226,6 +226,8 @@ Verify the module ships its Grafana dashboard and exports instance statistics
     Should Contain    ${metrics}    czero_source_versions{state="failed"}
     ${rc} =    Execute Command    runagent -m node refresh-module-metrics
     ...    return_rc=True    return_stdout=False    timeout=45s
+    Should Be Equal As Integers    ${rc}    0    Node metrics refresh failed
+    # Verify a healthy sample is available. The node timer can also publish this file.
     Wait Until Keyword Succeeds    45s    2s    Check C0 metrics textfile
 
 Verify HTTPS redirect and replace the hostname route

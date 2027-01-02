@@ -1,17 +1,30 @@
 # Copyright (C) 2026 C0 contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
+import json
 import runpy
 from pathlib import Path
 
 import pytest
+from robot.libraries.BuiltIn import BuiltIn
 
 ROOT = Path(__file__).resolve().parents[2]
 PARSER = runpy.run_path(str(ROOT / "tests/CzeroActions.py"))["CzeroActions"]()
 
 
-@pytest.mark.parametrize("output", ["{'module_id': 'czero1'}", '{"module_id": "czero1"}'])
-def test_native_and_json_installation_results(output):
-    assert PARSER.installed_module_id(output) == "czero1"
+@pytest.mark.parametrize("serialize", [repr, json.dumps], ids=["python", "json"])
+@pytest.mark.parametrize("module_id", ["czero0", "czero1", "czero012"])
+def test_native_and_json_installation_results(serialize, module_id):
+    assert PARSER.installed_module_id(serialize({"module_id": module_id})) == module_id
+
+
+@pytest.mark.parametrize("serialize", [repr, json.dumps], ids=["python", "json"])
+@pytest.mark.parametrize("module_id", ["czero", "czeroabc", "czero12x", "czero١", "czero12\n"])
+def test_malformed_czero_ids_are_rejected_before_target_use(serialize, module_id, monkeypatch):
+    monkeypatch.setattr(BuiltIn, "get_library_instance", lambda *args: pytest.fail("SSH was reached"))
+    with pytest.raises(AssertionError, match="Invalid module identity"):
+        PARSER.verify_installed_candidate_images(module_id, "a" * 40)
+    with pytest.raises(AssertionError, match="Installation did not return a Czero module id"):
+        PARSER.installed_module_id(serialize({"module_id": module_id}))
 
 
 @pytest.mark.parametrize("output", ["{}", "[]", "{'module_id': 'traefik1'}", "{'module_id': 1}"])
@@ -26,9 +39,7 @@ def test_cli_output_is_not_executable():
 
 
 def test_installed_candidates_use_explicit_source_without_runner_git(monkeypatch):
-    import json
     import subprocess
-    from robot.libraries.BuiltIn import BuiltIn
     source = 'a' * 40
     class Ssh:
         def execute_command(self, command, **kwargs):

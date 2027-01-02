@@ -43,11 +43,16 @@ finally:
 '''
 
 
+def session_cookie(browser):
+    cookies = [item.value for item in browser.cookies if item.name == 'c0_session']
+    if len(cookies) != 1 or not cookies[0]:
+        raise AssertionError('Renewal browser cookie missing or ambiguous')
+    return cookies[0]
+
+
 def native_snapshot(module_id, browser):
-    cookies=[item.value for item in browser.cookies if item.name=='c0_session']
-    assert len(cookies)==1, 'Renewal browser cookie missing'
     result=subprocess.run(['runagent','-m',module_id,'podman','exec','-i','czero','python','-c',SNAPSHOT],
-        input=json.dumps({'cookie':cookies[0]}).encode(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
+        input=json.dumps({'cookie':session_cookie(browser)}).encode(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
     assert result.returncode==0, 'Installed renewal authority snapshot failed'
     return json.loads(result.stdout)
 
@@ -78,14 +83,15 @@ def run(module_id, *, browser_factory=Browser, snapshot_fn=native_snapshot, sdk_
     profile=browser.login('c0owner',personas['password'])
     expected_profile=verify_profile(browser,profile)
     client=register_fn(browser,profile,client_name='Disposable renewable session lifetime')
-    pair=issue(browser,profile,client)
-    assert 895<=pair['expires_in']<=900, 'Unexpected default delegated lifetime'
-    initial=snapshot_fn(module_id,browser)
-    started=clock.monotonic()
-    assert 0<initial['native_expiry']-clock.time()<=300, 'Native token lifetime cannot establish five-minute renewal'
-    assert 28700<initial['absolute']-clock.time()<=28800, 'Native default absolute policy was not applied'
     policy_changed=False
+    fresh_profile = None
     try:
+        pair=issue(browser,profile,client)
+        assert 895<=pair['expires_in']<=900, 'Unexpected default delegated lifetime'
+        initial=snapshot_fn(module_id,browser)
+        started=clock.monotonic()
+        assert 0<initial['native_expiry']-clock.time()<=300, 'Native token lifetime cannot establish five-minute renewal'
+        assert 28700<initial['absolute']-clock.time()<=28800, 'Native default absolute policy was not applied'
         # Two isolated new sessions prove inactivity and absolute bounds while
         # the original session retains its snapshotted longer policy.
         policy_changed=True
@@ -94,6 +100,7 @@ def run(module_id, *, browser_factory=Browser, snapshot_fn=native_snapshot, sdk_
         absolute_start=clock.monotonic()
         absolute_profile=absolute_browser.login('c0owner',personas['password'])
         absolute_pair=issue(absolute_browser,absolute_profile,client)
+        absolute_cookie = session_cookie(absolute_browser)
         absolute_state=snapshot_fn(module_id,absolute_browser)
         # Check the remaining fixture window before setting up the second
         # browser; that setup time is not evidence of the configured limit.
@@ -124,20 +131,29 @@ def run(module_id, *, browser_factory=Browser, snapshot_fn=native_snapshot, sdk_
                 idle_done=True
             if not absolute_done:
                 if clock.time()>=absolute_state['absolute']+1:
-                    assert absolute_browser.api('/api/v1/me')[0]==401, 'Absolute native deadline was extended'
-                    assert public_refresh(absolute_browser,client,absolute_pair)[0]==400, 'Absolute delegated deadline was extended'
+                    status, body, _ = absolute_browser.session_profile(absolute_cookie)
+                    if status != 401 or json.loads(body) != {'detail': 'invalid_session'}:
+                        raise AssertionError('Captured session rejection was not established')
+                    if public_refresh(absolute_browser, client, absolute_pair)[0] != 400:
+                        raise AssertionError('Absolute delegated deadline was extended')
                     absolute_elapsed=int(clock.monotonic()-absolute_start)
-                    assert absolute_elapsed>=120, 'Absolute limit was not measured with elapsed time'
+                    if absolute_elapsed < 120:
+                        raise AssertionError('Absolute limit was not measured with elapsed time')
                     absolute_done=True
                 elif clock.time()<absolute_state['absolute']-3:
-                    assert absolute_browser.api('/api/v1/me')[0]==200, 'Active short session ended before its bound'
+                    status, body, _ = absolute_browser.session_profile(absolute_cookie)
+                    if status != 200 or json.loads(body).get('id') != absolute_profile['id']:
+                        raise AssertionError('Captured short session was not active before its bound')
                     if clock.monotonic()-absolute_start>=70 and not absolute_refreshes:
                         status,renewed=public_refresh(absolute_browser,client,absolute_pair)
-                        assert status==200 and renewed['scope']=='c0:read', 'Short session refresh failed'
-                        assert renewed['refresh_token']!=absolute_pair['refresh_token'], 'Short refresh did not rotate'
+                        if status != 200 or renewed['scope'] != 'c0:read':
+                            raise AssertionError('Short session refresh failed')
+                        if renewed['refresh_token'] == absolute_pair['refresh_token']:
+                            raise AssertionError('Short refresh did not rotate')
                         absolute_pair=renewed;absolute_refreshes+=1
             clock.sleep(min(20,max(1,330-(clock.monotonic()-started))))
-        assert absolute_refreshes==1, 'Active short session refresh was not exercised'
+        if absolute_refreshes != 1:
+            raise AssertionError('Active short session refresh was not exercised')
         assert verify_profile(browser,profile)==expected_profile, 'Renewal changed profile identity'
         after=snapshot_fn(module_id,browser)
         assert after['id']==initial['id'] and after['absolute']==initial['absolute'], 'Renewal changed native authority or its absolute bound'
@@ -155,17 +171,27 @@ def run(module_id, *, browser_factory=Browser, snapshot_fn=native_snapshot, sdk_
         assert fresh_profile['id']==profile['id'], 'Fresh login changed account identity'
         assert verify_profile(fresh,fresh_profile)==expected_profile, 'Reconnect changed profile identity'
         assert public_refresh(fresh,client,renewed)[0]==400, 'Fresh login revived old delegation'
-        status,_,_=fresh.api('/api/v1/oauth/clients/'+client['client_id'],
-            {'enabled':False,'expected_revision':client['revision']},'PUT',fresh_profile['csrf_token'])
-        assert status==200, 'Renewal fixture client cleanup failed'
-        assert fresh.api('/auth/logout',{},'POST',fresh_profile['csrf_token'])[0]==200, 'Renewal fixture local cleanup failed'
-        return {'elapsed_seconds':int(clock.monotonic()-started),'browser_reads':reads,
-            'native_access_renewals':1,'native_refresh_rotated':int(after['refresh_fingerprint']!=initial['refresh_fingerprint']),
-            'public_refresh_rotations':2,'idle_elapsed_seconds':idle_elapsed,
-            'absolute_elapsed_seconds':absolute_elapsed,'absolute_bound_preserved':1,
-            'logout_and_reconnect':1,'client_disabled':1}
     finally:
-        if policy_changed:configure_fn(policy)
+        try:
+            if policy_changed:
+                configure_fn(policy)
+        finally:
+            if fresh_profile is None:
+                fresh = browser_factory(origin)
+                fresh_profile = fresh.login('c0owner', personas['password'])
+            if fresh_profile['id'] != profile['id']:
+                raise AssertionError('Renewal cleanup login changed account identity')
+            status, _, _ = fresh.api('/api/v1/oauth/clients/' + client['client_id'],
+                {'enabled': False, 'expected_revision': client['revision']}, 'PUT', fresh_profile['csrf_token'])
+            if status != 200:
+                raise AssertionError('Renewal fixture client cleanup failed')
+            if fresh.api('/auth/logout', {}, 'POST', fresh_profile['csrf_token'])[0] != 200:
+                raise AssertionError('Renewal fixture local cleanup failed')
+    return {'elapsed_seconds':int(clock.monotonic()-started),'browser_reads':reads,
+        'native_access_renewals':1,'native_refresh_rotated':int(after['refresh_fingerprint']!=initial['refresh_fingerprint']),
+        'public_refresh_rotations':2,'idle_elapsed_seconds':idle_elapsed,
+        'absolute_elapsed_seconds':absolute_elapsed,'absolute_bound_preserved':1,
+        'logout_and_reconnect':1,'client_disabled':1}
 
 
 if __name__=='__main__':

@@ -124,10 +124,12 @@ def snapshot(module_id):
 def index_complete(module_id):
     # A minimum vector count is not completion: earlier role fixtures add
     # sources/pages, and each batch prepares only two new Wiki revisions.
+    # Match the worker's source selection; staged replacements are still private.
     query = """SELECT EXISTS(SELECT 1 FROM c0_embedding_profiles WHERE active)
         AND NOT EXISTS(SELECT 1 FROM c0_chunks c JOIN c0_documents d ON d.id=c.document_id
         JOIN c0_source_versions v ON v.id=d.version_id JOIN c0_sources s ON s.id=v.source_id
-        WHERE NOT s.deleted AND NOT EXISTS(SELECT 1 FROM c0_embeddings e JOIN c0_embedding_profiles p
+        WHERE s.current_version_id=v.id AND v.state='ready' AND NOT s.deleted
+        AND NOT EXISTS(SELECT 1 FROM c0_embeddings e JOIN c0_embedding_profiles p
         ON p.id=e.profile_id WHERE p.active AND e.generation=p.generation AND e.source_chunk_id=c.id))
         AND NOT EXISTS(SELECT 1 FROM c0_wiki_pages p JOIN c0_wiki_revisions r
         ON r.page_id=p.id AND r.number=p.revision WHERE NOT p.deleted AND
