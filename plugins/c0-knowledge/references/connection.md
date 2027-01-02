@@ -10,7 +10,19 @@ The instance URL and registered app ID are in `instance.md`. Check that the user
 
 Reader membership and read consent support research. Edits need effective Editor access in the selected space, approved write scope and explicit write consent. Admin permission is separate. Ask the appropriate administrator when a grant is missing; never change grants as part of setup.
 
-Access tokens renew within configured session bounds. Defaults are one hour idle and eight hours absolute; provider policy or revocation can end authority sooner. A long idle interval or absolute expiry can legitimately require reconnecting. Tool refresh is not proof of a fresh authenticated read.
+Access tokens are short-lived. Interactive connections can renew access
+within their grant and sign-in session limits, including configured idle and
+absolute deadlines. Provider policy or revocation can end access sooner. If the
+grant or session expires, reconnect. Verify access with an authenticated read.
+
+When you explicitly authorize **Allow background access**, the app can renew
+access under a separate grant. Qualifying use resets the inactivity timer.
+Review the inactivity period shown on the consent page for this connection.
+It has no fixed end date while qualifying use continues and access remains
+authorized. It ends after that period without activity or when access is revoked.
+
+To end a selected connection, open **Account → Connected applications** in C0,
+find that connection and choose **Disconnect**.
 
 If ChatGPT asks for access while the user is already signed in to C0, choose **Reconnect** for the affected C0 app and review the consent page. **Allow background access** is selected when the connection supports it. Turn it off for a session-only connection. Follow **Continue to background sign-in** if shown, then choose **Authorize**. Ask the user to sign in only when the identity provider shows a sign-in page.
 

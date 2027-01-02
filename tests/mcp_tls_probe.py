@@ -634,7 +634,8 @@ async def check(value):
                     'wiki_pages_update':(False,True,True,False),
                     'objects_create':(False,False,False,False),
                     'objects_delete':(False,True,False,False),
-                    'sources_ingest_text':(False,False,True,False),
+                    'sources_ingest_text':(False,True,True,False),
+                    'automatic_sources_save':(False,True,True,True),
                     'knowledge_search':(True,False,True,True),
                     'oauth_clients_configure':(False,True,False,False),
                     'jobs_enqueue':(False,True,True,True)}

@@ -2,6 +2,7 @@
 import base64
 from io import BytesIO
 import json
+import re
 from uuid import uuid4
 import zipfile
 import pytest
@@ -43,6 +44,36 @@ def test_project_archives_are_deterministic_bound_and_contained(format):
         assert extension['onboardingSkill'] in payload and len(extension['interface']['shortDescription'])<=30
         assert len([p for p in payload if p.endswith('/SKILL.md')])==1
         assert json.loads(payload['.app.json'])['apps']['c0']['id']=='asdk_app_fixture'
+
+
+@pytest.mark.parametrize('format', ['skill', 'plugin'])
+def test_project_scheduler_handoff_uses_separate_rehearsal_and_destination_bindings(format):
+    origin = 'https://knowledge.example.test/mcp'
+    bindings = {}
+    for name in ('Disposable rehearsal', 'Intended destination'):
+        stored, topics = fixture(name)
+        package = project_package(origin, stored, topics, format=format, connection='asdk_app_fixture')
+        payload = files(package)
+        root = '' if format == 'skill' else f"skills/{package['name']}/"
+        assert b'(references/project-scheduler.md)' in payload[root + 'SKILL.md']
+        binding_text = payload[root + 'references/project-binding.md'].decode()
+        binding = json.loads(binding_text.split('```json\n', 1)[1].split('\n```', 1)[0])
+        assert binding['name'] == name
+        assert binding['project_id'] == binding['space_id'] == stored['data']['manifest']['project_id']
+        bindings[name] = binding
+        if name == 'Intended destination':
+            guide = payload[root + 'references/project-scheduler.md'].decode().lower()
+
+    assert bindings['Disposable rehearsal']['project_id'] != bindings['Intended destination']['project_id']
+    steps = re.split(r'^\d+\. ', guide, flags=re.M)
+    rehearsal = next(step for step in steps if 'disposable project' in step)
+    assert re.search(r'(?:generate|build).*separate package.*authorized disposable project', rehearsal, re.S)
+    assert all(term in rehearsal for term in ('space id', 'project id', 'manifest version', 'daily', 'weekly', 'prompts'))
+    installation = next(step for step in steps if 'create exactly one daily' in step)
+    assert re.search(r'destination project.*(?:recheck|verify).*space id.*project id.*manifest version',
+        installation, re.S)
+    assert re.search(r'(?:skill and prompts.*destination package|destination package.*skill and prompts)',
+        installation, re.S)
 
 
 def test_restored_project_uuid_on_another_instance_has_an_independent_skill_identity():

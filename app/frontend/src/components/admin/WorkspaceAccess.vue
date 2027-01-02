@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useMutation } from '@pinia/colada'
 import {
@@ -22,7 +22,7 @@ import ErrorNotice from '../ErrorNotice.vue'
 interface Person {
   id: string
   username: string
-  full_name?: string
+  display_name: string | null
   role: string | null
   is_owner: boolean
   blocked: boolean
@@ -34,8 +34,12 @@ interface Application {
   client_name: string
   client_id: string
   metadata_url?: string
+  callback?: string
   scopes: string[]
   status: string
+  approved?: boolean
+  allowed_scopes?: string[]
+  self_service_allowed?: boolean
   permissions?: Record<string, boolean>
 }
 interface Review {
@@ -48,7 +52,7 @@ interface Review {
     client_name: string
     client_id: string
     redirect_uris: string[]
-    scope_ceiling?: string[]
+    scope_ceiling: string[] | null
   }
   client: {
     client_id: string
@@ -59,25 +63,31 @@ interface Review {
     review_required: boolean
   } | null
 }
+const approvalScopes = ['c0:read', 'c0:write', 'c0:admin']
 const { t } = useI18n(),
   offset = ref(0),
   selected = ref<Person>(),
   role = ref('reader'),
-  reviewed = ref<{ id: string; value: Review }>(),
+  reviewed = ref<{
+    id: string
+    accountId: string
+    value: Review
+    directoryState: string
+  }>(),
   scopes = ref<Record<string, boolean>>({}),
   confirmation = ref<{
     id: string
     kind: 'request' | 'connection'
     name: string
   }>()
-const { data, error, isPending, refetch } = useResource(
+const { data, error, isLoading, isPending, refetch } = useResource(
   () => `access:${offset.value}`,
   async () => {
-    const result = await request<{ accounts: Person[]; has_more: boolean }>(
-      `access/workspace?offset=${offset.value}`,
-      {},
-      false,
-    )
+    const result = await request<{
+      accounts: Person[]
+      has_more: boolean
+      discovery_enabled?: boolean
+    }>(`access/workspace?offset=${offset.value}`, {}, false)
     return {
       ...result,
       accounts: await Promise.all(
@@ -102,7 +112,132 @@ const { data, error, isPending, refetch } = useResource(
   },
 )
 const draft = useDraftGuard([selected, reviewed, confirmation])
-const notice = ref('')
+const view = useDraftGuard()
+const directoryGuard = useDraftGuard([offset, data, isLoading])
+const showUnchangedApproval = ref(false)
+function approvalDirectoryState(
+  accountId: string,
+  id: string,
+  clientId?: string,
+) {
+  const directory = data.value
+  const account = directory?.accounts.find((person) => person.id === accountId)
+  const application = account?.applications.find(
+    (item) => item.id === id && item.kind === 'request',
+  )
+  if (!directory || !account?.role || account.blocked || !application)
+    return undefined
+
+  // Compare only approval-relevant fields from this page, ignoring activity timestamps.
+  const connections = clientId
+    ? directory.accounts
+        .flatMap((person) => person.applications)
+        .filter(
+          (item) => item.kind === 'connection' && item.client_id === clientId,
+        )
+        .map(({ id, status, scopes }) => ({
+          id,
+          status,
+          scopes: [...scopes].sort(),
+        }))
+        .sort((left, right) => left.id.localeCompare(right.id))
+    : []
+  return JSON.stringify([
+    offset.value,
+    directory.discovery_enabled,
+    account.role,
+    account.access_revision,
+    application.metadata_url,
+    application.callback,
+    application.status,
+    application.approved,
+    application.self_service_allowed,
+    [...application.scopes].sort(),
+    application.allowed_scopes?.slice().sort(),
+    connections,
+  ])
+}
+const reviewDirectoryCurrent = computed(() => {
+  const review = reviewed.value
+  return (
+    !!review &&
+    review.directoryState ===
+      approvalDirectoryState(
+        review.accountId,
+        review.id,
+        review.value.client?.client_id,
+      )
+  )
+})
+watch(
+  [offset, data, isLoading],
+  ([page, directory], [previousPage]) => {
+    showUnchangedApproval.value = false
+    if (page !== previousPage || (directory && !reviewDirectoryCurrent.value))
+      reviewed.value = undefined
+  },
+  { flush: 'sync' },
+)
+function withinCeiling(review: Review, scope: string) {
+  return review.descriptor.scope_ceiling?.includes(scope) ?? true
+}
+const allowedScopes = computed(() =>
+  approvalScopes.filter((scope) => scopes.value[scope]).sort(),
+)
+const compatibleRequestedScopes = computed(() => {
+  const review = reviewed.value?.value
+  return review
+    ? review.request.scopes.filter((scope) => withinCeiling(review, scope))
+    : []
+})
+const callbackCompatible = computed(() => {
+  const review = reviewed.value?.value
+  if (!review) return false
+  const { callback } = review.request
+  const registered = review.descriptor.redirect_uris
+  if (registered.includes(callback)) return true
+
+  // The stored callback is validated. Preserve its exact host and path when
+  // matching a registered portless HTTP loopback callback.
+  if (!callback.startsWith('http://')) return false
+  const portless = callback.replace(
+    /^(http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])):[0-9]+(?=\/|$)/i,
+    '$1',
+  )
+  return registered.includes(portless)
+})
+const technicalReviewReason = computed(() => {
+  const review = reviewed.value?.value
+  if (!review?.client) return null
+  if (
+    review.client.allowed_scopes.some((scope) => !withinCeiling(review, scope))
+  )
+    return 'admin.approvalCeilingChanged'
+  if (!review.client.enabled) return 'admin.approvalClientDisabled'
+  return null
+})
+const unchangedApproval = computed(() => {
+  const review = reviewed.value?.value
+  if (!review?.client) return false
+  const { client } = review
+  return (
+    client.enabled &&
+    !client.review_required &&
+    client.metadata_digest === review.metadata_digest &&
+    client.allowed_scopes.length === allowedScopes.value.length &&
+    client.allowed_scopes.every((scope) => allowedScopes.value.includes(scope))
+  )
+})
+const approvalFeedback = computed(() => {
+  if (technicalReviewReason.value) return technicalReviewReason.value
+  if (!callbackCompatible.value) return 'admin.approvalCallbackChanged'
+  if (!compatibleRequestedScopes.value.length)
+    return 'admin.approvalNoCompatiblePermissions'
+  if (!allowedScopes.value.length) return 'admin.approvalSelectPermission'
+  if (reviewed.value?.value.client && !unchangedApproval.value)
+    return 'admin.approvalChangeHelp'
+  return null
+})
 function permissionNames(values: string[]) {
   const names = values.map(
     (scope) =>
@@ -121,6 +256,7 @@ const mutation = useMutation({
     method: string
     data?: object
   }) => {
+    const active = view.current()
     const current = draft.current()
     await request(
       operation.path,
@@ -132,31 +268,57 @@ const mutation = useMutation({
       reviewed.value = undefined
       confirmation.value = undefined
     }
-    await refetch()
+    if (active()) await refetch()
   },
 })
 const preview = useMutation({
-  mutation: async (id: string) => {
-    const current = draft.start()
+  mutation: async ({ id, accountId }: { id: string; accountId: string }) => {
+    if (
+      isLoading.value ||
+      mutation.isLoading.value ||
+      !approvalDirectoryState(accountId, id)
+    )
+      return
+    showUnchangedApproval.value = false
+    const currentDraft = draft.start()
+    const currentDirectory = directoryGuard.current()
+    const current = () => currentDraft() && currentDirectory()
     const value = await request<Review>(
       `access/requests/${id}/preview`,
       { method: 'POST' },
       false,
+    ).catch((error: unknown) => {
+      if (current()) throw error
+    })
+    if (!value || !current()) return
+    const directoryState = approvalDirectoryState(
+      accountId,
+      id,
+      value.client?.client_id,
     )
-    if (!current()) return
+    if (!directoryState) return
     scopes.value = Object.fromEntries(
-      ['c0:read', 'c0:write', 'c0:admin'].map((scope) => [
+      approvalScopes.map((scope) => [
         scope,
         !!value.client?.allowed_scopes.includes(scope) ||
           (scope === 'c0:read' &&
             value.request.scopes.includes(scope) &&
-            (!value.descriptor.scope_ceiling ||
-              value.descriptor.scope_ceiling.includes(scope))),
+            withinCeiling(value, scope)),
       ]),
     )
-    reviewed.value = { id, value }
+    reviewed.value = { id, accountId, value, directoryState }
   },
 })
+const approvalDisabled = computed(
+  () =>
+    mutation.isLoading.value ||
+    isLoading.value ||
+    !reviewDirectoryCurrent.value ||
+    !callbackCompatible.value ||
+    !!technicalReviewReason.value ||
+    !compatibleRequestedScopes.value.length ||
+    !allowedScopes.value.length,
+)
 function edit(person: Person) {
   selected.value = person
   role.value = person.blocked ? 'blocked' : person.role || 'none'
@@ -182,20 +344,11 @@ function saveRole() {
 }
 function approve() {
   const review = reviewed.value
-  if (!review || mutation.isLoading.value) return
-  const allowed = Object.keys(scopes.value)
-    .filter((key) => scopes.value[key])
-    .sort()
+  if (!review || approvalDisabled.value) return
   const client = review.value.client
-  if (
-    client?.enabled &&
-    !client.review_required &&
-    client.metadata_digest === review.value.metadata_digest &&
-    JSON.stringify([...client.allowed_scopes].sort()) ===
-      JSON.stringify(allowed)
-  ) {
+  if (unchangedApproval.value) {
     reviewed.value = undefined
-    notice.value = t('admin.unchangedApproval')
+    showUnchangedApproval.value = true
     return
   }
   mutation.mutate({
@@ -203,16 +356,18 @@ function approve() {
     method: 'POST',
     data: {
       metadata_digest: review.value.metadata_digest,
-      allowed_scopes: allowed,
-      client_id: review.value.client?.client_id || null,
-      expected_revision: review.value.client?.revision || null,
+      allowed_scopes: allowedScopes.value,
+      client_id: client?.client_id ?? null,
+      expected_revision: client?.revision ?? null,
     },
   })
 }
 </script>
 <template>
   <div class="space-y-5">
-    <p v-if="notice" role="status">{{ notice }}</p>
+    <p v-if="showUnchangedApproval" role="status">
+      {{ t('admin.unchangedApproval') }}
+    </p>
     <NeButton kind="secondary" @click="refetch()">{{
       t('common.reload')
     }}</NeButton
@@ -232,8 +387,11 @@ function approve() {
             ><NeTableRow :data-account-id="person.id"
               ><NeTableCell :data-label="t('common.name')"
                 >{{ person.username }}
-                <p v-if="person.full_name" class="text-sm text-text-secondary">
-                  {{ person.full_name }}
+                <p
+                  v-if="person.display_name"
+                  class="text-sm text-text-secondary"
+                >
+                  {{ person.display_name }}
                 </p></NeTableCell
               ><NeTableCell :data-label="t('admin.role')">{{
                 person.is_owner
@@ -306,9 +464,16 @@ function approve() {
                       kind="secondary"
                       :loading="preview.isLoading.value"
                       :disabled="
-                        preview.isLoading.value || mutation.isLoading.value
+                        isLoading ||
+                        preview.isLoading.value ||
+                        mutation.isLoading.value
                       "
-                      @click="preview.mutate(application.id)"
+                      @click="
+                        preview.mutate({
+                          id: application.id,
+                          accountId: person.id,
+                        })
+                      "
                       >{{ t('admin.approve') }}</NeButton
                     ><NeButton
                       kind="tertiary"
@@ -392,13 +557,13 @@ function approve() {
       :cancel-label="t('common.cancel')"
       :close-aria-label="t('common.close')"
       :primary-button-loading="mutation.isLoading.value"
-      :primary-button-disabled="mutation.isLoading.value"
+      :primary-button-disabled="approvalDisabled"
       @close="reviewed = undefined"
       @primary-click="approve"
       ><div v-if="reviewed" class="space-y-4">
         <ErrorNotice
-          v-if="mutation.error.value"
-          :error="mutation.error.value"
+          v-if="mutation.error.value || error"
+          :error="mutation.error.value || error"
         />
         <p>{{ reviewed.value.descriptor.client_name }}</p>
         <p class="break-all">{{ reviewed.value.descriptor.client_id }}</p>
@@ -415,7 +580,7 @@ function approve() {
           </li>
         </ul>
         <NeCheckbox
-          v-for="scope in ['c0:read', 'c0:write', 'c0:admin']"
+          v-for="scope in approvalScopes"
           :key="scope"
           v-model="scopes[scope]"
           :label="
@@ -423,13 +588,17 @@ function approve() {
           "
           :disabled="
             mutation.isLoading.value ||
-            (!reviewed.value.request.scopes.includes(scope) &&
-              !reviewed.value.client?.allowed_scopes.includes(scope)) ||
-            (!!reviewed.value.descriptor.scope_ceiling &&
-              !reviewed.value.descriptor.scope_ceiling.includes(scope))
+            !callbackCompatible ||
+            !!technicalReviewReason ||
+            reviewed.value.client?.allowed_scopes.includes(scope) ||
+            !compatibleRequestedScopes.includes(scope)
           "
-        /></div
-    ></NeModal>
+        />
+        <p class="empty:sr-only" role="status">
+          {{ approvalFeedback ? t(approvalFeedback) : '' }}
+        </p>
+      </div></NeModal
+    >
     <NeModal
       :visible="!!confirmation"
       :title="

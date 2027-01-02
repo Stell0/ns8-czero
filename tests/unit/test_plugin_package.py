@@ -1,14 +1,24 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 """The offline handoff must bind one instance, preserve bytes and never overwrite."""
+from concurrent.futures import ThreadPoolExecutor
+import ctypes
 import hashlib
+from io import BytesIO
 import json
+import os
 from pathlib import Path
+import re
 import runpy
 import shutil
+import struct
 import subprocess
+import sys
+from threading import Barrier
 import zipfile
 
 import pytest
+
+from czero_app.agent_packages import mcp_url, package_name, plugin_payload, zip_bytes
 
 ROOT = Path(__file__).parents[2]
 PACKAGE = runpy.run_path(str(ROOT / 'scripts/package-chatgpt-plugin.py'))
@@ -21,7 +31,16 @@ def build(output, **kwargs):
 
 
 def files(directory):
-    return {str(p.relative_to(directory)): p.read_bytes() for p in directory.rglob('*') if p.is_file()}
+    return {p.relative_to(directory).as_posix(): p.read_bytes() for p in directory.rglob('*') if p.is_file()}
+
+
+def assert_package_checksums(directory):
+    generated = files(directory)
+    assert 'plugin.zip' in generated
+    checksums = [line.split('  ', 1) for line in generated.pop('SHA256SUMS').decode().splitlines()]
+    assert sorted(path for _, path in checksums) == sorted(generated)
+    for digest, path in checksums:
+        assert hashlib.sha256(generated[path]).hexdigest() == digest
 
 
 def test_reproducible_archive_binding_checksums_and_web_dependencies(tmp_path):
@@ -39,9 +58,7 @@ def test_reproducible_archive_binding_checksums_and_web_dependencies(tmp_path):
     assert payload == {n.removeprefix(prefix):v for n,v in files(a).items() if n.startswith(prefix)}
     assert 'plugin.json' in payload and '.app.json' in payload
     assert not any(n.startswith(('plugins/','.agents/')) for n in payload)
-    for line in (a/'SHA256SUMS').read_text().splitlines():
-        digest, path = line.split('  ',1)
-        assert hashlib.sha256((a/path).read_bytes()).hexdigest() == digest
+    assert_package_checksums(a)
     manifest = json.loads(payload['plugin.json'])
     extension = manifest['extensions']['com.openai']
     base = a/'plugins/acme-knowledge'
@@ -64,6 +81,59 @@ def test_reproducible_archive_binding_checksums_and_web_dependencies(tmp_path):
     market = json.loads((a/'.agents/plugins/marketplace.json').read_text())
     assert a.joinpath(market['plugins'][0]['source']['path']).resolve() == base
     assert DOCS['check']([str(p.relative_to(a)) for p in a.rglob('*.md')], root=a) > 0
+
+
+@pytest.mark.parametrize('defect', ['missing-archive-entry', 'missing-archive-and-entry', 'missing-manifest', 'duplicate', 'empty', 'wrong-digest'])
+def test_package_checksum_assertion_rejects_incomplete_or_invalid_manifest(tmp_path, defect):
+    output = tmp_path / 'handoff'
+    build(output)
+    assert_package_checksums(output)
+
+    checksums = output / 'SHA256SUMS'
+    entries = checksums.read_text().splitlines(keepends=True)
+    archive_entry = next(line for line in entries if line.endswith('  plugin.zip\n'))
+    manifest_entry = next(line for line in entries if line.endswith('  plugins/acme-knowledge/plugin.json\n'))
+    if defect in ('missing-archive-entry', 'missing-archive-and-entry'):
+        entries.remove(archive_entry)
+        if defect == 'missing-archive-and-entry':
+            (output / 'plugin.zip').unlink()
+    elif defect == 'missing-manifest':
+        entries.remove(manifest_entry)
+    elif defect == 'duplicate':
+        entries.append(archive_entry)
+    elif defect == 'empty':
+        entries.clear()
+    else:
+        entries[entries.index(archive_entry)] = '0' * 64 + '  plugin.zip\n'
+
+    checksums.write_text(''.join(entries))
+    with pytest.raises(AssertionError):
+        assert_package_checksums(output)
+
+
+@pytest.mark.parametrize('host,slug', [
+    pytest.param('c0.example.test', 'c0-example-test', id='ordinary'),
+    pytest.param('docs-eu.example.test', 'docs-eu-example-test', id='single-hyphen'),
+    pytest.param('docs--eu.example.test', 'docs-eu-example-test', id='double-hyphen'),
+    pytest.param('xn--bcher-kva.example.test', 'xn-bcher-kva-example-test', id='ascii-idn'),
+    pytest.param('a' * 28 + '--bc.example.test', 'a' * 28 + '-bc', id='double-hyphen-in-truncated-slug'),
+    pytest.param('a' * 30 + '--b.example.test', 'a' * 30, id='truncated-trailing-hyphens'),
+])
+def test_hostname_package_identity_is_valid_and_instance_bound(host, slug):
+    url = f'https://{host}/mcp'
+    app_id = 'asdk_app_fixture'
+    assert mcp_url(url) == url
+    expected = f'c0-knowledge-{slug}-{hashlib.sha256(host.encode()).hexdigest()[:8]}'
+    name = package_name(url)
+    archive = zip_bytes(plugin_payload(url, app_id, name))
+    # Keep historical valid names byte-for-byte, using the same inputs so
+    # unrelated template edits do not change the identity comparison.
+    assert archive == zip_bytes(plugin_payload(url, app_id, expected))
+    with zipfile.ZipFile(BytesIO(archive)) as package:
+        manifest = json.loads(package.read('plugin.json'))
+        assert manifest['name'] == name == expected
+        assert json.loads(package.read('.app.json')) == {'apps': {'c0': {'id': app_id, 'required': True}}}
+        assert f'Canonical MCP URL: `{url}`'.encode() in package.read('references/instance.md')
 
 
 def test_distinct_instance_never_reuses_other_binding(tmp_path):
@@ -115,6 +185,111 @@ def test_existing_output_is_never_touched(tmp_path, kind):
     assert output.exists() or output.is_symlink()
 
 
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux inotify observes how the handoff first appears')
+def test_cli_exposes_complete_handoff_in_one_publication_event(tmp_path):
+    output = tmp_path / 'handoff'
+    libc = ctypes.CDLL(None, use_errno=True)
+    created, moved_to = 0x100, 0x80
+    events_of_interest = created | moved_to
+    fd = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+    assert fd >= 0
+    try:
+        assert libc.inotify_add_watch(fd, os.fsencode(tmp_path), events_of_interest) >= 0
+        result = subprocess.run(
+            [sys.executable, '-B', str(ROOT / 'scripts/package-chatgpt-plugin.py'),
+             '--mcp-url', 'https://knowledge.example.test/mcp', '--chatgpt-app-id', 'asdk_app_fixture',
+             '--name', 'acme-knowledge', '--output', str(output)],
+            text=True, capture_output=True, check=True, timeout=15,
+        )
+        events = os.read(fd, 65536)
+    finally:
+        os.close(fd)
+
+    header = struct.Struct('iIII')
+    appearances = []
+    offset = 0
+    while offset < len(events):
+        _, mask, _, size = header.unpack_from(events, offset)
+        offset += header.size
+        name = events[offset:offset + size].partition(b'\0')[0]
+        offset += size
+        if name == os.fsencode(output.name):
+            appearances.append(mask & events_of_interest)
+
+    assert {path.name for path in output.iterdir()} == {
+        '.agents', 'plugins', 'INSTALL.md', 'plugin.zip', 'SHA256SUMS',
+    }
+    assert_package_checksums(output)
+    assert json.loads(result.stdout)['archive_sha256'] == hashlib.sha256((output / 'plugin.zip').read_bytes()).hexdigest()
+    assert list(tmp_path.iterdir()) == [output]
+    assert appearances == [moved_to]
+
+
+def after_staged_checksums(monkeypatch, action):
+    write_text = Path.write_text
+
+    def write(path, *args, **kwargs):
+        count = write_text(path, *args, **kwargs)
+        if path.name == 'SHA256SUMS':
+            action()
+        return count
+
+    monkeypatch.setattr(Path, 'write_text', write)
+
+
+def test_competing_handoff_builders_leave_one_complete_winner(tmp_path, monkeypatch):
+    output = tmp_path / 'handoff'
+    ready = Barrier(2, timeout=10)
+    after_staged_checksums(monkeypatch, ready.wait)
+
+    winners = []
+    failures = []
+    with ThreadPoolExecutor(max_workers=2) as builders:
+        pending = [builders.submit(build, output, name=name) for name in ('first-fixture', 'second-fixture')]
+        for future in pending:
+            try:
+                winners.append(future.result(timeout=15))
+            except FileExistsError as error:
+                failures.append(error)
+
+    assert len(failures) == 1
+    winner, = winners
+    with zipfile.ZipFile(output / 'plugin.zip') as archive:
+        assert json.loads(archive.read('plugin.json'))['name'] == winner['name']
+    assert [path.name for path in (output / 'plugins').iterdir()] == [winner['name']]
+    assert_package_checksums(output)
+    assert list(tmp_path.iterdir()) == [output]
+
+
+def test_empty_handoff_destination_created_during_staging_is_never_replaced(tmp_path, monkeypatch):
+    output = tmp_path / 'handoff'
+    reserved = []
+
+    def reserve_destination():
+        output.mkdir()
+        reserved.append(output.stat().st_ino)
+
+    after_staged_checksums(monkeypatch, reserve_destination)
+    with pytest.raises(FileExistsError):
+        build(output)
+    assert reserved == [output.stat().st_ino]
+    assert not list(output.iterdir())
+    assert list(tmp_path.iterdir()) == [output]
+
+
+def test_handoff_failure_after_staging_leaves_no_final_directory(tmp_path, monkeypatch):
+    output = tmp_path / 'handoff'
+
+    def fail_before_publication():
+        assert not output.exists()
+        raise OSError('fixture interrupted before publication')
+
+    after_staged_checksums(monkeypatch, fail_before_publication)
+    with pytest.raises(OSError, match='interrupted before publication'):
+        build(output)
+    assert not list(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize('failure', ['missing','symlink'])
 def test_unsafe_template_preflight_has_no_partial_output(tmp_path, failure):
     template=tmp_path/'template';shutil.copytree(ROOT/'plugins/c0-knowledge',template)
@@ -145,6 +320,49 @@ def test_model_input_is_only_generated_skills_and_references(tmp_path):
     (root/'plugin.json').unlink()
     (root/'plugin.json').symlink_to(ROOT/'plugins/c0-knowledge/plugin.json')
     with pytest.raises(ValueError): loader(root)
+
+
+def test_packaged_consolidation_explains_current_and_superseded_replay(tmp_path):
+    output = tmp_path / 'handoff'
+    build(output)
+    with zipfile.ZipFile(output / 'plugin.zip') as archive:
+        guide = archive.read('references/maintenance.md').decode()
+
+    consolidation = ' '.join(guide.split('## Consolidation\n', 1)[1].split('\n## ', 1)[0].split()).lower()
+    assert re.search(r'unchanged retry.*(?:same|original) key', consolidation)
+    assert re.search(r'(?:whole|complete) result.*(?:revisions|members).*current', consolidation)
+    assert re.search(r'superseded.*`content_superseded` \(410\)', consolidation)
+    assert re.search(r'read.*reconcile.*current members.*(?:before|decid).*writ', consolidation)
+
+
+def test_packaged_connection_guide_distinguishes_renewal_lifetimes(tmp_path):
+    output = tmp_path / 'handoff'
+    build(output)
+    with zipfile.ZipFile(output / 'plugin.zip') as archive:
+        guide = archive.read('references/connection.md').decode()
+    labels = json.loads((ROOT / 'app/frontend/src/locales/en.json').read_text())
+    paragraphs = [' '.join(p.split()) for p in guide.split('\n\n')]
+
+    interactive = next((p.lower() for p in paragraphs if 'interactive connections' in p.lower()), '')
+    assert 'access tokens are short-lived' in interactive
+    assert re.search(r'renew.*(?:session|grant).*(?:idle|inactivity).*absolute', interactive)
+
+    background = next((p for p in paragraphs if 'no fixed end date' in p), '')
+    assert f"**{labels['consent']['background']}**" in background
+    assert re.search(r'explicitly (?:authorize|consent)|separate consent', background, re.I)
+    assert re.search(r'qualifying use.*(?:resets|renews).*inactivity', background, re.I)
+    assert 'inactivity period shown on the consent page' in background
+    assert 'while qualifying use continues' in background and 'access remains authorized' in background
+    consent_help = labels['consent']['backgroundHelp']
+    assert '{days}' in consent_help
+    assert 'no fixed end date' in consent_help
+    end_condition = consent_help.split('{days} days ', 1)[1].rstrip('.')
+    assert end_condition in background
+    assert not re.search(r'\b\d+[-\s]+(?:days?|weeks?|months?)\b', background)
+
+    disconnect = next((p for p in paragraphs if f"**{labels['account']['disconnect']}**" in p), '')
+    assert labels['account']['connections'] in disconnect
+    assert re.search(r'(?:chosen|selected|that) connection', disconnect, re.I)
 
 
 def test_standalone_memory_skill_is_deterministic_and_instance_specific():

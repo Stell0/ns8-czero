@@ -86,16 +86,31 @@ def test_selective_context_guidance_and_stable_workflow_identity(live,browser,ro
         expect(consolidate).to_contain_text('superseded result returns content_superseded (410)')
 
 
-def test_stale_session_keeps_public_connection_and_skill_available(live,browser):
+def test_stale_session_on_localhost_keeps_public_mcp_without_skill_download(live,browser):
     browser.context.clear_cookies()
-    browser.context.add_cookies([{'name':'c0_session','value':'x'*43,'url':live.origin,'secure':True}])
-    browser.goto(live.origin+'/agents')
-    expect(browser.get_by_role('heading',name='Use with AI',exact=True)).to_be_visible()
-    browser.get_by_text('ChatGPT',exact=True).click()
-    expect(browser.get_by_role('textbox',name='MCP server URL',exact=True)).to_have_value(live.origin+'/mcp')
-    expect(browser.get_by_role('link',name='Download skill',exact=True)).to_be_visible()
-    expect(browser.get_by_role('button',name='Download ChatGPT plugin',exact=True)).to_have_count(0)
-    expect(browser.locator('details[data-workflow]')).to_have_count(0)
+    browser.context.add_cookies([
+        {'name': 'c0_session', 'value': 'x' * 43, 'url': live.origin, 'secure': True},
+    ])
+    with browser.expect_response(live.origin + '/api/v1/me') as profile:
+        browser.goto(live.origin + '/agents')
+    assert profile.value.request.method == 'GET'
+    assert profile.value.status == 401
+    assert profile.value.json() == {'detail': 'invalid_session'}
+
+    main = browser.get_by_role('main')
+    expect(main.get_by_role('heading', name='Use with AI', exact=True)).to_be_visible()
+    chatgpt = main.get_by_role('radio', name='ChatGPT', exact=True)
+    expect(chatgpt).to_be_visible()
+    chatgpt.press('Space')
+    expect(chatgpt).to_be_checked()
+    expect(main.get_by_role('textbox', name='MCP server URL', exact=True)).to_have_value(live.origin + '/mcp')
+    expect(main.get_by_role('textbox', name='First question', exact=True)).to_be_visible()
+    expect(main.get_by_role('link', name='Sign in', exact=True)).to_have_attribute('href', '/auth/sign-in?return_to=agents')
+    # The localhost port is usable for MCP. Skill archives require a canonical DNS origin.
+    expect(main.get_by_role('link', name='Download skill', exact=True)).to_have_count(0)
+    expect(main.get_by_role('button', name='Download ChatGPT plugin', exact=True)).to_have_count(0)
+    expect(main.get_by_text('Advanced setup and workflows', exact=True)).to_have_count(0)
+    expect(main.locator('details[data-workflow]')).to_have_count(0)
 
 
 def test_compiler_prompts_follow_selected_space_languages_and_clipboard_fallback(live,browser):

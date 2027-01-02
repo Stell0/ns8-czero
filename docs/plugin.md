@@ -40,7 +40,7 @@ python3 scripts/package-chatgpt-plugin.py \
   --output /tmp/acme-knowledge-package
 ```
 
-Replace the example URL/app ID/name. The output location must not exist and its parent must exist. The script never overwrites a package, modifies your ChatGPT account, creates a repository or publishes anything. The URL and app ID are configuration, not proof of their association; verify that association in ChatGPT before installation.
+Replace the example URL/app ID/name. Choose a new output path under an existing directory. The completed handoff appears in a single rename that preserves any existing destination. Use a filesystem that supports atomic directory rename with no replacement on Linux, macOS or Windows. Generation is local to your checkout. The URL and app ID are configuration, not proof of their association; verify that association in ChatGPT before installation.
 
 Output contains the portable plugin, its skills/references/license, a marketplace tree, `plugin.zip`, `SHA256SUMS` and `INSTALL.md`. The ZIP contains one plugin with `plugin.json` at its root; the separate directory tree contains the marketplace for GitHub import. Identical inputs/source produce identical archive bytes. Check the checksums before distributing. An operator may keep their generated host/app mapping in a private repository; do not submit another deployment's identity or credentials to this public repository.
 

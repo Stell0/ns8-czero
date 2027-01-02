@@ -3,10 +3,14 @@
 from copy import deepcopy
 import importlib.util
 from pathlib import Path
+import re
 
 import pytest
 
-from czero_app.tool_guidance import annotations_for
+from czero_app.annotations import StructuredResult
+from czero_app.retrieval import CompactSearchResult, SearchResult
+from czero_app.sources import IngestTextRequest
+from czero_app.tool_guidance import annotations_for, description_for
 
 spec = importlib.util.spec_from_file_location('tool_contract', Path(__file__).parents[1] / 'tool_contract.py')
 contract = importlib.util.module_from_spec(spec)
@@ -46,6 +50,62 @@ def test_validation_changes_cannot_hide_behind_documentation(change):
     elif change == 'reference': changed['properties']['value']['$ref'] = '#/$defs/Other'
     elif change == 'extra': changed['additionalProperties'] = True
     assert contract.schema_hash(original) != contract.schema_hash(changed)
+
+
+@pytest.mark.parametrize('model', [SearchResult, StructuredResult, CompactSearchResult])
+@pytest.mark.parametrize('change', ['title', 'description', 'revision_type'])
+def test_public_search_passage_contract_preserves_structure(model, change):
+    schema = model.model_json_schema()
+    compact = model is CompactSearchResult
+
+    def check(value):
+        if compact:
+            return contract.assert_search_passage_contract(value, compact=True)
+        return contract.legacy_search_output(value)
+
+    expected = check(schema)
+    edited = deepcopy(schema)
+    passage = edited['$defs']['CompactSearchPassage' if compact else 'SearchPassage']
+    if change == 'revision_type':
+        assert passage['properties']['revision']['type'] == 'integer'
+        passage['properties']['revision']['type'] = 'string'
+        with pytest.raises(AssertionError, match='SearchPassage schema changed'):
+            check(edited)
+    else:
+        passage[change] = 'Supporting evidence metadata'
+        assert check(edited) == expected
+
+
+@pytest.mark.parametrize('name,destructive,replay,open_world', [
+    ('objects_create', False, False, False),
+    ('wiki_pages_create', False, True, False),
+    ('sources_ingest_text', True, True, False),
+    ('automatic_sources_save', True, True, True),
+])
+def test_create_and_replace_operations_advertise_consequential_updates(name, destructive, replay, open_world):
+    assert annotations_for({'name': name, 'read_only': False}) == {
+        'readOnlyHint': False, 'destructiveHint': destructive,
+        'idempotentHint': replay, 'openWorldHint': open_world,
+    }
+
+
+@pytest.mark.parametrize('name,requirements', [
+    ('sources_ingest_text', (r'existing[- ]source|prior (?:version|evidence)',
+        r'replac|supersed', r'after extraction|when (?:ready|published)|on publication', r'unpublished replacement')),
+    ('automatic_sources_save', (r'replac', r'configur', r'cancel',
+        r'discard.*staged', r'queued', r'active|running')),
+])
+def test_replacement_guidance_explains_the_effects_of_an_update(name, requirements):
+    description = description_for(name, '').lower()
+    if name == 'sources_ingest_text':
+        fields = IngestTextRequest.model_json_schema()['properties']
+        assert re.search(r'replacement version.*publication.*supersedes', fields['source_id']['description'])
+        assert 'current expected_revision' in fields['source_id']['description']
+        assert 'Omit to create a new source' in fields['source_id']['description']
+        assert 'staging a replacement' in fields['expected_revision']['description']
+        assert fields['source_id']['default'] is fields['expected_revision']['default'] is None
+    for requirement in requirements:
+        assert re.search(requirement, description), description
 
 
 def test_unreviewed_tools_keep_conservative_hints_and_fresh_metadata():

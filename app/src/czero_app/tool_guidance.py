@@ -13,7 +13,7 @@ DESCRIPTIONS = {
     'space_automation_run': 'Claim a due external research or chat-only report for 15 minutes. Use the latest generation (initially 0), unique owner, both current revisions and a fresh replay key per step. Finish with returned generation and current cited chunk IDs only. Never store report text. Use compilation_run_claim for Wiki.',
     'knowledge_search_compact': 'Search source and Wiki evidence. Pass query and space_id inside options. Source citation.body is original evidence. An omitted excerpt is its exact Unicode code-point slice [start_offset - citation.start_offset : end_offset - citation.start_offset]. Read supporting_passages too. Cite a complete original directly; follow up on missing context and Wiki hits. mode=text with rerank=off avoids optional inference.',
     'automatic_sources_list': 'List native source definitions in the explicitly selected space. Private Google connections and folder selection use the owning Editor’s browser. Definitions configure collection; their documents remain normal source evidence.',
-    'automatic_sources_save': 'Create or revise a public GitHub or website source definition with current Editor/c0:write, expected revision and replay key. enabled=true explicitly grants background collection for this selection and space under your current editing authority. Saving replaces the complete configuration; read it before editing. Browser logout does not stop it; pause revokes it.',
+    'automatic_sources_save': 'Create or revise a public GitHub or website source definition with current Editor/c0:write, expected revision and replay key. enabled=true explicitly grants background collection for this selection and space under your current editing authority. Editing replaces the complete configuration, discards staged replacements, cancels queued, pending or running collection, and clears cursors. Read the definition before editing. Browser logout does not stop it; pause revokes it.',
     'automatic_sources_command': 'Run a public source, or pause or remove a selected-space definition with current Editor/c0:write, expected revision and replay key. A personal Drive source can run only from its owner’s browser or its enabled worker. Running requires enabled background authority. Removal retains collected documents. Read status after uncertain responses.',
     'automatic_sources_preview': 'Fetch one bounded public-source preview with selected-space Editor/c0:write. No definitions, source content or schedules are saved. A sample is not exhaustive coverage.',
     'automatic_source_runs_list': 'Inspect current native collection and extraction run status in the selected space. Pending or partial work is not successful completion.',
@@ -111,7 +111,7 @@ DESCRIPTIONS = {
     'sources_list': 'Find source metadata in the selected space, including archives only when requested. To inspect evidence, list the chosen source’s versions, then read its extracted document/chunks.',
     'sources_get': 'Read one source’s metadata and current revision by source_id. This is not its extracted body or extraction readiness; use source_versions_list for current and staged versions and processing state.',
     'source_versions_list': 'List current source content with extraction/job state; only current Editors/Admins with write scope also see bounded staging. queued or failed is not ready evidence. A ready version_id selects documents_get; original-file presence is independent of retained extracted text.',
-    'sources_ingest_text': 'Save selected sanitized plain text/Markdown with provenance and a required replay key (131072 UTF-8 bytes maximum). This queues extraction, not a ready citation. Poll versions, then read document/chunks/citations. Binary files require multipart REST upload, not this tool.',
+    'sources_ingest_text': 'Save selected sanitized plain text/Markdown with provenance and a required replay key (131072 UTF-8 bytes maximum). For an existing source, supply its current revision and preserve its title and provenance unless they need updating. A new stage can displace an unpublished replacement and prevent its extraction from publishing. Prior published evidence can be superseded on publication after extraction. An unchanged retry with the same key returns the original submission state while the version is retained. If the retry returns content_superseded (410), read current state and reconcile before submitting a changed request with a new key. Poll versions for readiness, then read document/chunks/citations. Binary files require multipart REST upload.',
     'source_versions_retry': 'Retry extraction of a retained failed source version at its current expected_generation. Inspect failure and original availability first. It queues work and has no replay key; verify state before retrying an uncertain request.',
     'sources_archive': 'Archive a source at its current expected revision, retaining its current published evidence. No replay key is accepted. Confirm the intended source and read current state before this consequential change.',
     'documents_get': 'Read the complete retained extracted document selected by version_id from source_versions_list, not by document_id. Extraction must be ready. The returned document id selects document_chunks_list.',
@@ -193,7 +193,7 @@ REPLAY_SAFE = frozenset({'automatic_sources_save', 'automatic_sources_command',
     'wiki_pages_update', 'wiki_pages_upsert',
 })
 
-DESTRUCTIVE = frozenset({'space_automation_update','space_automation_run','automatic_sources_command',
+DESTRUCTIVE = frozenset({'space_automation_update','space_automation_run','automatic_sources_save','automatic_sources_command',
     'cross_space_ref_delete',
     'compilation_policy_set', 'compilation_propose', 'compilation_run_claim', 'compilation_run_checkpoint',
     'compilation_apply', 'compilation_verify',
@@ -207,7 +207,7 @@ DESTRUCTIVE = frozenset({'space_automation_update','space_automation_run','autom
     'entity_references_remove', 'entity_relations_update', 'jobs_enqueue',
     'knowledge_annotations_update', 'knowledge_bundle_apply', 'oauth_clients_configure',
     'object_relations_delete', 'objects_batch', 'objects_delete', 'objects_update',
-    'schedules_create', 'schedules_update', 'sources_archive', 'space_access_set', 'space_grants_set',
+    'schedules_create', 'schedules_update', 'sources_archive', 'sources_ingest_text', 'space_access_set', 'space_grants_set',
     'wiki_pages_archive', 'wiki_pages_update', 'wiki_pages_upsert',
 })
 
