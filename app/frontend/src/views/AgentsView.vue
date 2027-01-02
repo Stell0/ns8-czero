@@ -1,21 +1,42 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import { useMutation } from '@pinia/colada'
 import {
   NeButton,
   NeLink,
   NeRadioSelection,
+  NeSkeleton,
   NeTextInput,
   NeTextArea,
 } from '@nethesis/vue-components'
 import { useSession } from '../stores/session'
 import { useDraftGuard } from '../composables/draft'
-import { ApiError, request, localURL } from '../api/client'
+import { ApiError, request, localURL, StaleResponse } from '../api/client'
 import { useResource } from '../api/queries'
 import ResourceState from '../components/ResourceState.vue'
 import ErrorNotice from '../components/ErrorNotice.vue'
 const session = useSession()
+const route = useRoute()
+const signIn = computed(() => {
+  const selected = route.query.space_id
+  const target =
+    selected === undefined
+      ? 'agents'
+      : 'agents?' +
+        new URLSearchParams({
+          space_id: typeof selected === 'string' ? selected : '',
+        })
+  return localURL('auth/sign-in?return_to=' + encodeURIComponent(target))
+})
+const spaceErrorKey = computed(() => {
+  const error = session.error
+  if (!(error instanceof ApiError)) return null
+  if (error.code === 'space_unavailable') return 'errors.spaceDenied'
+  if (error.code === 'invalid_space_request') return 'errors.invalid'
+  return null
+})
 const { t } = useI18n(),
   appId = ref('')
 const assistants = [
@@ -50,7 +71,7 @@ const provider = computed(() =>
   assistants.find(({ id }) => id === assistant.value),
 )
 const advanced = ref(false)
-const { data, error, isPending } = useResource(
+const { data, error, isPending, isLoading } = useResource(
   () => 'agent-connection',
   () =>
     request<{
@@ -61,17 +82,56 @@ const { data, error, isPending } = useResource(
   () => true,
   true,
 )
-const firstQuestion = computed(() =>
-  t('agents.setup.firstQuestion', {
-    url: data.value?.mcp_url || '',
-    space: session.space
-      ? t('agents.setup.useSpace', {
-          name: session.space.name,
-          id: session.space.id,
-        })
-      : t('agents.setup.chooseSpace'),
-  }),
+const advertisedConnection = computed(() => {
+  const value = data.value
+  const url = value?.mcp_url
+  if (
+    value?.available !== true ||
+    typeof url !== 'string' ||
+    !/^https:\/\/[^/?#@\\\s]+\/mcp$/.test(url) ||
+    !URL.canParse(url)
+  )
+    return null
+  return { url, name: value.name }
+})
+// A cached advertisement identifies the context query while discovery refreshes.
+const connection = computed(() =>
+  isLoading.value ? null : advertisedConnection.value,
 )
+const packageAvailable = computed(() => {
+  const url = connection.value?.url
+  if (!url) return false
+
+  // Instance packages require a canonical HTTPS DNS hostname on port 443.
+  const host = new URL(url).hostname
+  return (
+    (url === `https://${host}/mcp` || url === `https://${host}:443/mcp`) &&
+    host.length <= 253 &&
+    host.includes('.') &&
+    /[a-z]/.test(host.slice(host.lastIndexOf('.') + 1)) &&
+    host
+      .split('.')
+      .every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+  )
+})
+const firstQuestion = computed(() => {
+  if (!connection.value) return ''
+  return t(
+    packageAvailable.value
+      ? 'agents.setup.firstQuestion'
+      : 'agents.setup.firstQuestionConnection',
+    {
+      url: connection.value.url,
+      space:
+        session.ready && session.space
+          ? t('agents.setup.useSpace', {
+              name: session.space.name,
+              id: session.space.id,
+            })
+          : t('agents.setup.chooseSpace'),
+    },
+  )
+})
 interface Workflow {
   id: string
   title: string
@@ -107,21 +167,34 @@ const compilerAvailable = computed(() =>
     operationNames.value.has(name),
   ),
 )
+const compilerView = useDraftGuard()
 const compilerContext = useResource(
-  () => 'compiler-prompt-context',
+  () => `compiler-prompt-context:${advertisedConnection.value?.url ?? ''}`,
   async () => {
+    const { space, account } = session
+    const url = connection.value?.url
+    const current = compilerView.current()
+    const operations = operationNames.value
+    if (!space) throw new ApiError(403, 'space_unavailable')
+    if (!url) throw new StaleResponse()
+    function checkConnection() {
+      if (!current() || advertisedConnection.value?.url !== url)
+        throw new StaleResponse()
+    }
     const policy = await request<{
       space_id: string
       revision: number
       data: { enabled: boolean; timezone: string; publication_mode: string }
     }>('compilation/policy')
-    if (policy.space_id !== session.space?.id) throw new ApiError(409)
+    checkConnection()
+    if (policy.space_id !== space.id) throw new ApiError(409)
     let project = null
     const legacy =
-      !session.space.shared &&
-      (!operationNames.value.has('space_automation_get') ||
+      !space.shared &&
+      (!operations.has('space_automation_get') ||
         (await request<{ legacy: boolean }>('space/automation')).legacy)
-    if (legacy && operationNames.value.has('project_get')) {
+    checkConnection()
+    if (legacy && operations.has('project_get')) {
       try {
         const stored = await request<{
           data: {
@@ -135,8 +208,8 @@ const compilerContext = useResource(
           }
         }>('project')
         if (
-          stored.data.manifest.space_id !== session.space.id ||
-          stored.data.manifest.project_id !== session.space.id
+          stored.data.manifest.space_id !== space.id ||
+          stored.data.manifest.project_id !== space.id
         )
           throw new ApiError(409)
         project = {
@@ -148,20 +221,36 @@ const compilerContext = useResource(
       }
     }
     return {
-      space_id: session.space.id,
-      account_id: session.account,
+      connection: url,
+      space_id: space.id,
+      account_id: account,
       policy_revision: policy.revision,
       policy: policy.data,
       project,
     }
   },
-  () => advanced.value && compilerAvailable.value,
+  () =>
+    advanced.value &&
+    !!connection.value &&
+    !capabilities.isLoading.value &&
+    compilerAvailable.value,
+)
+const compilerLoading = computed(
+  () =>
+    capabilities.isLoading.value ||
+    (compilerAvailable.value &&
+      (compilerContext.isPending.value || compilerContext.isLoading.value)),
 )
 const compilerTasks = computed(() => {
+  const url = connection.value?.url
+  const context = compilerContext.data.value
   if (
-    !compilerContext.data.value ||
-    compilerContext.data.value.space_id !== session.space?.id ||
-    compilerContext.data.value.account_id !== session.account
+    !url ||
+    !compilerAvailable.value ||
+    compilerLoading.value ||
+    context?.connection !== url ||
+    context.space_id !== session.space?.id ||
+    context.account_id !== session.account
   )
     return []
   const kinds = session.canWrite
@@ -208,7 +297,7 @@ const compilerTasks = computed(() => {
       'compilation_assessment_complete',
       'compilation_verify',
     ],
-    status: ['compilation_status_get'],
+    status: ['compilation_status_get', 'compilation_discovery_get'],
   }
   return kinds
     .filter((id) =>
@@ -220,11 +309,7 @@ const compilerTasks = computed(() => {
       body:
         t('agents.compiler.binding') +
         '\n' +
-        JSON.stringify(
-          { connection: data.value?.mcp_url, ...compilerContext.data.value },
-          null,
-          2,
-        ) +
+        JSON.stringify(context, null, 2) +
         '\n\n' +
         t(`agents.compiler.${id}`) +
         (id === 'chatgpt'
@@ -258,10 +343,14 @@ const tasks = computed(() => [
     })),
 ])
 function instructions(body: string) {
+  const space = session.space
+  const url = connection.value?.url
+  if (!session.ready || !space || !url) return ''
   return (
     t('agents.taskConnection', {
-      url: data.value?.mcp_url || '',
-      space: session.space?.id || '',
+      url,
+      name: space.name,
+      space: space.id,
     }) +
     '\n\n' +
     body +
@@ -276,24 +365,42 @@ watch(
     session.account,
     session.generation,
     assistant.value,
+    connection.value?.url,
+    compilerContext.isLoading.value,
   ],
   () => {
     copied.value = ''
   },
 )
-async function copy(body: string, target: string) {
+function copyText(target: string) {
+  if (target === 'url') return connection.value?.url
+  if (target === 'question') return firstQuestion.value
+  const task = tasks.value.find(({ id }) => id === target)
+  return task && instructions(task.body)
+}
+async function copy(target: string) {
+  const url = connection.value?.url
+  const body = copyText(target)
+  if (!url || !body) return
   copied.value = ''
   const current = draft.current()
   try {
     await navigator.clipboard.writeText(body)
-    if (current()) copied.value = target
+    if (current() && connection.value?.url === url && copyText(target) === body)
+      copied.value = target
   } catch {
     /* The read-only field remains selectable. */
   }
 }
-const draft = useDraftGuard([appId, assistant, advanced])
+const draft = useDraftGuard([
+  appId,
+  assistant,
+  advanced,
+  () => connection.value?.url,
+])
 const download = useMutation({
   mutation: async () => {
+    if (!session.ready || !packageAvailable.value) return
     const current = draft.current()
     const blob = await request<Blob>(
       '/agents/plugin.zip',
@@ -317,8 +424,19 @@ const download = useMutation({
 </script>
 <template>
   <div class="max-w-3xl space-y-6">
-    <ResourceState :error="error" :loading="isPending">
-      <template v-if="data?.available && data.mcp_url">
+    <p v-if="spaceErrorKey" role="alert">{{ t(spaceErrorKey) }}</p>
+    <ResourceState
+      v-else
+      :error="isLoading ? undefined : error"
+      :loading="isPending || isLoading"
+    >
+      <NeSkeleton
+        v-if="connection && session.loading"
+        class="h-24"
+        role="status"
+        :aria-label="t('agents.setup.checkingSession')"
+      />
+      <template v-else-if="connection">
         <NeRadioSelection
           v-model="assistant"
           :label="t('agents.setup.assistant')"
@@ -333,7 +451,11 @@ const download = useMutation({
           <li class="space-y-3">
             <h2 class="text-lg">{{ t('agents.setup.connect') }}</h2>
             <p>
-              {{ t(`agents.setup.${assistant}.connect`, { name: data.name }) }}
+              {{
+                t(`agents.setup.${assistant}.connect`, {
+                  name: connection.name,
+                })
+              }}
             </p>
             <NeLink
               :href="provider.url"
@@ -343,12 +465,12 @@ const download = useMutation({
               {{ t('agents.setup.open', { name: provider.label }) }}
             </NeLink>
             <NeTextInput
-              :model-value="data.mcp_url"
+              :model-value="connection.url"
               :label="t('agents.url')"
               readonly
             />
             <div class="flex flex-wrap items-center gap-3">
-              <NeButton kind="secondary" @click="copy(data.mcp_url, 'url')">
+              <NeButton kind="secondary" @click="copy('url')">
                 {{ t('agents.copyURL') }}
               </NeButton>
               <p role="status" class="text-sm">
@@ -359,10 +481,19 @@ const download = useMutation({
               {{ t('agents.setup.authorize') }}
             </p>
             <p class="text-sm text-text-secondary">
-              {{ t(`agents.setup.${assistant}.requirements`) }}
+              {{
+                t(
+                  assistant === 'chatgpt' && !packageAvailable
+                    ? 'agents.setup.chatgpt.connectionRequirements'
+                    : `agents.setup.${assistant}.requirements`,
+                )
+              }}
             </p>
           </li>
-          <li class="space-y-3 border-t border-default pt-4">
+          <li
+            v-if="packageAvailable"
+            class="space-y-3 border-t border-default pt-4"
+          >
             <h2 class="text-lg">{{ t('agents.setup.installSkill') }}</h2>
             <p>{{ t(`agents.setup.${assistant}.install`) }}</p>
             <div class="flex flex-wrap gap-x-4 gap-y-2">
@@ -381,7 +512,15 @@ const download = useMutation({
           </li>
           <li class="space-y-3 border-t border-default pt-4">
             <h2 class="text-lg">{{ t('agents.setup.try') }}</h2>
-            <p>{{ t('agents.setup.tryDescription') }}</p>
+            <p>
+              {{
+                t(
+                  packageAvailable
+                    ? 'agents.setup.tryDescription'
+                    : 'agents.setup.tryDescriptionConnection',
+                )
+              }}
+            </p>
             <NeTextArea
               :model-value="firstQuestion"
               :label="t('agents.setup.question')"
@@ -389,10 +528,7 @@ const download = useMutation({
               :rows="5"
             />
             <div class="flex flex-wrap items-center gap-3">
-              <NeButton
-                kind="secondary"
-                @click="copy(firstQuestion, 'question')"
-              >
+              <NeButton kind="secondary" @click="copy('question')">
                 {{ t('agents.setup.copyQuestion') }}
               </NeButton>
               <p role="status" class="text-sm">
@@ -409,11 +545,7 @@ const download = useMutation({
     <RouterLink v-if="session.ready" to="/account" class="text-link">
       {{ t('agents.setup.manage') }}
     </RouterLink>
-    <a
-      v-else
-      :href="localURL('auth/sign-in?return_to=agents')"
-      class="text-link"
-    >
+    <a v-else-if="!spaceErrorKey" :href="signIn" class="text-link">
       {{ t('account.signin') }}
     </a>
     <details
@@ -425,7 +557,7 @@ const download = useMutation({
       <summary>{{ t('agents.setup.advanced') }}</summary>
       <div v-if="advanced" class="mt-4 space-y-6">
         <form
-          v-if="assistant === 'chatgpt' && data?.available"
+          v-if="assistant === 'chatgpt' && packageAvailable"
           class="max-w-xl space-y-3"
           @submit.prevent="!download.isLoading.value && download.mutate()"
         >
@@ -481,21 +613,26 @@ const download = useMutation({
               </ol>
             </details>
           </section>
-          <section class="mt-4 space-y-4">
+          <section v-if="connection" class="mt-4 space-y-4">
             <h2 class="text-lg">{{ t('agents.tasks') }}</h2>
-            <p
+            <ResourceState
               v-if="
+                compilerLoading ||
+                (compilerAvailable && compilerContext.error.value)
+              "
+              :error="compilerLoading ? undefined : compilerContext.error.value"
+              :loading="compilerLoading"
+            />
+            <p
+              v-else-if="
                 !compilerAvailable ||
-                (session.canWrite && compilerTasks.length < 8)
+                (session.canWrite
+                  ? compilerTasks.length < 8
+                  : !compilerTasks.length)
               "
             >
               {{ t('agents.compiler.upgrade') }}
             </p>
-            <ResourceState
-              v-else
-              :error="compilerContext.error.value"
-              :loading="compilerContext.isPending.value"
-            />
             <details
               v-for="task in tasks"
               :key="task.id"
@@ -510,10 +647,7 @@ const download = useMutation({
                   :label="t('agents.instructions')"
                   :rows="8"
                 />
-                <NeButton
-                  kind="secondary"
-                  @click="copy(instructions(task.body), task.id)"
-                >
+                <NeButton kind="secondary" @click="copy(task.id)">
                   {{ t('agents.copy') }}
                 </NeButton>
                 <p role="status" class="text-sm">

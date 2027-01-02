@@ -16,6 +16,21 @@ ONE_SCHEMA = frozenset({'items', 'additionalProperties', 'unevaluatedProperties'
 MANY_SCHEMAS = frozenset({'allOf', 'anyOf', 'oneOf', 'prefixItems'})
 
 
+SEARCH_PASSAGE_PROPERTIES = {
+    'id': {'type': 'string', 'format': 'uuid'},
+    'kind': {'type': 'string', 'enum': ['chunk', 'wiki_revision']},
+    'resource_id': {'type': 'string', 'format': 'uuid'},
+    'revision': {'type': 'integer'},
+    'title': {'type': 'string'},
+    'content_hash': {'type': 'string'},
+    'excerpt': {'type': 'string'},
+    'start_offset': {'type': 'integer'},
+    'end_offset': {'type': 'integer'},
+    'citation': {'anyOf': [{'$ref': '#/$defs/CitationView'}, {'type': 'null'}]},
+    'wiki': {'anyOf': [{'$ref': '#/$defs/WikiCitation'}, {'type': 'null'}]},
+}
+
+
 def structural_schema(schema):
     if not isinstance(schema, dict):
         return deepcopy(schema)
@@ -41,8 +56,22 @@ def schema_hash(schema):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def assert_search_passage_contract(schema, *, compact=False):
+    """Freeze the supporting passage independently of the primary hit schema."""
+    name = 'CompactSearchPassage' if compact else 'SearchPassage'
+    properties = SEARCH_PASSAGE_PROPERTIES.copy()
+    required = list(properties)
+    if compact:
+        required.remove('excerpt')
+        properties['excerpt'] = {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}
+    expected = {'type': 'object', 'required': required, 'properties': properties}
+    if structural_schema(schema['$defs'][name]) != expected:
+        raise AssertionError(f'{name} schema changed')
+
+
 def legacy_search_output(schema):
-    """Validate the one additive field before comparing frozen authority schemas."""
+    """Validate additive search fields before comparing historical schemas."""
+    assert_search_passage_contract(schema)
     projected = deepcopy(schema)
     assert 'lexical_strategy' not in projected.get('required', [])
     assert 'lexical_ranker_version' not in projected.get('required', [])
@@ -58,15 +87,7 @@ def legacy_search_output(schema):
         assert 'supporting_passages' not in hit.get('required',[])
         support=hit['properties'].pop('supporting_passages')
         assert structural_schema(support)=={'type':'array','maxItems':1,'items':{'$ref':'#/$defs/SearchPassage'}}
-    passage=definitions.pop('SearchPassage')
-    assert set(passage['required'])=={'id','kind','resource_id','revision','title','content_hash',
-        'excerpt','start_offset','end_offset','citation','wiki'}
-    assert set(passage['properties'])==set(passage['required'])
-    for field in ('citation','wiki','excerpt','start_offset','end_offset'):
-        hit=definitions.get('SearchHit',definitions.get('StructuredHit'))
-        # Structured primary offsets are nullable for non-evidence records.
-        if field not in ('start_offset','end_offset') or 'SearchHit' in definitions:
-            assert structural_schema(passage['properties'][field])==structural_schema(hit['properties'][field])
+    definitions.pop('SearchPassage')
     return projected
 
 

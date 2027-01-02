@@ -115,8 +115,11 @@ Use the selected-space prompts on Use with AI. The complete task prompt must car
 - Independent C0 run/task/source/target/report readback, observed usage, held
   contradictions, failures and recovery IDs. No raw chat, answer or benchmark labels.
 
-First test the complete daily and weekly prompts manually against an authorized
-disposable space. Discover the actual host's scheduling API/interface and durable
+First rehearse manually in an authorized disposable space. For project
+rehearsal, generate a package bound to the disposable project and use its own
+skill and complete daily and weekly prompts. Before installation, verify the
+destination project binding and use its own package, skill and prompts. Discover
+the actual host's scheduling API/interface and durable
 skill/connector/authentication capabilities. Inspect existing equivalent tasks;
 update the existing project daily/weekly host tasks rather than duplicating them.
 Only with explicit installation/activation authority create/update host tasks.

@@ -2,17 +2,48 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 """Build a private, per-instance web plugin source tree and reproducible archive."""
 import argparse
+import ctypes
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
-import shutil
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'app/src'))
 from czero_app.agent_packages import TEMPLATE, mcp_url, app_id, json_bytes, plugin_payload, zip_bytes
+
+
+def publish_directory(staging, output):
+    """Make the complete directory visible in one operation without replacing a destination."""
+    if os.name == 'nt':
+        os.rename(staging, output)  # On Windows rename fails if the destination exists.
+        return
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    source, target = os.fsencode(staging), os.fsencode(output)
+    if sys.platform == 'linux':
+        at_fdcwd, rename_noreplace = -100, 1
+        rename = getattr(libc, 'renameat2', None)
+        arguments = (at_fdcwd, source, at_fdcwd, target, rename_noreplace)
+        argument_types = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    elif sys.platform == 'darwin':
+        rename_excl = 4
+        rename = getattr(libc, 'renamex_np', None)
+        arguments = (source, target, rename_excl)
+        argument_types = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+    else:
+        rename = None
+    if rename is None:
+        raise OSError(errno.ENOTSUP, 'Atomic no-replace directory rename is unavailable', str(output))
+    rename.argtypes = argument_types
+    rename.restype = ctypes.c_int
+    if rename(*arguments) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(output))
 
 
 def build(url, connection, name, output, *, template=TEMPLATE, license_file=ROOT / 'LICENSE', starting_space=None, compact_search=False):
@@ -66,14 +97,13 @@ def build(url, connection, name, output, *, template=TEMPLATE, license_file=ROOT
         'actual web evidence for both routes; directory/ZIP validation or desktop '
         'execution alone does not establish web readiness. No public submission is performed.\n'
     ).encode()
-    # Preflight every input before creating output. Build in a private sibling;
-    # publish only to an exclusively-created destination, never merge directories.
     parent = output.parent
     if not parent.is_dir() or parent.is_symlink():
         raise ValueError('Choose an existing non-symlink output parent')
-    staging = Path(tempfile.mkdtemp(prefix='.c0-plugin-', dir=parent))
-    claimed = False
-    try:
+    # A private directory on the destination filesystem is cleaned even when publication fails.
+    with tempfile.TemporaryDirectory(prefix='.c0-plugin-', dir=parent) as scratch:
+        staging = Path(scratch) / 'handoff'
+        staging.mkdir(mode=0o700)
         for name_in_zip, content in sorted(payload.items()):
             destination = staging / name_in_zip
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -85,16 +115,7 @@ def build(url, connection, name, output, *, template=TEMPLATE, license_file=ROOT
         sums = {path: hashlib.sha256(content).hexdigest() for path, content in payload.items()}
         sums['plugin.zip'] = hashlib.sha256(archive.read_bytes()).hexdigest()
         (staging / 'SHA256SUMS').write_text(''.join(digest + '  ' + path + '\n' for path, digest in sorted(sums.items())))
-        output.mkdir(mode=0o700)  # Exclusive; a concurrent writer must win or fail.
-        claimed = True
-        for entry in staging.iterdir():
-            entry.rename(output / entry.name)
-    except BaseException:
-        if claimed:
-            shutil.rmtree(output)
-        raise
-    finally:
-        shutil.rmtree(staging)
+        publish_directory(staging, output)
     return {'name': manifest['name'], 'version': manifest['version'],
             'archive_sha256': sums['plugin.zip'], 'output': str(output)}
 

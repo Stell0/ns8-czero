@@ -73,7 +73,9 @@ def connection_reference(value):
 
 def package_name(url, prefix='c0-knowledge'):
     host = urlsplit(mcp_url(url)).hostname
-    return prefix + '-' + host.replace('.', '-')[:32].rstrip('-') + '-' + hashlib.sha256(host.encode()).hexdigest()[:8]
+    # Truncate before collapsing hyphens to preserve previously valid names.
+    slug = re.sub(r'-+', '-', host.replace('.', '-')[:32].rstrip('-'))
+    return prefix + '-' + slug + '-' + hashlib.sha256(host.encode()).hexdigest()[:8]
 
 
 def asset(template, path):

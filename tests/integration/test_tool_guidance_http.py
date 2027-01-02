@@ -33,6 +33,8 @@ def test_complete_m17_validation_and_authority_contract_is_preserved(application
     actual = [app.state.operations.definition(name) for name in sorted(app.state.operations._operations)]
     assert len(actual) == TOOL_COUNT
     assert {item['name'] for item in actual} - {item['name'] for item in frozen['operations']} == ADDITIVE_OPERATIONS
+    compact = next(item for item in actual if item['name'] == 'knowledge_search_compact')
+    contract.assert_search_passage_contract(compact['output_schema'], compact=True)
     original = [item for item in actual if item['name'] not in ADDITIVE_OPERATIONS]
     assert len(original)==75 and len(frozen['operations'])==77
     current=json.loads((Path(__file__).parents[1]/'fixtures/tool_guidance/latest_only_contract.json').read_text())
@@ -76,7 +78,8 @@ def test_all_sdk_wire_capability_and_openapi_hints_match_actual_behavior(transpo
             'wiki_pages_update': (False, True, True, False),
             'objects_create': (False, False, False, False),
             'objects_delete': (False, True, False, False),
-            'sources_ingest_text': (False, False, True, False),
+            'sources_ingest_text': (False, True, True, False),
+            'automatic_sources_save': (False, True, True, True),
             'knowledge_search': (True, False, True, True),
             'knowledge_search_compact': (True, False, True, True),
             'oauth_clients_configure': (False, True, False, False),
@@ -114,6 +117,7 @@ def test_all_sdk_wire_capability_and_openapi_hints_match_actual_behavior(transpo
                         assert hints[key] is rest_by_name[name]['annotations'][key], (method, path, key)
                     bound.add(name)
             assert {'get_profile', 'objects_delete'} <= bound
+            assert expected.keys() <= rest_by_name.keys()
             guidance=json.dumps(rest['guidance'])
             assert 'content_superseded (410)' in guidance
             assert 'preserve revision history' not in guidance

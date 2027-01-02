@@ -168,6 +168,8 @@ def test_account_pages_reach_every_persisted_account(application):
 
 @pytest.mark.parametrize('target,expected', [
     ('admin/advanced', '/admin/advanced'),
+    ('agents?space_id=22222222-2222-4222-8222-222222222222',
+     '/agents?space_id=22222222-2222-4222-8222-222222222222'),
     ('wiki/33333333-3333-4333-8333-333333333333?space_id=22222222-2222-4222-8222-222222222222&revision=3',
      '/wiki/33333333-3333-4333-8333-333333333333?space_id=22222222-2222-4222-8222-222222222222&revision=3'),
     ('sources/33333333-3333-4333-8333-333333333333?version=22222222-2222-4222-8222-222222222222',

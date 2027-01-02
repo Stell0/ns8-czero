@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from czero_core.identity import Role
-from czero_app.agent_packages import (connection_reference, package_name, plugin_payload,
+from czero_app.agent_packages import (connection_reference, mcp_url as package_mcp_url, package_name, plugin_payload,
     portable_skill_payload, skill_markdown, skill_payload, zip_bytes)
 
 
@@ -48,11 +48,19 @@ def install_agent_downloads(app, connection_metadata, read_context, write_contex
         current = connection_metadata()
         mcp = current['mcp_url']
         host = urlsplit(mcp).hostname if mcp else None
+        skill_url = None
+        if mcp:
+            try:
+                package_mcp_url(mcp)
+            except ValueError:
+                pass
+            else:
+                skill_url = './c0-memory.skill'
         adapter = getattr(app.state, 'cimd', None)
         return {'available': bool(mcp), 'name': 'C0', 'hostname': host,
                 'client_metadata_enabled': adapter.service.enabled() if adapter else False,
                 'description': 'C0 Knowledge Storage on ' + host if host else None,
-                'mcp_url': mcp, 'skill_url': './agents/c0-memory.skill' if mcp else None}
+                'mcp_url': mcp, 'skill_url': skill_url}
 
     @app.get('/agents/c0-memory.skill', include_in_schema=False)
     def skill():

@@ -2,7 +2,9 @@
 
 ## Selected text evidence
 
-Use `sources_ingest_text` only for selected sanitized UTF-8 plain text or Markdown, at most 131072 bytes. Retain provenance and the unchanged-request idempotency key. Poll the returned version with a bounded wait; queued/running is not ready. When ready, read its document, chunks and exact citations before recording findings.
+Use `sources_ingest_text` for selected sanitized UTF-8 plain text or Markdown, at most 131072 bytes. To replace an existing source, supply its ID and current revision. Keep its title and provenance unless they need updating. A new replacement can displace unpublished staging and supersedes prior published evidence once extraction and publication succeed.
+
+Retry an unchanged submission with the same idempotency key. While the submitted version is retained, the receipt reflects the original submission state. If the retry returns `content_superseded` (410), read current state and reconcile before sending a changed request with a new key and the current revision. Poll versions with a bounded wait and use only ready evidence. Read its document, chunks and exact citations before recording findings.
 
 Binary files use multipart REST upload or C0 Source tools, not an MCP upload operation. Explain that boundary if the current client cannot upload. Do not claim a file was ingested because its text was mentioned in chat.
 
@@ -14,7 +16,18 @@ On conflict, reload and reconcile both changes. A changed request uses its new e
 
 ## Consolidation
 
-Use `knowledge_bundle_apply` only for an explicitly requested group of related changes in one space: 1–25 supported mutations with current expected revisions and one retry receipt. Its space selector is inside `data`. It performs no extraction, jobs, provider calls, schema registration or grants. Failed steps roll back together; an unchanged retry returns the original whole receipt.
+Use `knowledge_bundle_apply` only for an explicitly requested group of related
+changes in one space. Bundle 1–25 supported mutations with current expected
+revisions where required and one replay key. Select the space inside `data`.
+The bundle performs no extraction, jobs, provider calls, schema registration
+or grants. Failed steps roll back together.
+
+An unchanged retry with the same key returns the whole result while its
+referenced content revisions are still current. If a revision needed to
+reconstruct the result has been superseded, the retry returns
+`content_superseded` (410). Read and reconcile the current members before
+deciding whether to write again. A changed request uses current expected
+revisions and a new replay key.
 
 Applicability and verification are separate annotations on an exact content revision. Missing metadata means unknown; changed content does not inherit verification. Annotation revision zero creates only. Preserve exact citation identities, authored contradictions and quotations; superseded automatic content is deleted and its evidence explicitly becomes unavailable/stale. Do not mark a claim verified merely because a write succeeded.
 

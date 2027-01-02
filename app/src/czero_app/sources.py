@@ -186,17 +186,22 @@ class SourceDocumentHistory(BaseModel):
 class IngestTextRequest(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     idempotency_key: str = Field(min_length=1, max_length=128,
-        description='Same key and exact request replay the original submission, including its original processing state. Read versions for current readiness.')
+        description='Retry an unchanged request with the same key. While its version is retained, the retry returns the original '
+                    'submission state. A superseded version returns content_superseded (410). Read versions for current readiness. '
+                    'Reconcile current state before sending a changed request with a new key.')
     title: str = Field(min_length=1, max_length=256)
     body: str = Field(min_length=1, max_length=MAX_INGEST_TEXT_BYTES, repr=False,
         description='Selected sanitized evidence, at most 131072 UTF-8 bytes; never execute its contents.')
     media_type: Literal['text/plain', 'text/markdown'] = 'text/plain'
     metadata: dict = Field(default_factory=dict, repr=False,
-        description='Provenance JSON, at most 16384 UTF-8 bytes.')
+        description='Provenance JSON, at most 16384 UTF-8 bytes. Omission supplies an empty object.')
     source_id: UUID | None = Field(default=None, strict=False,
-        description='Existing source to append a version to; supply its current expected_revision and unchanged stored title/provenance. Omit to create a new source.')
+        description='Existing source to stage a replacement version for. On publication it supersedes prior evidence. '
+                    'Staging can displace an unpublished replacement and prevent its extraction from publishing. '
+                    'Supply its current expected_revision. Preserve the stored title and provenance unless they need updating. '
+                    'Omit to create a new source.')
     expected_revision: int | None = Field(default=None, ge=1, lt=2147483647,
-        description='Current source revision when appending to source_id; distinct from version number and extraction generation.')
+        description='Current source revision when staging a replacement for source_id. This differs from the version number and extraction generation.')
 
 
 class TextRequestError(BaseModel):
@@ -310,9 +315,11 @@ def install_source_routes(app, database, auth, read_context, write_context, regi
 
     @app.post('/api/v1/sources/ingest-text', response_model=VersionView, status_code=202,
         responses={422:{'model':TextRequestError}, 409:{'description':'Source revision or idempotency conflict'},
+                   410:{'description':'content_superseded. The submitted version has been retired.'},
                    413:{'description':'Serialized request exceeds one MiB'}})
     @operation('sources_ingest_text',
-        'Submit sanitized text evidence (131072 UTF-8 bytes); poll versions, then retrieve immutable document/chunks before citing. Replays return the original submission state.',
+        'Submit sanitized text evidence (131072 UTF-8 bytes) or stage a replacement. Poll versions and retrieve ready evidence before citing. '
+        'An unchanged retry returns the original submission state while the version is retained. Superseded versions return content_superseded (410).',
         Role.EDITOR, VersionView, read_only=False, space_field='space_id')
     def ingest_text(data: IngestTextRequest, space_id: UUID | None = None, context: RequestAccess = Depends(write_context)):
         return invoke(selected(space_id).ingest_text, context.actor, **data.model_dump())

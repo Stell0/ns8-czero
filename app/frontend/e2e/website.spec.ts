@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Request } from '@playwright/test'
 
 test('signed-out administration offers a single sign-in action and an internal return', async ({
   page,
@@ -149,21 +149,54 @@ test('direct search links restore the field through reload and history', async (
   await expect(field).toHaveValue('updated terms')
 })
 
-test('reader navigation is local, read-only and keyboard accessible in both languages and themes', async ({
-  page,
-}) => {
-  await api(page)
-  const errors: string[] = [],
-    mutations: string[] = [],
-    external: string[] = []
-  page.on('pageerror', (error) => errors.push(error.message))
-  page.on('request', (request) => {
-    if (request.method() !== 'GET') mutations.push(request.url())
-    if (request.url().startsWith('https://')) external.push(request.url())
-  })
-  for (const language of ['en', 'it'])
-    for (const theme of ['light', 'dark'])
-      for (const width of [1440, 390]) {
+function isCrossOriginHttpRequest(resource: string, websiteOrigin: string) {
+  const url = new URL(resource)
+  return (
+    (url.protocol === 'http:' || url.protocol === 'https:') &&
+    url.origin !== websiteOrigin
+  )
+}
+
+test('classifies resource URLs relative to the website origin', () => {
+  const http = 'http://website.test:4173'
+  const https = 'https://website.test'
+  const cases = [
+    [`${http}/asset.js`, http, false],
+    [`${https}/asset.js`, https, false],
+    ['http://other.test:4173/asset.js', http, true],
+    ['http://website.test:4174/asset.js', http, true],
+    ['https://other.test/asset.js', https, true],
+    ['http://website.test/asset.js', https, true],
+    [`${https}/asset.js`, http, true],
+    [`blob:${https}/fixture`, https, false],
+    ['data:text/plain,fixture', https, false],
+  ] as const
+  for (const [resource, origin, external] of cases)
+    expect(isCrossOriginHttpRequest(resource, origin), resource).toBe(external)
+})
+
+for (const language of ['en', 'it'] as const)
+  for (const theme of ['light', 'dark'] as const)
+    for (const width of [1440, 390])
+      test(`reader navigation is local, read-only and keyboard accessible (${language}, ${theme}, ${width}px)`, async ({
+        page,
+        baseURL,
+      }) => {
+        await api(page)
+        const url = new URL(`/wiki/${article}?space_id=${shared}`, baseURL)
+        const errors: string[] = [],
+          mutations: string[] = [],
+          external: string[] = []
+        page.on('pageerror', (error) => errors.push(error.message))
+        page.on('request', (request) => {
+          if (request.method() !== 'GET') mutations.push(request.url())
+          if (isCrossOriginHttpRequest(request.url(), url.origin))
+            external.push(request.url())
+        })
+        await page.route(
+          (resource) => isCrossOriginHttpRequest(resource.href, url.origin),
+          (route) => route.abort(),
+        )
         await page.addInitScript(
           ({ language, theme }) => {
             localStorage.setItem('c0-language', language)
@@ -171,8 +204,11 @@ test('reader navigation is local, read-only and keyboard accessible in both lang
           },
           { language, theme },
         )
+        await page.emulateMedia({
+          colorScheme: theme === 'dark' ? 'light' : 'dark',
+        })
         await page.setViewportSize({ width, height: 1000 })
-        await page.goto(`/wiki/${article}?space_id=${shared}`)
+        await page.goto(url.href)
         await expect(
           page.getByRole('button', {
             name:
@@ -184,7 +220,13 @@ test('reader navigation is local, read-only and keyboard accessible in both lang
         ).toBeVisible({ timeout: 15000 })
         await expect(page.locator('article')).toContainText('Final checks.')
         await expect(page.locator('article script,article img')).toHaveCount(0)
-        await expect(page.locator('html')).toHaveAttribute('lang', language)
+        const root = page.locator('html')
+        await expect(root).toHaveAttribute('lang', language)
+        if (theme === 'dark') await expect(root).toContainClass('dark')
+        else await expect(root).not.toContainClass('dark')
+        await page.evaluate(async () => {
+          await document.fonts.ready
+        })
         if (process.env.CZERO_VISUAL_OUTPUT)
           await page.screenshot({
             path: `${process.env.CZERO_VISUAL_OUTPUT}/wiki-${language}-${theme}-${width}.png`,
@@ -203,11 +245,10 @@ test('reader navigation is local, read-only and keyboard accessible in both lang
             name: /Edit|Delete|Archive|Modifica|Elimina|Archivia/,
           }),
         ).toHaveCount(0)
-      }
-  expect(errors).toEqual([])
-  expect(mutations).toEqual([])
-  expect(external).toEqual([])
-})
+        expect(errors).toEqual([])
+        expect(mutations).toEqual([])
+        expect(external).toEqual([])
+      })
 
 for (const transient of [true, false])
   test(`wiki breadcrumbs retain resolved ancestors with ${transient ? 'temporary and missing' : 'missing'} parents`, async ({
@@ -654,32 +695,109 @@ test('late document response cannot restore content after switching spaces', asy
   page,
 }) => {
   await api(page)
-  let release!: () => void
-  const wait = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  await page.route(`**/api/v1/wiki/pages/${article}?**`, async (route) => {
-    await wait
-    await route.fulfill({
-      json: {
-        ...fixturePage,
-        content: {
-          body: 'OLD PRIVATE BODY',
-          title: 'Old private body',
-          number: 1,
+  const oldBody = 'OLD SHARED BODY'
+  const summary = {
+    ...fixturePage,
+    created_at: fixturePage.updated_at,
+    deleted: false,
+  }
+  const destination = {
+    ...summary,
+    id: '66666666-6666-4666-8666-666666666666',
+    slug: 'protected-home',
+    title: 'Protected home fixture',
+    space_id: privateSpace,
+  }
+  const releaseHome = Promise.withResolvers<void>()
+  await page.route(
+    (url) =>
+      url.pathname === '/api/v1/wiki/pages' &&
+      url.searchParams.get('space_id') === privateSpace,
+    async (route) => {
+      expect(route.request().method()).toBe('GET')
+      await releaseHome.promise
+      await route.fulfill({ json: { pages: [destination] } })
+    },
+  )
+
+  const releaseArticle = Promise.withResolvers<void>()
+  let oldRequest: Request | undefined
+  let terminalRequest: Request | undefined
+  const recordTerminal = (request: Request) => {
+    if (request === oldRequest) terminalRequest = request
+  }
+  page.on('requestfinished', recordTerminal)
+  page.on('requestfailed', recordTerminal)
+  await page.route(
+    (url) =>
+      url.pathname === `/api/v1/wiki/pages/${article}` &&
+      url.searchParams.get('space_id') === shared,
+    async (route) => {
+      const request = route.request()
+      expect(request.method()).toBe('GET')
+      oldRequest ??= request
+      await releaseArticle.promise
+      if (request.failure()) return
+      await route.fulfill({
+        json: {
+          ...summary,
+          space_id: shared,
+          content: {
+            id: '77777777-7777-4777-8777-777777777777',
+            page_id: article,
+            actor_id: '88888888-8888-4888-8888-888888888888',
+            content_hash: 'a'.repeat(64),
+            created_at: summary.created_at,
+            body: oldBody,
+            title: summary.title,
+            number: summary.revision,
+            metadata: {},
+          },
         },
-      },
-    })
-  })
-  await page.goto(`/wiki/${article}?space_id=${shared}`)
-  await expect(
-    page.getByRole('button', { name: 'Knowledge space Shared' }),
-  ).toBeVisible()
-  await page.getByRole('button', { name: 'Knowledge space Shared' }).click()
-  await page.getByRole('option', { name: 'Protected' }).click()
-  release()
-  await expect(page).toHaveURL(new RegExp(privateSpace))
-  await expect(page.getByText('OLD PRIVATE BODY')).toHaveCount(0)
+      })
+    },
+  )
+  try {
+    await page.goto(`/wiki/${article}?space_id=${shared}`)
+    await expect
+      .poll(() => oldRequest, { message: 'Intercept the Shared article GET' })
+      .toBeDefined()
+    const originalDocument = await page.evaluateHandle(() => document)
+    await page.getByRole('button', { name: 'Knowledge space Shared' }).click()
+    expect(
+      terminalRequest,
+      'The Shared article is still in flight',
+    ).toBeUndefined()
+    await page.getByRole('option', { name: 'Protected', exact: true }).click()
+    await expect(page).toHaveURL(`/?space_id=${privateSpace}`)
+    releaseArticle.resolve()
+    await expect
+      .poll(() => terminalRequest, {
+        message: 'The exact Shared article request completed or was cancelled',
+      })
+      .toBeDefined()
+    if (terminalRequest?.failure())
+      expect(terminalRequest.failure()?.errorText).toBe('net::ERR_ABORTED')
+    else expect((await terminalRequest?.response())?.status()).toBe(200)
+
+    releaseHome.resolve()
+    await expect(
+      page.getByRole('button', { name: 'Knowledge space Protected' }),
+    ).toBeVisible()
+    const main = page.getByRole('main')
+    await expect(
+      main.getByRole('link', { name: destination.title, exact: true }),
+    ).toBeVisible()
+    expect(
+      await originalDocument.evaluate((original) => original === document),
+    ).toBe(true)
+    await expect(main).not.toContainText(oldBody)
+  } finally {
+    releaseArticle.resolve()
+    releaseHome.resolve()
+    page.off('requestfinished', recordTerminal)
+    page.off('requestfailed', recordTerminal)
+  }
 })
 
 test('closing key creation discards a late one-time secret', async ({

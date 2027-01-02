@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Request } from '@playwright/test'
 import { api, shared, privateSpace } from './fixtures'
 const schema = {
   type: 'object',
@@ -308,41 +308,103 @@ for (const theme of ['light', 'dark'])
       page.getByText('Row 0', { exact: true }).first().first(),
     ).toBeVisible()
   })
-test('clears a table when switching to an inaccessible space', async ({
+test('clears Shared records when a Protected collection read is denied', async ({
   page,
 }) => {
   await api(page)
-  await page.route('**/api/v1/object-types/fixture_records', (route) =>
-    route.fulfill({ json: definition }),
+  const timestamp = '2026-01-01T12:00:00Z'
+  const collection = { ...definition, unique_fields: [], created_at: timestamp }
+  await page.route(
+    (url) =>
+      url.pathname === '/api/v1/object-types' &&
+      url.searchParams.get('space_id') === privateSpace &&
+      url.searchParams.get('populated_only') === 'true',
+    (route) => {
+      expect(route.request().method()).toBe('GET')
+      return route.fulfill({ json: { types: [collection] } })
+    },
   )
-  await page.route('**/api/v1/objects?**', (route) => {
-    const allowed =
-      new URL(route.request().url()).searchParams.get('space_id') === shared
-    return route.fulfill(
-      allowed
-        ? {
-            json: {
-              objects: [
-                {
-                  id: 'private-record',
-                  revision: 1,
-                  tags: [],
-                  data: { title: 'Original space only' },
-                },
-              ],
-            },
-          }
-        : { status: 403, json: { detail: 'permission_denied' } },
-    )
+  await page.route(`**/api/v1/object-types/${collection.name}`, (route) =>
+    route.fulfill({ json: collection }),
+  )
+  const releaseDenial = Promise.withResolvers<void>()
+  let deniedRequest: Request | undefined
+  await page.route('**/api/v1/objects?**', async (route) => {
+    const request = route.request()
+    const params = new URL(request.url()).searchParams
+    expect(request.method()).toBe('GET')
+    expect(params.get('type_name')).toBe(collection.name)
+    if (params.get('space_id') === privateSpace) {
+      deniedRequest ??= request
+      await releaseDenial.promise
+      return route.fulfill({ status: 403, json: { detail: 'forbidden' } })
+    }
+    expect(params.get('space_id')).toBe(shared)
+    return route.fulfill({
+      json: {
+        objects: [
+          {
+            id: '66666666-6666-4666-8666-666666666666',
+            type_name: collection.name,
+            revision: 1,
+            tags: [],
+            data: { title: 'Original space only' },
+            created_at: timestamp,
+            updated_at: timestamp,
+          },
+        ],
+      },
+    })
   })
-  await page.goto(`/tables/fixture_records?space_id=${shared}`)
-  await expect(
-    page.getByText('Original space only', { exact: true }).first(),
-  ).toBeVisible()
-  await page.goto(`/tables/fixture_records?space_id=${privateSpace}`)
-  await expect(
-    page.getByText('Original space only', { exact: true }),
-  ).toHaveCount(0)
+
+  const main = page.getByRole('main')
+  const sharedRow = main.getByText('Original space only', { exact: true })
+  const protectedTable = `/tables/${collection.name}?space_id=${privateSpace}`
+  const denial = main
+    .getByRole('alert')
+    .getByText('Sign in or choose a space you can access.', { exact: true })
+  try {
+    await page.goto(`/tables/${collection.name}?space_id=${shared}`)
+    await expect(sharedRow.filter({ visible: true }).first()).toBeVisible()
+    const originalDocument = await page.evaluateHandle(() => document)
+
+    await page.getByRole('button', { name: 'Knowledge space Shared' }).click()
+    await page.getByRole('option', { name: 'Protected', exact: true }).click()
+    await expect(page).toHaveURL(`/?space_id=${privateSpace}`)
+    await expect(
+      page.getByRole('button', { name: 'Knowledge space Protected' }),
+    ).toBeVisible()
+    const link = main.getByRole('link', { name: collection.label, exact: true })
+    await expect(link).toHaveAttribute('href', protectedTable)
+    await expect(sharedRow).toHaveCount(0)
+    await link.click()
+
+    await expect(page).toHaveURL(protectedTable)
+    await expect
+      .poll(() => deniedRequest, {
+        message: 'Intercept the Protected records GET',
+      })
+      .toBeDefined()
+    await expect(main.getByLabel('Loading…', { exact: true })).toBeVisible()
+    await expect(denial).toHaveCount(0)
+    await expect(sharedRow).toHaveCount(0)
+
+    const reply = page.waitForResponse(
+      (response) => response.request() === deniedRequest,
+    )
+    releaseDenial.resolve()
+    const response = await reply
+    expect(response.status()).toBe(403)
+    expect(await response.finished()).toBeNull()
+    await expect(denial).toBeVisible()
+    await expect(page).toHaveURL(protectedTable)
+    await expect(sharedRow).toHaveCount(0)
+    expect(
+      await originalDocument.evaluate((original) => original === document),
+    ).toBe(true)
+  } finally {
+    releaseDenial.resolve()
+  }
 })
 
 test('can return from an empty final collection page', async ({ page }) => {
