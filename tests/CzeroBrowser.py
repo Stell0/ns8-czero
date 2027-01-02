@@ -27,6 +27,7 @@ class CzeroBrowser:
             "grant": [{"role": "owner", "on": "*"}],
         })
         previous_level = builtin.set_log_level("NONE")
+        login_completed = False
         try:
             with tempfile.TemporaryDirectory(prefix="czero-browser-") as directory:
                 payload = Path(directory) / "user.json"
@@ -49,12 +50,18 @@ class CzeroBrowser:
             browser.fill_text('text="Password"', password)
             builtin.run_keyword("Browser.Click", 'button >> text="Log in"')
             builtin.run_keyword("Browser.Wait For Elements State", 'h2 >> text="Cluster status"', "visible", "timeout=30s")
+            login_completed = True
         except Exception as error:
             # Underlying fill failures can include the typed value in call logs.
             raise AssertionError("Disposable browser login failed (" + type(error).__name__ + ")") from None
         finally:
-            ssh.execute_command("rm -f /tmp/czero-browser-user.json", return_stdout=False)
-            builtin.set_log_level(previous_level)
+            try:
+                ssh.execute_command("rm -f /tmp/czero-browser-user.json", return_stdout=False)
+            except Exception:
+                if login_completed:
+                    raise AssertionError("Disposable browser login cleanup failed") from None
+            finally:
+                builtin.set_log_level(previous_level)
 
     @keyword
     def assert_disposable_browser_password_is_private(self):

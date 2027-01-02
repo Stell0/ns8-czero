@@ -11,6 +11,7 @@ def test_image_audit_rejects_extension_build_sources(tmp_path, monkeypatch, suff
     module = runpy.run_path(str(Path(__file__).parents[1] / 'audit_runtime.py'))
     monkeypatch.setattr(module['importlib'].util, 'find_spec', lambda name: None)
     website_fixture(tmp_path / 'frontend')
+    product_fixture(tmp_path / 'agent-packages')
     (tmp_path / ('extension' + suffix)).write_text('build-only')
     with pytest.raises(SystemExit, match='Development files'):
         module['audit'](tmp_path)
@@ -33,13 +34,7 @@ def test_image_audit_requires_declared_core_license(tmp_path,state):
             module['audit_core_distribution'](tmp_path)
 
 
-@pytest.mark.parametrize('change', ['valid', 'missing', 'extra', 'symlink', 'development_skill'])
-def test_product_workflows_are_a_closed_runtime_allowlist(tmp_path, monkeypatch, change):
-    module = runpy.run_path(str(Path(__file__).parents[1] / 'audit_runtime.py'))
-    monkeypatch.setattr(module['importlib'].util, 'find_spec', lambda name: None)
-    website_fixture(tmp_path / 'frontend')
-    source = Path(__file__).parents[2] / 'plugins/c0-knowledge'
-    product = tmp_path / 'agent-packages'
+def product_fixture(product):
     paths = ['plugin.json', 'memory-skill.md', 'LICENSE',
              'skills/c0-setup/SKILL.md', 'skills/c0-research/SKILL.md',
              'skills/c0-maintain-knowledge/SKILL.md',
@@ -49,20 +44,36 @@ def test_product_workflows_are_a_closed_runtime_allowlist(tmp_path, monkeypatch,
     for name in paths:
         target = product / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((source / name if name != 'LICENSE' else source.parents[1] / name).read_bytes())
+        target.write_text('synthetic product asset')
+
+
+@pytest.mark.parametrize('change', [
+    'valid', 'absent', 'missing', 'extra', 'symlink', 'symlink_root', 'development_skill',
+])
+def test_product_workflows_are_a_closed_runtime_allowlist(tmp_path, monkeypatch, change):
+    module = runpy.run_path(str(Path(__file__).parents[1] / 'audit_runtime.py'))
+    monkeypatch.setattr(module['importlib'].util, 'find_spec', lambda name: None)
+    website_fixture(tmp_path / 'frontend')
+    product = tmp_path / 'agent-packages'
+    if change != 'absent':
+        product_fixture(product)
     if change == 'missing':
         (product / 'plugin.json').unlink()
     elif change == 'extra':
         (product / 'unexpected.txt').write_text('extra')
     elif change == 'symlink':
-        (product / 'plugin.json').unlink()
-        (product / 'plugin.json').symlink_to(source / 'plugin.json')
+        (product / 'plugin.json').rename(tmp_path / 'plugin.json')
+        (product / 'plugin.json').symlink_to(tmp_path / 'plugin.json')
+    elif change == 'symlink_root':
+        product.rename(tmp_path / 'elsewhere')
+        product.symlink_to(tmp_path / 'elsewhere', target_is_directory=True)
     elif change == 'development_skill':
         (tmp_path / 'SKILL.md').write_text('developer instructions')
     if change == 'valid':
         module['audit'](tmp_path)
     else:
-        with pytest.raises(SystemExit, match='allowlist|Development files'):
+        expected = 'Development files' if change == 'development_skill' else 'Product workflow assets'
+        with pytest.raises(SystemExit, match=expected):
             module['audit'](tmp_path)
 
 
@@ -99,5 +110,6 @@ def website_fixture(root):
 def test_runtime_requires_compiled_website(tmp_path, monkeypatch):
     module=runpy.run_path(str(Path(__file__).parents[1]/'audit_runtime.py'))
     monkeypatch.setattr(module['importlib'].util, 'find_spec', lambda name: None)
+    product_fixture(tmp_path / 'agent-packages')
     with pytest.raises(SystemExit,match='Compiled website assets are missing'):
         module['audit'](tmp_path)

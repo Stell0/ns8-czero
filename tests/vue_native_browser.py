@@ -10,6 +10,7 @@ import secrets
 import shlex
 import tempfile
 from urllib.parse import urlencode, urlsplit
+from uuid import UUID
 
 
 class NativeWebsite:
@@ -366,13 +367,26 @@ class NativeWebsite:
             assert len(lines)==1
             measured=validate_measurement(json.loads(lines[0][len(marker):]));assert measured['phase']==name
             measurements.append(measured);self.builtin.log_to_console(marker+json.dumps(measured,sort_keys=True))
+
+        def selectors():
+            previous = self.builtin.set_log_level('NONE')
+            try:
+                output, rc = self.ssh.execute_command(
+                    'python3 /tmp/access_fixture.py '+shlex.quote(module_id)+' selectors',
+                    return_rc=True, timeout='180 seconds')
+            finally:
+                self.builtin.set_log_level(previous)
+            if rc:
+                raise AssertionError('Native access selectors unavailable')
+            return json.loads(output)
+
         output,rc=self.ssh.execute_command('api-cli run module/'+shlex.quote(module_id)+'/get-configuration',return_rc=True,timeout='180 seconds')
         assert rc==0
         assert 'cimd_enabled' not in json.loads(output)
         try:
             self.discovery(module_id);phase('prepare')
             self.run('Reload')
-            value=json.loads(self.ssh.execute_command('cat /tmp/czero-oidc-fixture/workspace-access.json'))
+            value=selectors()
             row='[data-application-id="'+value['request_id']+'"] '
             self.click('Approve application',row)
             self.run('Get Text','[role="dialog"]','contains','C0 disposable access browser')
@@ -385,9 +399,11 @@ class NativeWebsite:
             sibling='[data-application-id]:not([data-application-id="'+value['request_id']+'"]) '
             self.click('Decline application',sibling);self.click('Decline application','[role="dialog"] ')
             self.dialog_closed();phase('declined')
-            value=json.loads(self.ssh.execute_command('cat /tmp/czero-oidc-fixture/workspace-access.json'))
-            self.click('Reload');row='[data-application-id="'+value['connection_ids'][0]+'"] '
-            self.click('Disconnect',row);self.click('Disconnect','[role="dialog"] ')
+            value=selectors()
+            self.click('Reload');row='[data-application-id="'+value['selected_connection_id']+'"] '
+            # Robot retains nested keyword arguments even at log level NONE.
+            self.browser.click(self.button('Disconnect',row))
+            self.click('Disconnect','[role="dialog"] ')
             self.dialog_closed();phase('disconnected')
             self.permissions(value['member_id'],'Block access');phase('blocked')
             self.command('api-cli run node/1/restart-module --data '+shlex.quote(json.dumps({'module_id':module_id})))
@@ -407,6 +423,74 @@ class NativeWebsite:
         after = urlsplit(self.browser.get_url())
         if before._replace(fragment='') != after._replace(fragment=''):
             raise AssertionError('Skip link changed page or selected space')
+
+    def _check_health_job(self):
+        self.click('Queue job')
+        self.select('Handler', 'health')
+        self.fill('Parameters (JSON)', '{}')
+        # The installed website uses Axios's browser XHR adapter. Capture only
+        # the same-origin enqueue response, and keep request/response bodies out of the test log.
+        self.browser.evaluate_javascript(None, """() => {
+            const prototype = XMLHttpRequest.prototype, open = prototype.open;
+            const endpoint = location.origin + '/api/v1/jobs', responses = [];
+            prototype.open = function(method, url, ...args) {
+                if (method.toUpperCase() === 'POST' && new URL(url, document.baseURI).href === endpoint) {
+                    const result = {status: null, id: null};
+                    responses.push(result);
+                    this.addEventListener('loadend', () => {
+                        result.status = this.status;
+                        if (this.responseURL !== endpoint) return;
+                        try {
+                            const value = typeof this.response === 'string' ? JSON.parse(this.response) : this.response;
+                            if (typeof value?.id === 'string') result.id = value.id;
+                        } catch {}
+                    }, {once: true});
+                }
+                return open.call(this, method, url, ...args);
+            };
+            window.__c0NativeJobResponse = () => {
+                prototype.open = open;
+                delete window.__c0NativeJobResponse;
+                return responses;
+            };
+        }""")
+        try:
+            self.click('Queue job', '[role="dialog"] ')
+            self.dialog_closed()
+        finally:
+            responses = self.browser.evaluate_javascript(None, '() => window.__c0NativeJobResponse?.() ?? []')
+        if len(responses) != 1 or responses[0]['status'] != 201:
+            raise AssertionError('Queue job did not return exactly one HTTP 201 response')
+        identity = responses[0]['id']
+        try:
+            job_id = str(UUID(identity)) if isinstance(identity, str) else None
+        except ValueError:
+            job_id = None
+        if not job_id:
+            raise AssertionError('Queue job response did not identify a job')
+
+        for attempt in range(46):
+            job = self.api('jobs/' + job_id)
+            if job.get('id') != job_id or job.get('handler') != 'health':
+                raise AssertionError('Worker readback did not identify the submitted health job')
+            if job.get('state') == 'succeeded':
+                break
+            if job.get('state') == 'failed' or attempt == 45:
+                raise AssertionError('Submitted health job did not succeed')
+            self.builtin.run_keyword('Sleep', '2s')
+
+        self.click('Reload')
+        row = f'main li:has(> span:text-is("{job_id}"))'
+        self.click('Details', row)
+        panel = f'main pre:has-text("{job_id}")'
+        self.run('Wait For Elements State', panel, 'visible', 'timeout=30s')
+        details = json.loads(self.run('Get Text', panel))
+        job = details.get('job') or {}
+        runs = (details.get('runs') or {}).get('runs') or []
+        if (job.get('id') != job_id or job.get('handler') != 'health' or job.get('state') != 'succeeded'
+                or not runs or runs[0].get('state') != 'succeeded'
+                or any(run.get('job_id') != job_id for run in runs)):
+            raise AssertionError('Job details did not show the submitted health job and its successful execution')
 
     def admin(self, role, module_id):
         self.goto('/admin')
@@ -436,17 +520,7 @@ class NativeWebsite:
         row='main li:has(h2:text-is('+json.dumps(name)+')) '
         self.click('Disable',row)
         self.run('Wait For Elements State',self.button('Enable',row),'visible','timeout=30s')
-        self.goto('/admin/work');self.skip();self.click('Queue job')
-        self.select('Handler','health');self.fill('Parameters (JSON)','{}')
-        self.click('Queue job','[role="dialog"] ')
-        self.dialog_closed()
-        job=next(item for item in self.api('jobs')['jobs'] if item['handler']=='health')
-        for _ in range(45):
-            if self.api('jobs/'+job['id'])['state']=='succeeded':break
-            self.builtin.run_keyword('Sleep','2s')
-        assert self.api('jobs/'+job['id'])['state']=='succeeded'
-        self.click('Reload');self.click('Details','main li:has-text('+json.dumps(job['id'])+') ')
-        self.run('Get Text','main pre','contains','succeeded')
+        self.goto('/admin/work');self.skip();self._check_health_job()
         self.select('Background work','Schedules');self.click('Create schedule')
         name='browser-schedule-'+secrets.token_hex(4)
         self.fill('Name',name);self.select('Handler','health')

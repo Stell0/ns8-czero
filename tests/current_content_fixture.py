@@ -14,6 +14,15 @@ CURRENT_WIKI='# Current predecessor article\n\nPreserve authored knowledge.'
 OLD_WIKI='# Retired predecessor article\n\nOLD-WIKI-BODY-MARKER'
 
 
+def _require_disposable_origin(origin):
+    try:
+        hostname = urlsplit(origin).hostname
+    except ValueError:
+        raise AssertionError('Disposable host required') from None
+    if not (hostname or '').endswith('.test'):
+        raise AssertionError('Disposable host required')
+
+
 def request(browser,profile,path,data=None,method=None,status=200):
     actual,body,_=browser.api('/api/v1/'+path,data,method,profile['csrf_token'])
     assert actual==status,'Predecessor content operation failed (HTTP '+str(actual)+')'
@@ -32,7 +41,7 @@ def ready(browser,profile,version):
 
 
 def seed(browser,profile,*,require_history=False):
-    assert urlsplit(browser.origin).hostname.endswith('.test'),'Disposable host required'
+    _require_disposable_origin(browser.origin)
     first=request(browser,profile,'sources/ingest-text',{'title':'Disposable predecessor source','body':OLD_SOURCE,
         'media_type':'text/plain','metadata':{'fixture':'predecessor current content'},'idempotency_key':'predecessor-content-source-a'},'POST',202)
     ready(browser,profile,first)
@@ -61,7 +70,7 @@ def seed(browser,profile,*,require_history=False):
 
 
 def verify(browser,profile,expected):
-    assert urlsplit(browser.origin).hostname.endswith('.test'),'Disposable host required'
+    _require_disposable_origin(browser.origin)
     doc=request(browser,profile,'source-documents/'+expected['source_id'])
     assert doc['body']==CURRENT_SOURCE and doc['text_hash']==hashlib.sha256(CURRENT_SOURCE.encode()).hexdigest()
     current=request(browser,profile,'source-versions/'+expected['current_version']+'/document')
@@ -85,7 +94,10 @@ def main():
     from oidc_fixture import STATE
     from oidc_probe import Browser
     stage=sys.argv[1];assert stage in ('seed','verify')
-    personas=json.loads((STATE/'personas.json').read_text());browser=Browser('https://'+personas['host'])
+    personas=json.loads((STATE/'personas.json').read_text())
+    origin='https://'+personas['host']
+    _require_disposable_origin(origin)
+    browser=Browser(origin)
     profile=browser.login('c0owner',personas['password']);path=STATE/'predecessor-content.json'
     try:
         if stage=='seed':

@@ -19,6 +19,9 @@ def audit(root: Path) -> None:
         "node_modules", "package-lock.json", "vite.config.ts", "tsconfig.json",
     }
     product = root / 'agent-packages'
+    product_error = 'Product workflow assets are missing or outside the explicit allowlist'
+    if product.is_symlink() or not product.is_dir():
+        raise SystemExit(product_error)
     product_files = {'plugin.json', 'memory-skill.md', 'LICENSE',
         'skills/c0-setup/SKILL.md', 'skills/c0-research/SKILL.md',
         'skills/c0-maintain-knowledge/SKILL.md', 'skills/c0-projects/SKILL.md',
@@ -26,10 +29,10 @@ def audit(root: Path) -> None:
         'references/connection.md', 'references/maintenance.md', 'references/projects.md'}
     product_files |= {'project/'+name+'.md' for name in ('skill','workflows','daily','weekly','recovery','scheduler')}
     allowed_skills = {product / path for path in product_files if path.endswith('/SKILL.md')}
-    if product.exists():
-        actual = {str(path.relative_to(product)) for path in product.rglob('*') if path.is_file()}
-        if actual != product_files or any(path.is_symlink() for path in product.rglob('*')):
-            raise SystemExit('Product workflow assets are missing or outside the explicit allowlist')
+    entries = list(product.rglob('*'))
+    actual = {str(path.relative_to(product)) for path in entries if path.is_file()}
+    if actual != product_files or any(path.is_symlink() for path in entries):
+        raise SystemExit(product_error)
     website = root / 'frontend'
     audit_website(website)
     unexpected = sorted(str(p) for p in root.rglob("*") if p.name in forbidden_names

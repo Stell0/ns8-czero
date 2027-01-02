@@ -569,6 +569,96 @@
       "sha256": null
     },
     {
+      "path": "tests/CzeroSso.py",
+      "mode": "100644",
+      "sha256": "216b57b12ea0f0a96bd044ac647bec1a1b1ecda278d6c2058b057e9c4d255ebe"
+    },
+    {
+      "path": "tests/vue_native_browser.py",
+      "mode": null,
+      "sha256": null
+    },
+    {
+      "path": "tests/browser_privacy.py",
+      "mode": "100644",
+      "sha256": "684eddcb4e1665e0e9e17d90ac342669be5aad1a748458ce7117c62a21bd69db"
+    },
+    {
+      "path": "tests/accessibility_probe.js",
+      "mode": null,
+      "sha256": null
+    },
+    {
+      "path": "tests/oidc_fixture.py",
+      "mode": "100644",
+      "sha256": "b1f0e95214bba24bdf939977bc4d765ab685c8aa4834b3d513580c28559f64ca"
+    },
+    {
+      "path": "tests/oidc_probe.py",
+      "mode": "100644",
+      "sha256": "54d3caa3e3409b489beb12c7b551e7ea894a7d8d135f33b8d01a962575150d99"
+    },
+    {
+      "path": "tests/oauth_fixture.py",
+      "mode": "100644",
+      "sha256": "a625c4c4eeceee9ecc6601058a0de91d34c4923aa7e2dcdf870ec44e38c204cd"
+    },
+    {
+      "path": "tests/renewal_fixture.py",
+      "mode": null,
+      "sha256": null
+    },
+    {
+      "path": "tests/profile_fixture.py",
+      "mode": null,
+      "sha256": null
+    },
+    {
+      "path": "tests/performance_probe.py",
+      "mode": null,
+      "sha256": null
+    },
+    {
+      "path": "tests/retrieval_fixture.py",
+      "mode": "100644",
+      "sha256": "3fe302e33df0b6c157be805f4c456ed861c151c223ecd7ac85a83dbe2f8e89bb"
+    },
+    {
+      "path": "tests/mcp_tls_probe.py",
+      "mode": "100644",
+      "sha256": "6c563a4b9ae0c68b7fda9c28422a8048841650a62b3dfa4ddc78fa63ba535e85"
+    },
+    {
+      "path": "tests/cimd_recovery_fixture.py",
+      "mode": null,
+      "sha256": null
+    },
+    {
+      "path": "tests/fixtures/evidence/manifest.json",
+      "mode": "100644",
+      "sha256": "0326ecede399671dc6659da2c281e954b190f7c01f68ef203c2dee79fc87f43a"
+    },
+    {
+      "path": "tests/fixtures/evidence/sample.txt",
+      "mode": "100644",
+      "sha256": "7660c6d8d9f4683ffc23aae424b7a19ac952ea1f364f5fca4aa038da3ccd1c97"
+    },
+    {
+      "path": "tests/fixtures/evidence/sample.md",
+      "mode": "100644",
+      "sha256": "540457fcc7432726e65f9e61c6a8c91dde46072fdb03ceff51d2f534247ea450"
+    },
+    {
+      "path": "tests/fixtures/evidence/sample.pdf",
+      "mode": "100644",
+      "sha256": "54d08a41fa9d4fe798b93d37b00129fe96e3443d8076f850db03b25e42efa264"
+    },
+    {
+      "path": "tests/fixtures/evidence/sample.docx",
+      "mode": "100644",
+      "sha256": "3863aae34d6076a6f6541edec2cfc8df5fb10a8e2c386da4ac29365e5c77d1f8"
+    },
+    {
       "path": ".agents/skills/c0-ingest-sources/SKILL.md",
       "mode": null,
       "sha256": null

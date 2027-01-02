@@ -667,13 +667,17 @@ def test_typed_content_selectors_cover_originals_history_graph_objects_and_feeds
     asyncio.run(check())
 
 
-def test_exact_native_protected_seed_and_recovery_contract_over_signed_http(space_http, knowledge_http):
+def test_exact_native_protected_seed_and_recovery_contract_over_signed_http(space_http, knowledge_http, monkeypatch):
     import importlib.util
     from pathlib import Path
     from fastapi.testclient import TestClient
     from czero_core.worker import Worker
-    spec=importlib.util.spec_from_file_location('native_spaces_probe',Path(__file__).parents[1]/'oidc_probe.py')
-    probe=importlib.util.module_from_spec(spec);spec.loader.exec_module(probe)
+    test_dir = Path(__file__).resolve().parents[1]
+    with monkeypatch.context() as imports:
+        imports.syspath_prepend(str(test_dir))
+        spec = importlib.util.spec_from_file_location('native_spaces_probe', test_dir / 'oidc_probe.py')
+        probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe)
     app,owner,member,*_=space_http[0]
     with TestClient(app,base_url=ORIGIN,headers={'Authorization':'Bearer '+owner}) as client:
         class Browser:

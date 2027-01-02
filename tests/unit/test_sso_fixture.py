@@ -4,10 +4,12 @@ import json
 from pathlib import Path
 import runpy
 import shutil
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 from urllib.parse import parse_qs
 import pytest
 
+from robot.api import TestSuite as RobotSuite
 from robot.libraries.BuiltIn import BuiltIn
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,6 +40,57 @@ assert calls[-1] == 'search'
     result = subprocess.run([sys.executable, '-c', script], cwd=tmp_path,
         env={**os.environ, 'PYTHONPATH':''}, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
+
+
+def test_generated_robot_library_uploads_workspace_access_helpers(tmp_path):
+    import subprocess
+    import sys
+    from test_fork_example import assert_workspace_guest_selector
+
+    destination = tmp_path / 'consumer'
+    subprocess.run([sys.executable, '-ISB', str(ROOT / 'examples/fork/create.py'), str(destination)],
+        cwd=tmp_path, check=True, timeout=30)
+    test_dir = destination / 'tests'
+    guest = tmp_path / 'guest'
+    guest.mkdir()
+    provision = """
+from pathlib import Path
+import shutil
+import sys
+from types import SimpleNamespace
+from robot.utils.importer import Importer
+
+library = Importer().import_class_or_module(sys.argv[1])
+guest = Path(sys.argv[2])
+
+def put_file(source, destination, **kwargs):
+    shutil.copyfile(source, guest / Path(destination).name)
+
+def execute(command, **kwargs):
+    if command == 'test -f /tmp/czero-oidc-fixture/resources.json':
+        return '', 2
+    if command != 'rm -f /tmp/czero-sso-payload.json':
+        raise AssertionError('Unexpected command in local upload stand-in')
+
+ssh = SimpleNamespace(put_file=put_file, execute_command=execute)
+sys.modules[library.__module__].BuiltIn = lambda: SimpleNamespace(
+    get_library_instance=lambda name: ssh, set_log_level=lambda level: 'INFO')
+try:
+    library().provision_disposable_sso('czero7', 'fixture.invalid')
+except AssertionError as error:
+    if str(error) != 'Cannot inspect disposable SSO fixture':
+        raise
+else:
+    raise AssertionError('Expected the simulated inspection to stop provisioning')
+"""
+    result = subprocess.run(
+        [sys.executable, '-IB', '-c', provision, str(test_dir / 'CzeroSso.py'), str(guest)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    for name in ('access_fixture.py', 'workspace_access_evidence.py'):
+        assert (guest / name).read_bytes() == (test_dir / name).read_bytes()
+    assert_workspace_guest_selector(guest)
 
 
 @pytest.mark.parametrize('change', ['valid', 'missing_project', 'missing_compiler', 'missing_compiler_reference', 'extra', 'replacement'])
@@ -406,18 +459,76 @@ def test_account_switch_uses_provider_restart_and_keeps_password_private(monkeyp
     assert all(private not in str(call) for call in calls)
 
 
-def test_admin_browser_checks_real_controls_without_private_arguments(monkeypatch, accessibility_measurement):
+@pytest.fixture
+def native_admin(accessibility_measurement):
     from vue_native_browser import NativeWebsite
-    calls=[]
-    app=NativeWebsite.__new__(NativeWebsite)
-    app.origin='https://c0.example.test';app.host='c0.example.test'
-    app.browser=SimpleNamespace(fill_text=lambda *args:calls.append(('Fill Text',args)),
-        evaluate_javascript=accessibility_measurement,get_url=lambda:app.origin+'/admin/work')
-    app.ssh=SimpleNamespace(execute_command=lambda *args,**kwargs:(json.dumps({}),0))
-    app.run=lambda name,*args:calls.append((name,args))
-    app.people_access=lambda *args:None
-    app.discovery=lambda *args:None
-    app.api=lambda path:{'jobs':[{'id':'fixture-job','handler':'health'}]} if path=='jobs' else {'state':'succeeded'}
+
+    calls, reads = [], []
+    old_id = '00000000-0000-4000-8000-000000000001'
+    submitted_id = '00000000-0000-4000-8000-000000000002'
+    transport = SimpleNamespace(
+        armed=False, response_seen=False, selected=None,
+        responses=[{'status': 201, 'id': submitted_id}],
+        states={old_id: 'succeeded', submitted_id: 'succeeded'},
+        detail_job=None, detail_run=None, reported_job=None,
+    )
+    app = NativeWebsite.__new__(NativeWebsite)
+    app.origin = 'https://c0.example.test'
+    app.host = 'c0.example.test'
+
+    def evaluate(selector, script):
+        if '__c0NativeJobResponse' not in script:
+            return accessibility_measurement(selector, script)
+        if 'XMLHttpRequest' in script:
+            assert not transport.armed
+            transport.armed = True
+            return
+        assert transport.armed
+        transport.armed = False
+        return transport.responses if transport.response_seen else []
+
+    def job(identifier):
+        return {'id': identifier, 'handler': 'health', 'state': transport.states[identifier]}
+
+    def api(path):
+        reads.append(path)
+        if path == 'jobs':
+            return {'jobs': [job(old_id), job(submitted_id)]}
+        assert path.startswith('jobs/')
+        exact = job(path.removeprefix('jobs/'))
+        if transport.reported_job:
+            exact['id'] = transport.reported_job
+        return exact
+
+    app.browser = SimpleNamespace(
+        fill_text=lambda *args: calls.append(('Fill Text', args)),
+        evaluate_javascript=evaluate,
+        get_url=lambda: app.origin + '/admin/work',
+    )
+    app.ssh = SimpleNamespace(execute_command=lambda *args, **kwargs: (json.dumps({}), 0))
+    app.builtin = SimpleNamespace(run_keyword=lambda name, *args: calls.append((name, args)))
+    app.people_access = lambda *args: None
+    app.discovery = lambda *args: None
+    app.api = api
+
+    def run(name, *args):
+        calls.append((name, args))
+        if name == 'Click' and args[0] == app.button('Queue job', '[role="dialog"] '):
+            transport.response_seen = transport.armed
+        if name == 'Click' and 'Details' in args[0]:
+            transport.selected = next((identifier for identifier in transport.states if identifier in args[0]), None)
+        if name == 'Get Text' and args[0].startswith('main pre') and transport.selected:
+            return json.dumps({
+                'job': job(transport.detail_job or transport.selected),
+                'runs': {'runs': [{'job_id': transport.detail_run or transport.selected, 'state': 'succeeded'}]},
+            })
+
+    app.run = run
+    return app, calls, reads, transport, old_id, submitted_id
+
+
+def test_admin_browser_checks_real_controls_without_private_arguments(native_admin):
+    app,calls,_,_,_,_=native_admin
     app.admin('admin','czero7')
     assert ('Click',(app.button('Load application','[role="dialog"] '),)) in calls
     assert ('Click',('role=option[name="health"]',)) in calls
@@ -429,6 +540,88 @@ def test_admin_browser_checks_real_controls_without_private_arguments(monkeypatc
         app.admin(role,'czero7')
         assert ('Get Element Count',('[role="grid"], aside a:text-is("Administration")','==',0)) in denied
         assert all(name not in ('Click','Fill Text') for name,_ in denied)
+
+
+def test_native_admin_verifies_the_submitted_job_among_interleaved_health_jobs(native_admin):
+    app, calls, reads, transport, old_id, submitted_id = native_admin
+    transport.states[old_id] = 'failed'
+    app.admin('admin', 'czero7')
+    assert reads == ['jobs/' + submitted_id]
+    assert ('Click', (app.button('Details', f'main li:has(> span:text-is("{submitted_id}"))'),)) in calls
+    assert not any(name == 'Click' and old_id in args[0] for name, args in calls)
+    assert not transport.armed
+
+
+def test_native_job_details_selectors_survive_robot_dispatch(native_admin, monkeypatch):
+    app, calls, _, transport, old_id, submitted_id = native_admin
+    transport.states[old_id] = 'failed'
+    dispatch = app.run
+    del app.run
+    app.builtin = BuiltIn()
+
+    panel = f'main pre:has-text("{submitted_id}")'
+    browser = ModuleType('_native_job_browser_fixture')
+
+    def wait_for_elements_state(selector, state, timeout):
+        if selector.startswith('main pre'):
+            assert selector == panel
+        return dispatch('Wait For Elements State', selector, state, f'timeout={timeout}')
+
+    def get_text(selector):
+        assert selector == panel
+        return dispatch('Get Text', selector)
+
+    browser.click = lambda selector: dispatch('Click', selector)
+    browser.wait_for_elements_state = wait_for_elements_state
+    browser.get_text = get_text
+    browser.check_health_job = app._check_health_job
+    monkeypatch.setitem(sys.modules, browser.__name__, browser)
+    suite = RobotSuite('Native job selector dispatch')
+    suite.resource.imports.library(browser.__name__, alias='Browser')
+    suite.tests.create('Check submitted job').body.create_keyword('Browser.Check Health Job')
+
+    result = suite.run(output=None, report=None, log=None, console='none').suite.tests[0]
+
+    assert result.status == 'PASS', result.message
+    row = f'main li:has(> span:text-is("{submitted_id}"))'
+    assert ('Click', (app.button('Details', row),)) in calls
+    assert ('Wait For Elements State', (panel, 'visible', 'timeout=30s')) in calls
+    assert ('Get Text', (panel,)) in calls
+
+
+@pytest.mark.parametrize(('defect', 'message'), [
+    ('failed', 'Submitted health job did not succeed'),
+    ('missing_response', 'Queue job did not return exactly one HTTP 201 response'),
+    ('multiple_responses', 'Queue job did not return exactly one HTTP 201 response'),
+    ('wrong_status', 'Queue job did not return exactly one HTTP 201 response'),
+    ('invalid_id', 'Queue job response did not identify a job'),
+    ('wrong_poll_id', 'Worker readback did not identify the submitted health job'),
+    ('wrong_detail_job', 'Job details did not show the submitted health job'),
+    ('wrong_detail_run', 'Job details did not show the submitted health job'),
+])
+def test_native_admin_rejects_missing_or_misattributed_job_evidence(native_admin, defect, message):
+    app, _, reads, transport, old_id, submitted_id = native_admin
+    if defect == 'failed':
+        transport.states[submitted_id] = 'failed'
+    elif defect == 'missing_response':
+        transport.responses.clear()
+    elif defect == 'multiple_responses':
+        transport.responses.append({'status': 201, 'id': old_id})
+    elif defect == 'wrong_status':
+        transport.responses[0]['status'] = 200
+    elif defect == 'invalid_id':
+        transport.responses[0]['id'] = 'not-a-job-id'
+    elif defect == 'wrong_poll_id':
+        transport.reported_job = old_id
+    elif defect == 'wrong_detail_job':
+        transport.detail_job = old_id
+    else:
+        transport.detail_run = old_id
+    with pytest.raises(AssertionError, match=message):
+        app.admin('admin', 'czero7')
+    reads_worker = defect in {'failed', 'wrong_poll_id', 'wrong_detail_job', 'wrong_detail_run'}
+    assert reads == (['jobs/' + submitted_id] if reads_worker else [])
+    assert not transport.armed
 
 
 @pytest.mark.parametrize('page', ['home', 'projects'])

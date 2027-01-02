@@ -2,7 +2,10 @@
 import importlib.util
 import json
 from pathlib import Path
+import runpy
 import shutil
+import subprocess
+import sys
 
 import pytest
 
@@ -69,14 +72,47 @@ def test_generated_fork_retires_discovery_switch_and_keeps_upgrade_cleanup(tmp_p
 
 
 def test_generated_consumer_includes_workspace_audit_dependencies(tmp_path):
-    destination=tmp_path/'consumer'
-    EXAMPLE.create(destination,ROOT)
-    validator=destination/'tests/workspace_access_evidence.py'
-    assert validator.is_file()
-    import runpy
-    module=runpy.run_path(str(validator))
-    assert 'blocked_after_restart' in module['EXPECTED']
-    assert (destination/'tests/access_fixture.py').is_file()
+    destination = tmp_path / "consumer"
+    EXAMPLE.create(destination, ROOT)
+    test_dir = destination / "tests"
+    required = ("access_fixture.py", "workspace_access_evidence.py", "CzeroSso.py",
+                "vue_native_browser.py", "renewal_fixture.py", "accessibility_probe.js")
+    assert not [name for name in required if not (test_dir / name).is_file()]
+    validator = runpy.run_path(str(test_dir / "workspace_access_evidence.py"))
+    assert "blocked_after_restart" in validator["EXPECTED"]
+
+    guest = tmp_path / "guest"
+    guest.mkdir()
+    # Stage only the selector and its guest-side dependencies. The Robot suite tests the upload.
+    for name in ("access_fixture.py", "workspace_access_evidence.py", "oidc_fixture.py",
+                 "oidc_probe.py", "profile_fixture.py", "oauth_fixture.py", "renewal_fixture.py"):
+        shutil.copyfile(test_dir / name, guest / name)
+    assert_workspace_guest_selector(guest)
+
+
+def assert_workspace_guest_selector(guest):
+    (guest / "selectors.json").write_text(json.dumps({
+        "member_id": "member-id",
+        "request_id": "request-id",
+        "member_connections": {"selected": {"id": "selected-id"}, "sibling": {"id": "sibling-id"}},
+    }))
+    selectors = """
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path.cwd()))
+from access_fixture import run
+
+run.__globals__['PATH'] = Path('selectors.json')
+run('czero7', 'selectors')
+"""
+    result = subprocess.run(
+        [sys.executable, "-ISB", "-c", selectors], cwd=guest, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "member_id": "member-id", "request_id": "request-id", "selected_connection_id": "selected-id",
+    }
 
 
 def test_generated_fork_keeps_publisher_and_ingestion_audit_dependencies(tmp_path):

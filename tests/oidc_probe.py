@@ -13,7 +13,7 @@ from uuid import uuid4
 from profile_fixture import verify_profile
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urljoin
-from urllib.request import build_opener, HTTPCookieProcessor, HTTPSHandler, Request
+from urllib.request import build_opener, HTTPCookieProcessor, HTTPRedirectHandler, HTTPSHandler, Request
 
 STATE = Path("/tmp/czero-oidc-fixture")
 
@@ -33,17 +33,37 @@ class LoginForm(HTMLParser):
             self.fields[values["name"]] = values.get("value", "")
 
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *_):
+        return None
+
+
 class Browser:
     def __init__(self, origin):
         self.origin = origin
         self.cookies = CookieJar()
-        self.opener = build_opener(HTTPCookieProcessor(self.cookies),
-            HTTPSHandler(context=ssl.create_default_context(cafile=str(STATE / "ca.pem"))))
+        tls = ssl.create_default_context(cafile=str(STATE / "ca.pem"))
+        self.opener = build_opener(HTTPCookieProcessor(self.cookies), HTTPSHandler(context=tls))
+        self.profile_opener = build_opener(NoRedirect(), HTTPSHandler(context=tls))
 
     def request(self, path, data=None, method=None, headers=None):
         request = Request(urljoin(self.origin, path), data=data, method=method, headers=headers or {})
+        return self._open(self.opener, request)
+
+    def session_profile(self, cookie):
+        url = urljoin(self.origin, "/api/v1/me")
+        request = Request(url, headers={"Origin": self.origin})
+        # Present the same session even if CookieJar has discarded it.
+        request.add_unredirected_header("Cookie", "c0_session=" + cookie)
+        result = self._open(self.profile_opener, request)
+        if 300 <= result[0] < 400 or result[2] != url:
+            raise AssertionError("Session profile check unexpectedly redirected")
+        return result
+
+    @staticmethod
+    def _open(opener, request):
         try:
-            response = self.opener.open(request, timeout=15)
+            response = opener.open(request, timeout=15)
         except HTTPError as response:
             return response.code, response.read(), response.geturl()
         with response:
@@ -1094,18 +1114,23 @@ def performance():
         owner.logout(profile)
 
 
-if __name__ == "__main__":
+def main(argv):
     try:
-        if len(sys.argv)>1 and sys.argv[1]=="browser-reader":
+        if argv and argv[0] == "browser-reader":
             browser_reader()
-        elif len(sys.argv)>1 and sys.argv[1]=='performance':
+        elif argv and argv[0] == "performance":
             performance()
-        elif len(sys.argv) > 1:
-            persistence(sys.argv[1])
+        elif argv:
+            persistence(argv[0])
         else:
             probe()
-        print("Real SSO owner, membership, revocation and logout assertions passed")
+            print("Real SSO owner, membership, revocation and logout assertions passed")
     except Exception as error:
         # Assertions contain only fixed labels; never emit URL/body/cookies.
         print(str(error) if isinstance(error, AssertionError) else type(error).__name__, file=sys.stderr)
-        sys.exit(1)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

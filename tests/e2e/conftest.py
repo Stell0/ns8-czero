@@ -1,6 +1,6 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 """Real loopback HTTPS/MCP/PostgreSQL/worker with existing signed SSO identities."""
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -11,6 +11,7 @@ import subprocess
 import shutil
 import ssl
 import sys
+from tempfile import TemporaryDirectory
 import threading
 import time
 from types import SimpleNamespace
@@ -226,9 +227,11 @@ def live(browser_database,request,monkeypatch,tmp_path):
 @pytest.fixture
 def browser(live,request,tmp_path):
     from playwright.sync_api import sync_playwright
-    with sync_playwright() as playwright:
+    with sync_playwright() as playwright, ExitStack() as cleanup:
         chromium=playwright.chromium.launch(headless=True)
+        cleanup.callback(chromium.close)
         context=chromium.new_context(ignore_https_errors=True)
+        cleanup.callback(context.close)
         context.add_cookies([{'name':'fixture_persona','value':'reader','url':live.origin}])
         page=context.new_page()
         response=page.goto(live.origin+'/auth/login')
@@ -242,15 +245,22 @@ def browser(live,request,tmp_path):
         if getattr(request.node,'rep_call',None) and request.node.rep_call.failed:
             directory=Path(os.getenv('CZERO_BROWSER_ARTIFACTS',str(tmp_path/'failure')));directory.mkdir(mode=0o700,parents=True,exist_ok=True)
             page.screenshot(path=str(directory/(request.node.name+'.png')),full_page=False,mask=[page.locator('[data-c0-secret]')])
-            raw=tmp_path/'private-trace.zip';context.tracing.stop(path=str(raw))
+            raw=tmp_path/'private-trace.zip'
+            destination=directory/(request.node.name+'.zip')
             # Keep actions/DOM snapshots only. Network events/resources can contain
             # cookies, CSRF values and OAuth responses and are never uploaded.
-            with zipfile.ZipFile(raw) as source,zipfile.ZipFile(directory/(request.node.name+'.zip'),'w') as target:
-                for name in source.namelist():
-                    if name.endswith('.trace'):target.writestr(name,redact_api_keys(source.read(name)))
-            raw.unlink()
+            with TemporaryDirectory(prefix='.trace-', dir=directory) as staging:
+                filtered=Path(staging)/destination.name
+                try:
+                    context.tracing.stop(path=str(raw))
+                    with zipfile.ZipFile(raw) as source, zipfile.ZipFile(filtered,'w') as target:
+                        for name in source.namelist():
+                            if name.endswith('.trace'):
+                                target.writestr(name,redact_api_keys(source.read(name)))
+                finally:
+                    raw.unlink(missing_ok=True)
+                filtered.replace(destination)
         else:context.tracing.stop()
-        context.close();chromium.close()
 
 
 @pytest.hookimpl(hookwrapper=True)
