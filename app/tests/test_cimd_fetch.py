@@ -22,6 +22,7 @@ from czero_app.cimd_fetch import FetchRejected, MetadataFetcher, cache_seconds, 
 HOST = 'cimd.example.test'
 URL = 'https://' + HOST + '/client.json'
 PUBLIC = '93.184.216.34'
+ARRIVAL_TIMEOUT = 2
 
 
 def dns(address=PUBLIC):
@@ -200,45 +201,70 @@ def test_untrusted_certificate_and_wrong_hostname_cannot_complete_http(monkeypat
     asyncio.run(check())
 
 
+async def wait_for_four_arrivals(count, tasks, description):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + ARRIVAL_TIMEOUT
+    while (observed := count()) < 4:
+        for task in tasks:
+            if task.done():
+                if not task.cancelled():
+                    task.result()
+                raise AssertionError(f'Expected 4 {description}, observed {observed} before a fetch completed')
+        if loop.time() >= deadline:
+            raise AssertionError(f'Expected 4 {description}, observed {observed} at the arrival deadline')
+        await asyncio.sleep(0.01)
+
+
+async def cancel_fetch_tasks(tasks):
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 def test_four_single_flights_bound_network_and_thirty_two_waiters_fail_fast(monkeypatch, certificates):
     async def check():
         async with Harness(monkeypatch, certificates) as h:
             h.gate = asyncio.Event()
             urls = ['https://' + HOST + '/client' + str(i) + '.json' for i in range(4)]
             tasks = [asyncio.create_task(h.fetcher.fetch(url)) for url in urls for _ in range(8)]
-            while len(h.requests) < 4:
-                await asyncio.sleep(0)
-            assert h.fetcher.active == 4 and h.fetcher.waiters == 32
-            for url in [urls[0], 'https://' + HOST + '/extra.json']:
-                with pytest.raises(FetchRejected, match='metadata_busy'):
-                    await h.fetcher.fetch(url)
-            assert len(h.resolutions) == 4 and len(h.connections) == 4
-            tasks[0].cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await tasks[0]
-            h.gate.set()
-            results = await asyncio.gather(*tasks[1:])
-            assert len(results) == 31 and h.fetcher.active == 0 and h.fetcher.waiters == 0
+            try:
+                await wait_for_four_arrivals(lambda: len(h.requests), tasks, 'HTTP requests')
+                assert h.fetcher.active == 4 and h.fetcher.waiters == 32
+                for url in [urls[0], 'https://' + HOST + '/extra.json']:
+                    with pytest.raises(FetchRejected, match='metadata_busy'):
+                        await h.fetcher.fetch(url)
+                assert len(h.resolutions) == 4 and len(h.connections) == 4
+                tasks[0].cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await tasks[0]
+                h.gate.set()
+                results = await asyncio.gather(*tasks[1:])
+                assert len(results) == 31 and h.fetcher.active == 0 and h.fetcher.waiters == 0
+            finally:
+                h.gate.set()
+                await cancel_fetch_tasks(tasks)
     asyncio.run(check())
 
 
 def test_actual_five_second_dns_deadline_retains_slots_until_resolvers_finish(monkeypatch):
-    release, entered = Event(), Event()
+    release = Event()
     calls = []
     def blocked(*args):
         calls.append(args)
-        if len(calls) == 4:
-            entered.set()
         release.wait(12)
         return dns()
     monkeypatch.setattr(socket, 'getaddrinfo', blocked)
+
+    async def unexpected_connect(*_):
+        pytest.fail('The stalled DNS fixture must never connect')
+
     async def check():
+        monkeypatch.setattr(asyncio.get_running_loop(), 'sock_connect', unexpected_connect)
         fetcher = MetadataFetcher()
+        started = time.monotonic()
+        tasks = [asyncio.create_task(fetcher.fetch('https://' + HOST + '/' + str(i))) for i in range(4)]
         try:
-            started = time.monotonic()
-            tasks = [asyncio.create_task(fetcher.fetch('https://' + HOST + '/' + str(i))) for i in range(4)]
-            while not entered.is_set():
-                await asyncio.sleep(0)
+            await wait_for_four_arrivals(lambda: len(calls), tasks, 'DNS resolver calls')
             results = await asyncio.gather(*tasks, return_exceptions=True)
             assert all(isinstance(result, FetchRejected) for result in results)
             assert 4.8 < time.monotonic() - started < 6
@@ -254,8 +280,78 @@ def test_actual_five_second_dns_deadline_retains_slots_until_resolvers_finish(mo
             assert fetcher.active == 0
         finally:
             release.set()
+            await cancel_fetch_tasks(tasks)
             await fetcher.aclose()
     asyncio.run(check())
+
+
+@pytest.mark.parametrize('kind,description', [('http', 'HTTP requests'), ('dns', 'DNS resolver calls')])
+@pytest.mark.parametrize('outcome', ['finished', 'failed', 'stalled'])
+def test_missing_arrivals_fail_and_collect_fixture_tasks(monkeypatch, kind, description, outcome):
+    tasks, closed = set(), []
+    resolver_gate = Event()
+    gates = [resolver_gate] if kind == 'dns' else []
+
+    class StubFetcher:
+        async def fetch(self, *_):
+            tasks.add(asyncio.current_task())
+            if outcome == 'failed':
+                raise RuntimeError('Synthetic fetch failure')
+            if outcome == 'stalled':
+                await asyncio.Future()
+
+        async def aclose(self):
+            closed.append((gates[0].is_set(), sum(task.done() for task in tasks)))
+
+    class StubHarness:
+        def __init__(self, *_):
+            self.fetcher = StubFetcher()
+            self.requests = [None] * 3
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            gates.append(self.gate)
+            await self.fetcher.aclose()
+
+    real_run = asyncio.run
+
+    def run_with_watchdog(coroutine):
+        async def check():
+            try:
+                # Bound the regression even if the scenario loses its own deadline.
+                async with asyncio.timeout(1):
+                    await coroutine
+            finally:
+                for gate in gates:
+                    gate.set()
+                await cancel_fetch_tasks(tasks)
+        return real_run(check())
+
+    if kind == 'http':
+        entrypoint = test_four_single_flights_bound_network_and_thirty_two_waiters_fail_fast
+        args = (monkeypatch, None)
+        monkeypatch.setitem(entrypoint.__globals__, 'Harness', StubHarness)
+        observed, expected_tasks = 3, 32
+    else:
+        entrypoint = test_actual_five_second_dns_deadline_retains_slots_until_resolvers_finish
+        args = (monkeypatch,)
+        monkeypatch.setitem(entrypoint.__globals__, 'MetadataFetcher', StubFetcher)
+        monkeypatch.setitem(entrypoint.__globals__, 'Event', lambda: resolver_gate)
+        observed, expected_tasks = 0, 4
+    monkeypatch.setitem(entrypoint.__globals__, 'ARRIVAL_TIMEOUT', 0.05)
+    monkeypatch.setattr(asyncio, 'run', run_with_watchdog)
+
+    if outcome == 'failed':
+        with pytest.raises(RuntimeError, match='^Synthetic fetch failure$'):
+            entrypoint(*args)
+    else:
+        reason = 'before a fetch completed' if outcome == 'finished' else 'at the arrival deadline'
+        with pytest.raises(AssertionError, match=f'^Expected 4 {description}, observed {observed} {reason}$'):
+            entrypoint(*args)
+    assert len(tasks) == expected_tasks
+    assert closed == [(True, expected_tasks)]
 
 
 def test_total_plaintext_bound_accepts_valid_response_below_limit(monkeypatch, certificates):

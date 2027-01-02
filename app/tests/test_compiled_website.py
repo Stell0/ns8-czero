@@ -1,6 +1,9 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 import asyncio
+from html.parser import HTMLParser
 import json
+from pathlib import Path
+from urllib.parse import urljoin
 
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -55,8 +58,24 @@ def test_missing_build_fails_without_returning_a_legacy_page(tmp_path):
 
 
 @pytest.mark.parametrize('prefix', ['', '/czero/czero17'])
-def test_table_links_and_reload_serve_the_compiled_website(website, prefix):
+def test_table_links_and_reload_serve_the_compiled_website(prefix):
     from fastapi import FastAPI
+
+    class EntryPoint(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.base = None
+            self.script = None
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == 'base':
+                self.base = attrs['href']
+            if tag == 'script' and attrs.get('type') == 'module' and 'src' in attrs:
+                self.script = attrs['src']
+
+    frontend = Path(__file__).resolve().parents[1] / 'frontend' / 'dist'
+    website = Website(frontend, prefix)
     child=FastAPI();website.install(child)
     app=FastAPI()
     app.mount(prefix or '/', child)
@@ -65,7 +84,15 @@ def test_table_links_and_reload_serve_the_compiled_website(website, prefix):
             for path in ('/tables', '/tables/inventory-records'):
                 response=await client.get(prefix+path+'?space_id=selected')
                 assert response.status_code==200
-                assert '<base href="/czero/czero17/" />' in response.text
+                assert response.headers['content-type'].partition(';')[0] == 'text/html'
                 assert response.headers['cache-control']=='no-store'
+                markup = EntryPoint()
+                markup.feed(response.text)
+                assert markup.base == prefix + '/'
+                assert markup.script and markup.script.startswith('./assets/')
+                asset = await client.get(urljoin(markup.base, markup.script))
+                assert asset.status_code == 200
+                assert asset.headers['content-type'].partition(';')[0] == 'text/javascript'
+                assert asset.content == (frontend / markup.script).read_bytes()
             assert (await client.get(prefix+'/tables/inventory/extra')).status_code==404
     asyncio.run(check())

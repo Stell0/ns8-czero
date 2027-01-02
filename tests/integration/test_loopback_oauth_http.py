@@ -71,7 +71,12 @@ def test_native_reader_approval_consent_reconnect_and_exact_token_callback(cimd_
                         assert (await user.post('/oauth/token', data={**token, **changed})).status_code == 400
                     pair = await user.post('/oauth/token', data=token)
                     assert pair.status_code == 200 and pair.json()['scope'] == 'c0:read'
-                    assert (await user.get('/api/v1/profile', headers={'Authorization': 'Bearer ' + pair.json()['access_token']})).status_code == 200
+                    async with browser(app) as token_client:
+                        assert (await token_client.get('/api/v1/profile')).status_code == 401
+                        authorized = await token_client.get('/api/v1/profile',
+                            headers={'Authorization': 'Bearer ' + pair.json()['access_token']})
+                        assert authorized.status_code == 200
+                        assert authorized.json()['id'] == profile['id']
                     assert (await user.post('/oauth/token', data=token)).status_code == 400
                     saved = registry.clients._lookup(URL)
                     assert saved['redirect_uris'] == [registered] and saved['allowed_scopes'] == ['c0:read']

@@ -4,13 +4,17 @@
 
 Actual provider HTTPS, native recovery and Chromium remain full CI gates.
 """
+import os
 from pathlib import Path
 from urllib.parse import parse_qs,urljoin,urlsplit
 
 from fastapi.testclient import TestClient
+import pytest
 
 from test_session_renewal_http import renewing_app
 from test_auth_http import ORIGIN
+
+pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
 
 
 def test_exact_native_form_helper_verifies_offline_issuance_and_cookie(renewing_app,monkeypatch):

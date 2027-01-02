@@ -9,6 +9,7 @@ import pytest
 from c0_ingest.errors import C0Error
 from c0_projects.model import Item, sha
 from c0_projects.publish import parts, sync_part
+from czero_core.identity import Role
 from test_auth_http import application, ORIGIN
 from test_ingestion_samples_http import sample_connection
 from test_knowledge_http import knowledge_http
@@ -41,6 +42,30 @@ def test_projects_use_explicit_protected_selection_and_actual_signed_http(space_
             assert (await client.get(duplicate)).status_code == 422
             client.headers['Authorization'] = 'Bearer ' + member
             assert (await client.get('/api/v1/project', params=selector)).status_code == 403
+            client.headers['Authorization'] = 'Bearer ' + owner
+
+            other = await create_space(client, space_http)
+            other_selector = {'space_id': other['id']}
+            other_project = await client.post('/api/v1/project/initialize', params=other_selector, json={
+                **values, 'manifest': {**values['manifest'], **other_selector,
+                    'project_id': other['id'], 'name': 'Other synthetic project'}})
+            assert other_project.status_code == 200
+            assert (await client.get('/api/v1/project', params=other_selector)).json() == other_project.json()
+
+            access = app.state.auth.access
+            owner_actor = access.resolve(app.state.auth.oidc.verify_access_token(owner))
+            account = next(row for row in access.list_accounts(owner_actor) if row['username'] == 'member')
+            access.set_role(owner_actor, account['id'], Role.READER)
+            reader = access.resolve(app.state.auth.oidc.verify_access_token(member))
+            app.state.spaces.set_grant(owner_actor, space['id'], reader.user_id, Role.READER,
+                expected_revision=0, idempotency_key='grant-project-reader')
+            client.headers['Authorization'] = 'Bearer ' + member
+            granted = await client.get('/api/v1/project', params=selector)
+            assert granted.status_code == 200 and granted.json() == first.json()
+            assert granted.json()['data']['manifest']['project_id'] == space['id']
+            denied = await client.get('/api/v1/project', params=other_selector)
+            assert denied.status_code == 403 and denied.json() == {'detail': 'forbidden'}
+
             client.headers['Authorization'] = 'Bearer ' + owner
             record_id = first.json()['id']
             forbidden = await client.put('/api/v1/objects/' + record_id, params=selector,

@@ -342,16 +342,32 @@ def test_application_approval_does_not_apply_after_the_handoff_expires_during_me
     asyncio.run(check())
 
 
+def pending_flow_cookies(user):
+    return {cookie.name: cookie.value for cookie in user.cookies.jar
+            if cookie.name.startswith('__Host-c0-flow-') or cookie.name in ('c0_onboarding', 'c0_consent')}
+
+
+@pytest.mark.parametrize('method', ['GET', 'POST'])
 @pytest.mark.parametrize('change', [{'resource': RESOURCE + '/wrong'}, {'redirect_uri': 'javascript:alert(1)'},
     {'code_challenge_method': 'plain'}, {'client_secret': 'rejected'}, {'response_type': 'token'}])
-def test_invalid_first_connection_does_not_create_handoff_or_fetch(cimd_http, monkeypatch, certificates, change):
+def test_invalid_first_connection_does_not_create_handoff_or_fetch(cimd_http, monkeypatch, certificates, change, method):
     async def check():
-        app, _, registry = cimd_http
+        app, *_ = cimd_http
         async with Harness(monkeypatch, certificates) as harness:
             app.state.cimd.fetcher = harness.fetcher
             async with browser(app) as user:
-                response = await user.get('/oauth/authorize', params=parameters(**change)[0])
-                assert response.status_code == 400 and 'c0_onboarding' not in user.cookies
+                raw, _ = parameters()
+                field = 'params' if method == 'GET' else 'data'
+                before = pending_flow_cookies(user)
+                response = await user.request(method, '/oauth/authorize', **{field: {**raw, **change}})
+                assert response.status_code == 400
+                assert pending_flow_cookies(user) == before
+                assert not harness.requests
+
+                accepted = await user.request(method, '/oauth/authorize', **{field: raw})
+                assert accepted.status_code == 302 and urlsplit(accepted.headers['location']).path == '/oauth/connect'
+                assert len(pending_flow_cookies(user)) == len(before) + 1
+                assert user.binding_cookie in pending_flow_cookies(user)
                 assert not harness.requests
     asyncio.run(check())
 
@@ -360,12 +376,14 @@ def test_duplicate_known_or_unknown_fields_fail_before_handoff(cimd_http):
     async def check():
         app, *_ = cimd_http
         async with browser(app) as user:
+            before = pending_flow_cookies(user)
             for method in ('GET', 'POST'):
                 for field in ('client_id', 'future_extension'):
                     raw = parameters()[0]; raw['future_extension'] = 'ignored'
                     value = urlencode([*raw.items(), (field, raw[field])])
                     response = await user.get('/oauth/authorize?' + value) if method == 'GET' else await user.post('/oauth/authorize', content=value, headers={'Content-Type': 'application/x-www-form-urlencoded'})
-                    assert response.status_code == 400 and 'c0_onboarding' not in user.cookies
+                    assert response.status_code == 400
+                    assert pending_flow_cookies(user) == before
     asyncio.run(check())
 
 

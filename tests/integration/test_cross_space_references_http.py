@@ -22,7 +22,7 @@ from czero_core.sessions import SessionService
 from czero_core.spaces import SpaceService
 from czero_core.objects import ObjectService
 from czero_core.wiki import WikiService
-from test_auth_http import application, ORIGIN
+from test_auth_http import application, create_synthetic_app, ORIGIN
 from test_knowledge_http import knowledge_http
 from test_mcp_http import transport, RESOURCE
 from test_personal_core_compatibility import personal, provision
@@ -62,14 +62,13 @@ def list_args(source_space, target_space, data):
 
 
 @pytest.mark.parametrize('operation', ['create', 'blind-delete'])
-def test_rest_personal_editor_keeps_reader_application_role(personal, monkeypatch, operation):
+def test_rest_personal_editor_keeps_reader_application_role(personal, monkeypatch, tmp_path, operation):
     service, owner, _, _, login, _ = personal
     access, database = service.access, service.database
     monkeypatch.setenv('CZERO_MODULE_ID', 'czero900')
     monkeypatch.setenv('CZERO_DATABASE_URL', database.engine.url.render_as_string(hide_password=False))
     monkeypatch.setenv('CZERO_SOURCE_DIR', str(service.sources.originals.root))
     from czero_app.auth import AppAuth
-    from czero_app.main import create_app
 
     directory = provision(personal)
     member = login(directory['directory_id'])
@@ -92,8 +91,9 @@ def test_rest_personal_editor_keeps_reader_application_role(personal, monkeypatc
     cookie = sessions.create(identity)
     csrf = sessions.get(cookie).csrf_token
     oidc = SimpleNamespace(config=OidcConfig(access.issuer, 'czero900', 'synthetic', ORIGIN))
-    app = create_app('czero900', Path(__file__).resolve().parents[2]/'app/frontend/dist', '',
-                     database, auth=AppAuth(access, sessions, oidc))
+    app = create_synthetic_app(monkeypatch, tmp_path, 'czero900',
+                               Path(__file__).resolve().parents[2]/'app/frontend/dist', '',
+                               database, auth=AppAuth(access, sessions, oidc))
     params = {'space_id': source_space}
     source_endpoint = {'kind': 'page', 'id': source['id']}
     target_endpoint = {'kind': 'page', 'id': target['id'], 'space_id': target_space}
@@ -277,15 +277,12 @@ def test_browser_mutations_keep_csrf(reference_http):
     asyncio.run(check())
 
 
+@pytest.mark.parametrize('reference_http', [False], indirect=True, ids=['protected-documentation'])
 def test_oauth_revocation_regrant_and_blind_delete(reference_http):
     async def check():
         fixture, owner, source, target, data = reference_http
         app, _, _, _, _, issue, _, member_token = fixture
         access, spaces = app.state.auth.access, app.state.spaces
-        with access.database.engine.connect() as c:
-            if str(spaces.shared_id(c)) == target:
-                # Shared access cannot be independently revoked by a protected grant.
-                return
         native=app.state.auth.oidc.verify_access_token(member_token)
         with pytest.raises(PermissionDenied): access.resolve(native)
         member=next(a for a in access.list_accounts(owner) if a['username']=='member')

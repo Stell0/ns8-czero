@@ -1,6 +1,8 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 import asyncio
 from datetime import datetime, timedelta, timezone
+import json
+import os
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 import pytest
@@ -17,6 +19,8 @@ from test_access import access, identity, owner_actor, record_unadmitted, accoun
 from test_auth_http import application, begin_website_sign_in, ORIGIN
 from test_knowledge_http import knowledge_http
 from test_mcp_http import transport
+
+pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
 
 
 def setup(access, **kwargs):
@@ -71,10 +75,29 @@ def test_membership_change_and_regrant_never_revive_keys(access):
     with pytest.raises(TokenRejected): keys.verify(token,resource=keys.resource)
 
 
-@pytest.mark.parametrize('scopes,spaces,days', [({'c0:admin'},[],90),({'c0:read'},[],90),({'c0:read'},None,0)])
-def test_invalid_creation(access,scopes,spaces,days):
-    keys,owner,shared=setup(access)
-    with pytest.raises(ValueError):keys.create(owner,name='Invalid',scopes=scopes,space_ids=spaces or [],lifetime_days=days)
+def test_invalid_creation(access):
+    keys, owner, shared = setup(access)
+    with pytest.raises(ValueError, match='^invalid_key_scopes$'):
+        keys.create(owner, name='Invalid', scopes={'c0:admin'}, space_ids=[shared])
+    with pytest.raises(ValueError, match='^invalid_key_spaces$'):
+        keys.create(owner, name='Invalid', scopes={'c0:read'}, space_ids=[])
+
+
+@pytest.mark.parametrize('days', [0, 366])
+def test_invalid_key_lifetime_reaches_expiration_guard(access, days):
+    keys, owner, shared = setup(access)
+    with pytest.raises(ValueError, match='^invalid_key_expiration$'):
+        keys.create(owner, name='Invalid', scopes={'c0:read'}, space_ids=[shared], lifetime_days=days)
+
+
+@pytest.mark.parametrize('days', [1, 365, None], ids=['minimum', 'maximum', 'indefinite'])
+def test_valid_key_lifetimes_create_usable_keys(access, days):
+    now = datetime.now(timezone.utc)
+    keys, owner, shared = setup(access, now=lambda: now)
+    created = keys.create(owner, name='Boundary', scopes={'c0:read'}, space_ids=[shared], lifetime_days=days)
+    expected = None if days is None else now + timedelta(days=days)
+    assert created['expires_at'] == expected
+    assert keys.verify(created['key'], resource=keys.resource).expires_at == expected
 
 
 @pytest.mark.parametrize('prefix', ['', '/czero/czero900'])
@@ -108,7 +131,9 @@ def test_browser_create_rest_mcp_logout_and_revoke(knowledge_http):
         async with AsyncClient(transport=ASGITransport(app=app),base_url=ORIGIN) as browser:
             state=parse_qs(urlsplit((await browser.get('/auth/login')).headers['location']).query)['state'][0]
             await browser.get('/auth/callback',params={'state':state,'code':'unit-only-code'})
-            me=(await browser.get('/api/v1/me')).json()
+            signed_in = await browser.get('/api/v1/me')
+            assert signed_in.status_code == 200
+            me = signed_in.json()
             spaces=(await browser.get('/api/v1/spaces')).json()['spaces']
             shared=spaces[0]['id']
             headers={'Origin':ORIGIN,'X-C0-CSRF':me['csrf_token']}
@@ -138,12 +163,17 @@ def test_browser_create_rest_mcp_logout_and_revoke(knowledge_http):
 
             assert (await browser.post('/auth/logout',headers=headers)).status_code==200
             assert (await browser.get('/api/v1/me')).status_code==401
-            assert (await browser.get('/api/v1/me',headers=bearer)).status_code==200
+            key_profile = await browser.get('/api/v1/me', headers=bearer)
+            assert key_profile.status_code == 200
+            assert key_profile.json()['id'] == me['id']
             # Start a fresh website sign-in to revoke the independently held key.
             started=await begin_website_sign_in(browser,ORIGIN)
             state=parse_qs(urlsplit(started.headers['location']).query)['state'][0]
             await browser.get('/auth/callback',params={'state':state,'code':'unit-only-code'})
-            headers['X-C0-CSRF']=(await browser.get('/api/v1/me')).json()['csrf_token']
+            signed_in_again = await browser.get('/api/v1/me')
+            assert signed_in_again.status_code == 200
+            assert signed_in_again.json()['id'] == me['id']
+            headers['X-C0-CSRF'] = signed_in_again.json()['csrf_token']
             assert (await browser.delete('/api/v1/api-keys/'+data['id'],headers=headers)).status_code==204
             assert (await browser.get('/api/v1/me',headers=bearer)).status_code==401
     asyncio.run(check())
@@ -214,6 +244,23 @@ def test_legacy_oauth_token_with_api_key_prefix_remains_valid(transport):
                 async with Client(streamable_http_client(ORIGIN+'/mcp',http_client=http)) as client:
                     assert not (await client.call_tool('get_profile',{})).is_error
     asyncio.run(check())
+
+
+def test_imported_transport_records_tool_counts_in_test_directory(transport, tmp_path):
+    app, child, _, _, pair, *_ = transport
+    counts = tmp_path / 'tool-counts.json'
+    assert counts.is_file(), 'MCP app did not initialize tool counts in its test directory'
+    assert json.loads(counts.read_text()) == {'success': 0, 'error': 0}
+
+    async def check():
+        async with child.router.lifespan_context(child):
+            async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=ORIGIN,
+                    headers={'Authorization': 'Bearer ' + pair.access_token}) as http:
+                async with Client(streamable_http_client(ORIGIN + '/mcp', http_client=http)) as client:
+                    assert not (await client.call_tool('object_types_list', {})).is_error
+
+    asyncio.run(check())
+    assert json.loads(counts.read_text()) == {'success': 1, 'error': 0}
 
 
 def test_older_writer_revisions_cannot_revive_a_key(access):

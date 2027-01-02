@@ -24,14 +24,14 @@ from czero_core.database import Database
 from czero_core.identity import TokenVerifier, VerifiedIdentity
 from czero_core.migrate import migrate_database
 from czero_core.oidc import OidcClient
-from test_auth_http import ORIGIN, PrivateFixture
+from test_auth_http import create_synthetic_app, ORIGIN, PrivateFixture
 from test_oauth_server_http import authorize, CALLBACK, RESOURCE
 
 pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
 
 
 @pytest.fixture
-def renewing_app(monkeypatch, request):
+def renewing_app(monkeypatch, request, tmp_path):
     from czero_app.auth import AppAuth
     import czero_app.auth as auth_module
     import czero_core.oidc as oidc_module
@@ -113,13 +113,13 @@ def renewing_app(monkeypatch, request):
     monkeypatch.setattr(auth_module, 'OidcClient', provider)
     url = os.getenv('CZERO_APP_TEST_DATABASE_URL', os.environ['CZERO_TEST_DATABASE_URL'])
     monkeypatch.setenv('CZERO_DATABASE_URL', url)
-    from czero_app.main import create_app
     database = Database(url)
     migrate_database(database)
     auth = AppAuth.from_env(database, '')
     assert auth is not None and auth.sessions.authority is not None
     auth.sessions._now = auth.sessions.authority._now = lambda:clock[0]
-    app = create_app('czero901', Path(__file__).resolve().parents[2]/'app/frontend/dist', '', database, auth=auth)
+    app = create_synthetic_app(monkeypatch, tmp_path, 'czero901',
+                               Path(__file__).resolve().parents[2]/'app/frontend/dist', '', database, auth=auth)
     app.state.delegated_grants._now = app.state.oauth_consent._now = lambda:clock[0]
     actor = auth.access.resolve(VerifiedIdentity(issuer,'owner',str(owner),'owner','Owner',clock[0]+300))
     saved = app.state.oauth_clients.register(actor, 'Renewable HTTP '+uuid4().hex, [CALLBACK], scopes=['c0:read','c0:write'])

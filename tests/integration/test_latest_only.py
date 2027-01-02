@@ -1,12 +1,13 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 """Publication, deletion and payload-free retries against real PostgreSQL."""
 import json
+import os
 from uuid import UUID,uuid4
 
 import pytest
 from sqlalchemy import text
 
-from czero_core.current_content import ContentSuperseded
+from czero_core.current_content import CONTENT_LOCK, ContentSuperseded
 from czero_core.documents import DocumentService
 from czero_core.identity import PermissionDenied, Role
 from test_access import access
@@ -17,6 +18,8 @@ from test_spaces import spaces,create,member
 from test_knowledge_http import knowledge_http
 from test_auth_http import application
 from test_spaces_http import space_http
+
+pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
 
 
 def test_source_atomic_failure_replacement_and_a_b_a(sources):
@@ -44,6 +47,13 @@ def test_source_atomic_failure_replacement_and_a_b_a(sources):
     execute(sources,'source.extract',third['id'])
     assert third['id']!=first['id'] and third['number']>second['number']
     assert len(service.versions(actor,current['id']))==1
+    with pytest.raises(ContentSuperseded):service.document(actor,first['id'])
+    with pytest.raises(ContentSuperseded):service.citation(actor,citation['id'])
+    third_body=service.document(actor,third['id'])
+    assert third_body['version_id']==third['id'] and third_body['body']=='OLD-ONLY-MARKER current A'
+    fresh_chunk=service.chunks(actor,third_body['id'])[0]
+    fresh_citation=service.citation(actor,fresh_chunk['id'])
+    assert fresh_citation['version_id']==third['id'] and fresh_citation['body']==third_body['body']
     execute(sources,'source.cleanup',UUID(int=0))
     assert not service.originals.path(first['id']).exists()
     assert not service.originals.path(second['id']).exists()
@@ -98,27 +108,65 @@ def test_normalized_text_reconciliation_keeps_current_chunks(sources):
 
 
 def test_claim_publication_race_invalidates_evidence_after_committed_claim(knowledge,monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor,TimeoutError
+    from concurrent.futures import ThreadPoolExecutor
+    from queue import Empty, Queue
     from threading import Event
+    from time import monotonic
+
     service,wiki,sources=knowledge;actor=wiki[1]
     version,document,chunk=evidence(knowledge)
     entity=create_entity(wiki)
     replacement=upload(sources,b'Replacement evidence',source_id=version['source_id'],expected_revision=1)
-    observed=Event();release=Event();original=service._evidence
+    engine=service.database.engine
+    claim_backend=Queue()
+    publisher_backend=Queue()
+    release=Event()
+    original=service._evidence
+
     def hold(connection,values):
-        result=original(connection,values);observed.set()
-        assert release.wait(10),'Controlled evidence reader was not released'
+        result=original(connection,values)
+        claim_backend.put(connection.connection.driver_connection.info.backend_pid)
+        assert release.wait(15),'Controlled evidence reader was not released'
         return result
+
+    def publish():
+        with engine.begin() as connection:
+            connection.execute(text("SET LOCAL statement_timeout = '10s'"))
+            publisher_backend.put(connection.connection.driver_connection.info.backend_pid)
+            return sources[2].get('source.extract').execute(connection, {'version_id':str(replacement['id'])})
+
     monkeypatch.setattr(service,'_evidence',hold)
     with ThreadPoolExecutor(max_workers=2) as pool:
         claiming=pool.submit(service.create_claim,actor,entity['id'],'observed',{'current':True},
             evidence_chunk_ids=[str(chunk['id'])],idempotency_key='raced-evidence')
         try:
-            assert observed.wait(5)
-            publishing=pool.submit(execute,sources,'source.extract',replacement['id'])
-            with pytest.raises(TimeoutError):publishing.result(timeout=.2)
-        finally:release.set()
-        assertion=claiming.result(timeout=10);publishing.result(timeout=10)
+            try:
+                claim_pid=claim_backend.get(timeout=5)
+            except Empty:
+                pytest.fail('Claim did not acquire the evidence lock')
+            publishing=pool.submit(publish)
+            try:
+                publisher_pid=publisher_backend.get(timeout=5)
+            except Empty:
+                pytest.fail('Publisher did not reach its database transaction')
+            assert publisher_pid!=claim_pid
+            with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as observer:
+                deadline=monotonic()+5
+                while monotonic()<deadline and not publishing.done():
+                    waiting=observer.execute(text("""SELECT :claim = ANY(pg_blocking_pids(:publisher))
+                        AND EXISTS (SELECT 1 FROM pg_locks WHERE pid=:publisher
+                            AND locktype='advisory' AND mode='ExclusiveLock' AND NOT granted
+                            AND classid=0 AND objid=CAST(:key AS oid) AND objsubid=1)"""),
+                        {'claim':claim_pid,'publisher':publisher_pid,'key':CONTENT_LOCK}).scalar_one()
+                    if waiting:
+                        break
+                else:
+                    pytest.fail('Publisher was never observed waiting on the claim transaction content lock')
+        finally:
+            release.set()
+        assertion=claiming.result(timeout=10)
+        assert publishing.result(timeout=10)['state']=='ready'
+    assert sources[0].document(actor,replacement['id'])['body']=='Replacement evidence'
     current=service.get_claim(actor,assertion['id'])
     assert current['evidence_stale'] and current['evidence'][0]['status']=='superseded'
     assert current['evidence'][0]['body'] is None

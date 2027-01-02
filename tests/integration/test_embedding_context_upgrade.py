@@ -1,7 +1,7 @@
 # Copyright (C) 2026 C0 contributors; SPDX-License-Identifier: GPL-3.0-or-later
 import os
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID,uuid4
 
 from alembic import command
 from alembic.config import Config
@@ -23,12 +23,17 @@ def test_populated_predecessor_profile_and_vector_survive_upgrade_and_restart():
     admin=create_engine(parsed,hide_parameters=True)
     name='c0_context_migration_'+uuid4().hex
     database=None
+    created=False
     try:
         with admin.connect().execution_options(isolation_level='AUTOCOMMIT') as c:c.execute(text('CREATE DATABASE '+name))
-        database=Database(parsed.set(database=name).render_as_string(hide_password=False))
+        created=True
+        url=parsed.set(database=name).render_as_string(hide_password=False)
+        database=Database(url)
         config=Config();config.set_main_option('script_location',str(Path(czero_core.migrate.__file__).with_name('migrations')))
         settings=EmbeddingSettings('https://embedding.example.test/v1','legacy',dimensions=3)
-        profile,fingerprint=profile_identity(settings)
+        # Frozen output from the profile identity before input_format existed.
+        profile=UUID('368d9333-6253-5ba8-a55e-271b3af7a1c9')
+        fingerprint='c2444f3d1f46995d29815cd8fc8c9e28897e8e720c96390cb3fe8d569754c3b2'
         with database.engine.begin() as c:
             config.attributes['connection']=c;command.upgrade(config,'0036_document_bm25')
             c.execute(text('''INSERT INTO c0_embedding_profiles(id,fingerprint,model,dimensions,generation,active)
@@ -47,15 +52,21 @@ def test_populated_predecessor_profile_and_vector_survive_upgrade_and_restart():
                 VALUES(:space,:id,:profile,7,:chunk,:hash,CAST(:vector AS vector))'''),
                 {'space':space,'id':uuid4(),'profile':profile,'chunk':chunk,'hash':'b'*64,'vector':vector_literal([1,0,0],3)})
             before=c.execute(text('SELECT row_to_json(e)::text FROM c0_embeddings e')).scalars().all()
-        migrate_database(database);migrate_database(database);database.engine.dispose()
+        migrate_database(database);migrate_database(database);database.close()
+        database=Database(url)
+        store=EmbeddingStore(database,EmbeddingClient(settings))
+        assert profile_identity(settings)==(profile,fingerprint)
+        assert (store.profile_id,store.fingerprint)==(profile,fingerprint)
         with database.engine.connect() as c:
-            row=c.execute(text('SELECT * FROM c0_embedding_profiles WHERE id=:id'),{'id':profile}).mappings().one()
+            row=store._profile(c)
+            assert row is not None
             assert row['generation']==7 and row['active'] and row['input_format']=='legacy'
-            assert row['fingerprint']==fingerprint
+            assert (row['id'],row['fingerprint'])==(profile,fingerprint)
             assert c.execute(text('SELECT row_to_json(e)::text FROM c0_embeddings e')).scalars().all()==before
-            assert EmbeddingStore(database,EmbeddingClient(settings))._ready(c,dict(row))
+            assert store._ready(c,row)
         assert database.health()['status']=='ok'
     finally:
         if database is not None:database.close()
-        with admin.connect().execution_options(isolation_level='AUTOCOMMIT') as c:c.execute(text('DROP DATABASE '+name+' WITH (FORCE)'))
+        if created:
+            with admin.connect().execution_options(isolation_level='AUTOCOMMIT') as c:c.execute(text('DROP DATABASE '+name+' WITH (FORCE)'))
         admin.dispose()

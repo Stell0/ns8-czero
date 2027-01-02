@@ -34,9 +34,11 @@ def test_identity_close_failure_still_disposes_database(application, monkeypatch
     monkeypatch.setattr(CimdPolicyService, 'sync_policy', sync_policy)
 
     async def check():
+        entered_body = False
         with pytest.raises(RuntimeError, match='identity close failure'):
             async with app.router.lifespan_context(app):
-                assert not startup_fails
+                entered_body = True
+        assert entered_body is (not startup_fails)
         assert closed == ['identity', 'database']
 
     asyncio.run(check())

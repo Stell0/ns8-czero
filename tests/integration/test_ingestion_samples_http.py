@@ -179,13 +179,13 @@ def test_sample_full_sync_readback_repeat_and_uncertain_reply(sample_connection,
         assert code == 1 and failed['status'] == 'failed'
     with monkeypatch.context() as m:
         m.setattr(GitHubC0, 'call', uncertain)
-        first, code = sync(config, args)
+        first, retry_code = sync(config, args)
+    assert retry_code == 2 and first['status'] == 'verified_partial'
     assert not wiki_requests
     assert first['stats']['wiki_written'] == 0
     config['sync'] = {'publish_wiki': True}
     published, code = sync(config, args)
     assert code == 2 and published['stats']['wiki_written'] == 2
-    assert code == 2 and first['status'] == 'verified_partial'
     assert first['stats']['documents_verified'] == 1 and first['stats']['search_verified'] == 1
     assert counts(knowledge_http[4], selected['space_id'])['c0_source_versions'] == 1
     before = counts(knowledge_http[4], selected['space_id'])

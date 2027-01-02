@@ -102,7 +102,21 @@ def test_concurrent_handoff_has_one_winner(onboarding):
 ])
 def test_malformed_requests_are_rejected_before_storage(onboarding, changes):
     service, fixture = onboarding
-    with pytest.raises(OnboardingRejected): service.begin(parameters(onboarding, **changes)[0])
+    access = service.grants.access
+
+    def pending_rows():
+        with access.database.engine.connect() as connection:
+            return set(connection.execute(text('SELECT hash FROM c0_client_onboarding WHERE issuer=:issuer'),
+                                          {'issuer': access.issuer}).scalars())
+
+    raw, _ = parameters(onboarding)
+    initial = pending_rows()
+    service.begin(raw)
+    before_rejection = pending_rows()
+    assert initial < before_rejection and len(before_rejection - initial) == 1
+    with pytest.raises(OnboardingRejected):
+        service.begin({**raw, **changes})
+    assert pending_rows() == before_rejection
     assert service.requests(fixture[-1][3].actor) == []
 
 

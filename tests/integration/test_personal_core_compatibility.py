@@ -660,14 +660,17 @@ def test_late_provenance_updates_preserve_body_and_local_overrides(personal):
     first=submit(personal,owner,metadata={'related_import_key':'101'})
     with service.database.engine.begin() as c:
         registry.get('source.extract').execute(c,{'version_id':first['version_id']})
+    selected=service.sources.in_space(owner['space_id']);actor=login(owner['directory_id'])
+    body=selected.document(actor,first['version_id'])['body']
+    assert body=='Original message body'
     linked={'related_import_key':'101','transcript_source_id':str(uuid4())}
     updated=submit(personal,owner,metadata=linked)
     assert updated['source_id']==first['source_id']
-    selected=service.sources.in_space(owner['space_id']);actor=login(owner['directory_id'])
+    assert submit(personal,owner,metadata=linked)['state']=='unchanged'
     source=selected.get(actor,first['source_id'])
     assert source['metadata']['transcript_source_id']==linked['transcript_source_id']
-    assert submit(personal,owner,metadata=linked)['state']=='unchanged'
+    assert selected.document(actor,source['current_version_id'])['body']==body
     # An authored metadata edit retains priority over subsequent remote provenance.
-    selected.ingest_text(actor,idempotency_key='local-metadata',source_id=source['id'],title=source['title'],body='Original message body',metadata={'authored':'kept'},expected_revision=source['revision'])
+    selected.ingest_text(actor,idempotency_key='local-metadata',source_id=source['id'],title=source['title'],body=body,metadata={'authored':'kept'},expected_revision=source['revision'])
     assert submit(personal,owner,metadata=linked)['state']=='overridden'
     assert selected.get(actor,source['id'])['metadata']=={'authored':'kept'}

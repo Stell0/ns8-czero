@@ -19,7 +19,12 @@ ISSUER = 'https://idp.example.test/realm'
 
 
 @pytest.fixture
-def provider():
+def provider_requests():
+    return []
+
+
+@pytest.fixture
+def provider(provider_requests):
     key = RSAKey.generate_key(2048, {'kid': 'trusted', 'use': 'sig'})
     account, clock = str(uuid4()), [int(time.time())]
     options = {'active': True, 'http': 200, 'subject': 'owner', 'nonce': None}
@@ -29,6 +34,7 @@ def provider():
                   'preferred_username': 'owner', 'iat': clock[0] - 1, 'exp': clock[0] + options.get('access_seconds',300), 'typ': kind, **overrides}
         return jwt.encode({'alg': 'RS256', 'kid': 'trusted'}, claims, key)
     def handle(request):
+        provider_requests.append(request.url.path)
         if request.url.path.endswith('openid-configuration'):
             return httpx2.Response(200, json={'issuer': ISSUER, 'authorization_endpoint': ISSUER+'/auth',
                 'token_endpoint': ISSUER+'/token', 'jwks_uri': ISSUER+'/keys',
@@ -53,7 +59,10 @@ def provider():
             result['id_token'] = token('ID', **({} if options['nonce'] is False else {'nonce': options['nonce']}), **options.get('id_overrides', {}))
         if options.get('oversized'):
             result['private_padding'] = 'x'*65536
-        return httpx2.Response(200, json=result)
+        # Send the fixture's JSON bytes so non-finite numerics reach the
+        # provider lifetime validator instead of the mock's strict encoder.
+        return httpx2.Response(200, content=json.dumps(result).encode('utf-8'),
+                               headers={'Content-Type': 'application/json'})
     client = OidcClient(OidcConfig(ISSUER, 'native1', 's'*32, 'https://c0.example.test'),
                         transport=httpx2.MockTransport(handle))
     client._verifier = TokenVerifier(ISSUER, 'native1', {'keys': [key.as_dict(private=False)]})
@@ -65,11 +74,12 @@ def provider():
     client.close()
 
 
-def test_current_token_is_checked_with_provider_before_use(provider):
+def test_current_token_is_checked_with_provider_before_use(provider, provider_requests):
     client, options, calls, credential = provider
     result = client.check_renewal(credential())
     assert result.identity.subject == 'owner'
     assert calls == [('/realm/check', ['token', 'token_type_hint'])]
+    assert provider_requests == ['/realm/.well-known/openid-configuration', '/realm/check']
     assert 'private-refresh' not in repr(result)
     options['active'] = False
     with pytest.raises(RenewalRejected, match='^invalid_session$'):
@@ -163,20 +173,32 @@ def test_new_credential_refresh_deadline_honors_both_provider_windows(provider,a
 
 
 @pytest.mark.parametrize('lifetime',[None,True,False,-1,float('inf'),float('nan'),'120',{},[]])
-def test_malformed_provider_refresh_lifetime_is_rejected_without_private_data(provider,lifetime):
-    client,options,_,credential=provider
-    options['refresh_lifetime']=lifetime
-    with pytest.raises(RenewalRejected,match='^invalid_session$') as caught:
-        client.check_renewal(credential(exp=int(time.time())+10))
+def test_malformed_provider_refresh_lifetime_is_rejected_without_private_data(provider, lifetime, monkeypatch):
+    client, options, calls, credential = provider
+    options['refresh_lifetime'] = lifetime
+    validate_deadline = client._refresh_deadline
+    deadline_rejections = []
+
+    def observe_deadline(identity, result):
+        with pytest.raises(ValueError) as rejected:
+            validate_deadline(identity, result)
+        deadline_rejections.append(True)
+        raise rejected.value
+
+    monkeypatch.setattr(client, '_refresh_deadline', observe_deadline)
+    with pytest.raises(RenewalRejected, match='^invalid_session$') as caught:
+        client.check_renewal(credential(exp=int(time.time()) + 10))
+    assert calls == [('/realm/token', ['grant_type', 'refresh_token'])]
+    assert len(deadline_rejections) == 1
     assert 'private' not in str(caught.value).lower()
 
 
 @pytest.mark.parametrize('deadline',[None,True,'123',{},[],float('inf'),float('nan'),10**1000])
-def test_malformed_saved_refresh_deadline_cannot_select_a_schedule(provider,deadline):
-    client,_,calls,credential=provider
+def test_malformed_saved_refresh_deadline_cannot_select_a_schedule(provider, deadline, provider_requests):
+    client, _, _, credential = provider
     saved=json.loads(credential());saved['refresh_after']=deadline
     with pytest.raises(RenewalRejected):client.check_renewal(json.dumps(saved))
-    assert calls==[]
+    assert provider_requests == []
 
 
 def test_introspection_never_slides_an_existing_refresh_deadline(provider,monkeypatch):
@@ -231,13 +253,13 @@ def test_offline_refresh_cannot_drop_provider_attestation(provider, scope):
 
 
 @pytest.mark.parametrize('offline', ['true', 1, None, {}])
-def test_malformed_saved_offline_attestation_never_contacts_provider(provider, offline):
-    client, _, calls, credential = provider
+def test_malformed_saved_offline_attestation_never_contacts_provider(provider, offline, provider_requests):
+    client, _, _, credential = provider
     saved = json.loads(credential())
     saved['offline'] = offline
     with pytest.raises(RenewalRejected):
         client.check_renewal(json.dumps(saved))
-    assert calls == []
+    assert provider_requests == []
 
 
 @pytest.mark.parametrize('status', [502, 503, 504])

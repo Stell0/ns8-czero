@@ -2,17 +2,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Run the native expiry SQL against an actual renewable signed-HTTP session."""
 import json
+import os
 from pathlib import Path
 import time
 from types import SimpleNamespace
 from urllib.parse import parse_qs,urlsplit
 
 from fastapi.testclient import TestClient
+import pytest
 from sqlalchemy import event, text
 
 from czero_core.worker import WORKER_LOCK
 from test_session_renewal_http import renewing_app
 from test_auth_http import ORIGIN
+
+pytestmark = pytest.mark.skipif(not os.getenv('CZERO_TEST_DATABASE_URL'), reason='isolated PostgreSQL required')
 
 
 def test_native_recovery_expires_both_browser_bounds_before_fresh_sso(renewing_app,monkeypatch):

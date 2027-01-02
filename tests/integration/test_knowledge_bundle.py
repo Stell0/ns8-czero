@@ -218,6 +218,10 @@ def test_revocation_while_waiting_for_mutex_prevents_every_write_and_later_retry
             future.result(timeout=10)
     assert objects[0].list(owner, objects[2]) == []
     assert metadata_state(bundle, editor) == {'c0_knowledge_events':0,'c0_knowledge_receipts':0}
+    with pytest.raises(PermissionDenied):
+        bundle.apply(editor, operations, idempotency_key='revoked-waiter')
+    assert objects[0].list(owner, objects[2]) == []
+    assert metadata_state(bundle, editor) == {'c0_knowledge_events':0,'c0_knowledge_receipts':0}
 
 
 def test_space_grants_cap_writes_and_references_never_select_another_space(spaces, bundle, wiki, objects):

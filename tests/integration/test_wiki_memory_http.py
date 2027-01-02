@@ -24,7 +24,7 @@ from czero_core.identity import PermissionDenied, Role, VerifiedIdentity
 from czero_core.oauth_clients import OAuthClientService
 from czero_core.worker import Worker
 from czero_app.knowledge import PageUpsert
-from test_auth_http import application, ORIGIN
+from test_auth_http import application, create_synthetic_app, ORIGIN
 from test_knowledge_http import knowledge_http
 from test_mcp_http import transport, RESOURCE
 
@@ -324,10 +324,9 @@ def test_real_unready_chunks_report_structured_error_then_same_key_succeeds(tran
     asyncio.run(check())
 
 
-def test_exact_native_wiki_receipts_helper_survives_app_reconstruction(knowledge_http,monkeypatch):
+def test_exact_native_wiki_receipts_helper_survives_app_reconstruction(knowledge_http,monkeypatch,tmp_path):
     import importlib.util
     from types import SimpleNamespace
-    from czero_app.main import create_app
     path=Path(__file__).parents[1]/'oidc_probe.py'
     spec=importlib.util.spec_from_file_location('native_memory_receipts',path)
     import sys
@@ -347,7 +346,8 @@ def test_exact_native_wiki_receipts_helper_survives_app_reconstruction(knowledge
                     return await asyncio.to_thread(probe.seed_wiki_memory,browser,profile)
                 await asyncio.to_thread(probe.verify_wiki_memory_receipts,browser,profile,expected)
         expected=await use(app)
-        rebuilt=create_app('czero900',base_path='',database=knowledge_http[4],auth=app.state.auth)
+        rebuilt = create_synthetic_app(monkeypatch, tmp_path / 'rebuilt', 'czero900', base_path='',
+                                       database=knowledge_http[4], auth=app.state.auth)
         await use(rebuilt,expected)
     asyncio.run(check())
 

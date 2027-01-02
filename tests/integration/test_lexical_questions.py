@@ -225,7 +225,7 @@ def test_bm25_keeps_gin_discovery_and_does_not_truncate_long_queries(knowledge_h
         app,token,*_=knowledge_http
         async with AsyncClient(transport=ASGITransport(app=app),base_url=ORIGIN,
                 headers={'Authorization':'Bearer '+token}) as http:
-            space,_=await corpus(http,knowledge_http,space_http)
+            space,rows=await corpus(http,knowledge_http,space_http)
             query='How can I enable scheduled backup in Example Mail 8?'
             with knowledge_http[4].engine.begin() as connection:
                 groups=query_groups(connection,query);assert groups
@@ -234,9 +234,20 @@ def test_bm25_keeps_gin_discovery_and_does_not_truncate_long_queries(knowledge_h
                     'EXPLAIN SELECT document_id FROM c0_lexical_terms WHERE variants && CAST(:variants AS text[])'),
                     {'variants':groups[0]}))
                 assert 'c0_lexical_terms_variants' in plan
-            words=['opaqueword'+chr(97+i//26)+chr(97+i%26) for i in range(33)]
-            response=await http.get('/api/v1/knowledge/search',params={'space_id':space['id'],
-                'query':query+' '+' '.join(words),'kind':'source','mode':'text','rerank':'off'})
-            assert response.status_code==200 and response.json()['hits']
-            assert response.json()['lexical_strategy']=='bm25'
+                prefix = ' '.join(f'absentterm{i:02d}' for i in range(33))
+                marker = 'dashboard'
+                query = f'{prefix} {marker}'
+                assert len(query) <= 512
+                marker_positions = [position for position, group in enumerate(query_groups(connection, query), start=1)
+                                    if marker in group]
+                assert len(marker_positions) == 1 and marker_positions[0] > 32
+            params={'space_id':space['id'],'kind':'source','mode':'text','rerank':'off'}
+            control=await http.get('/api/v1/knowledge/search',params={**params,'query':prefix})
+            assert control.status_code==200 and control.json()['hits']==[]
+            response=await http.get('/api/v1/knowledge/search',params={**params,'query':query})
+            assert response.status_code==200
+            result=response.json()
+            assert result['lexical_strategy']=='bm25'
+            assert {hit['citation']['source_id'] for hit in result['hits']}=={rows[0]['source_id']}
+            assert all(marker in hit['citation']['body'] for hit in result['hits'])
     asyncio.run(check())

@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timezone
+from hashlib import sha256
 import os
 import secrets
 from uuid import UUID, uuid4
@@ -51,6 +52,14 @@ def redeem(service, client, values, **overrides):
 def test_codes_tokens_are_hash_only_exactly_bound_and_single_use(grants):
     service, _, client, session, _, _, _ = grants
     values = issue(service, client, session)
+    code_digest = sha256(values[0].encode('ascii')).hexdigest()
+    with service.access.database.engine.connect() as connection:
+        # Compare stored encodings in SQL without fetching raw credential rows.
+        grant_id, matches = connection.execute(text('''SELECT c.grant_id, c.hash=:digest
+            FROM c0_oauth_codes c JOIN c0_oauth_grants g ON g.id=c.grant_id
+            WHERE g.account_id=:account AND g.client_id=:client'''),
+            {'digest': code_digest, 'account': session.actor.user_id, 'client': UUID(client['client_id'])}).one()
+        assert matches
     for changes in [{'resource': ORIGIN + '/other'}, {'callback': CALLBACK + '/other'}, {'verifier': 'x' * 43}]:
         with pytest.raises(GrantRejected, match='^invalid_grant$'):
             redeem(service, client, values, **changes)
@@ -65,10 +74,14 @@ def test_codes_tokens_are_hash_only_exactly_bound_and_single_use(grants):
     with pytest.raises(GrantRejected):
         service.verify(pair.access_token, resource=ORIGIN + '/other')
     with service.access.database.engine.connect() as connection:
-        # Only count/category diagnostics; never materialize raw token rows.
-        assert connection.execute(text('''SELECT count(*) FROM c0_oauth_tokens t
-            JOIN c0_oauth_grants g ON g.id=t.grant_id WHERE g.account_id=:id
-            AND length(t.hash)=64'''), {'id': session.actor.user_id}).scalar_one() == 2
+        assert connection.execute(text('SELECT count(*) FROM c0_oauth_codes WHERE grant_id=:id'),
+                                  {'id': grant_id}).scalar_one() == 0
+        stored = connection.execute(text('''SELECT kind, hash=CASE kind
+            WHEN 'access' THEN :access_digest WHEN 'refresh' THEN :refresh_digest END
+            FROM c0_oauth_tokens WHERE grant_id=:id ORDER BY kind'''),
+            {'id': grant_id, 'access_digest': sha256(pair.access_token.encode('ascii')).hexdigest(),
+             'refresh_digest': sha256(pair.refresh_token.encode('ascii')).hexdigest()}).all()
+        assert stored == [('access', True), ('refresh', True)]
         columns = connection.execute(text("""SELECT column_name FROM information_schema.columns
             WHERE table_name IN ('c0_oauth_codes','c0_oauth_tokens')""")).scalars().all()
         assert not {'code', 'token', 'access_token', 'refresh_token'} & set(columns)

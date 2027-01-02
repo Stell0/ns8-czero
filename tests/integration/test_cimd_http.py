@@ -21,7 +21,7 @@ from sqlalchemy import text
 from czero_core.cimd import CimdPolicyService
 from czero_core.identity import PermissionDenied, Role
 from czero_core.oauth_grants import GrantRejected
-from test_auth_http import application, ORIGIN, PrivateFixture
+from test_auth_http import application, create_synthetic_app, ORIGIN, PrivateFixture
 from test_oauth_server_http import authorize, login, CALLBACK, RESOURCE
 
 _fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'cimd_https_fixture.py'))
@@ -285,8 +285,7 @@ def test_stale_metadata_outage_blocks_new_consent_then_recovers(cimd_http, monke
     asyncio.run(check())
 
 
-def test_metadata_cache_and_authority_survive_restart_and_missing_sso_revokes(cimd_http, monkeypatch, certificates):
-    from czero_app.main import create_app
+def test_metadata_cache_and_authority_survive_restart_and_missing_sso_revokes(cimd_http, monkeypatch, certificates, tmp_path):
     from czero_app.cimd_server import CimdAdapter
     async def check():
         app, owner, registry = cimd_http
@@ -308,14 +307,16 @@ def test_metadata_cache_and_authority_survive_restart_and_missing_sso_revokes(ci
                 finally:
                     await fresh.fetcher.aclose()
                 monkeypatch.setenv('CZERO_CIMD_ENABLED', 'true')
-                restarted = create_app('czero900', Path(__file__).resolve().parents[2]/'app/frontend/dist', '',
+                restarted = create_synthetic_app(monkeypatch, tmp_path / 'restarted', 'czero900',
+                    Path(__file__).resolve().parents[2]/'app/frontend/dist', '',
                     registry.access.database, auth=app.state.auth)
                 async with restarted.router.lifespan_context(restarted):
                     assert registry.enabled()
                     assert app.state.delegated_grants.verify(tokens['access_token'], resource=RESOURCE)
                 # Authentication is absent even though the native switch remains
                 # true. Startup still applies effective-off policy through DB.
-                without_sso = create_app('czero900', Path(__file__).resolve().parents[2]/'app/frontend/dist', '', registry.access.database)
+                without_sso = create_synthetic_app(monkeypatch, tmp_path / 'without-sso', 'czero900',
+                    Path(__file__).resolve().parents[2]/'app/frontend/dist', '', registry.access.database)
                 assert without_sso.state.auth is None
                 async with without_sso.router.lifespan_context(without_sso):
                     assert not registry.enabled()
