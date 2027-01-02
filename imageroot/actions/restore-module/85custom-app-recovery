@@ -1,7 +1,17 @@
-#!/bin/bash
+#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-set -euo pipefail
-systemctl --user enable --now czero-custom-app-recovery.timer czero-custom-app-updates.timer
-# Preserve the staging and first destination hostname until recovery can run.
-state=${AGENT_STATE_DIR:?}
-rm -f -- "$state/czero.pg_dump" "$state/backup-metadata.json" "$state/restore-previous-host"
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(os.environ['AGENT_INSTALL_DIR']) / 'bin'))
+from czero_custom_apps import Host
+
+host = Host()
+with host.locked():
+    result = subprocess.run(['systemctl', '--user', 'enable', '--now',
+                             'czero-custom-app-recovery.timer', 'czero-custom-app-updates.timer'])
+    if result.returncode:
+        sys.exit(result.returncode)
+    host.retire_restore_exports(finishing_restore=True)

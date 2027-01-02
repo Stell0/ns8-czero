@@ -6,53 +6,636 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
+import time
+
 import agent
+from czero_custom_apps import BACKUP_WORKER_STATE, Host, HostingError, read_json, run, save, sync_directory
+
+APP = 'czero.service'
+DB = 'czero-postgres.service'
+POD = 'czero-pod.service'
+TIMERS = ('czero-worker.timer', 'czero-extraction.timer')
+WORKERS = ('czero-worker.service', 'czero-extraction.service')
+TIMER_KEYS = ('scheduler_active', 'extraction_active')
+MARKER = BACKUP_WORKER_STATE
+DUMP_FILES = ('czero.pg_dump', 'backup-metadata.json')
+RESTORE_STAGING = ('restore-previous-host', 'restore-database-attempt.json')
+CUSTOM_RECOVERY = 'custom-app-recovery.json'
+TRANSITIONING = {'activating', 'deactivating', 'reloading', 'refreshing', 'maintenance'}
+HOSTED_RUNNING = {'active', 'activating', 'reloading', 'refreshing'}
+SUCCESS_RESULTS = {'success', 'exec-condition'}
+FAILURE_RESULTS = {'resources', 'protocol', 'timeout', 'exit-code', 'signal', 'core-dump',
+                   'watchdog', 'start-limit-hit', 'oom-kill'}
+# Keep quiescence below the 150s one-shot startup limits and leave time for
+# dump, Restic, and recovery in native tests with a 180s budget.
+QUIESCE_SECONDS = 135
 
 
-def active(unit):
-    return subprocess.run(['systemctl','--user','is-active','--quiet',unit]).returncode == 0
+class HostedStopUnconfirmed(RuntimeError):
+    pass
 
 
-state = Path(os.environ['AGENT_STATE_DIR'])
-pod_active = active('czero-pod.service')
-db_active = active('czero-postgres.service')
-metadata = {'format': 1, 'app_active': active('czero.service'),
-    'app_enabled': subprocess.run(['systemctl','--user','is-enabled','--quiet','czero.service']).returncode == 0,
-    'scheduler_active': active('czero-worker.timer'),'extraction_active':active('czero-extraction.timer')}
-if (state / 'pdf-unlock.key').is_file():
-    metadata['pdf_unlock_key'] = True
-old_umask = os.umask(0o077)
-failed = False
-try:
-    # Quiesce file writers across both the SQL dump and Restic volume copy.
-    with agent.safe_open(str(state / 'backup-worker-state.json')) as output:
-        json.dump({'scheduler_active':metadata['scheduler_active'], 'app_active':metadata['app_active'],
-            'extraction_active':metadata['extraction_active']},output)
-    subprocess.run(['systemctl','--user','stop','czero-worker.timer','czero-worker.service'],check=True)
-    subprocess.run(['systemctl','--user','stop','czero-extraction.timer','czero-extraction.service'],check=True)
-    subprocess.run(['systemctl','--user','stop','czero.service'],check=True)
+def remaining(deadline):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise TimeoutError('Timed out preparing C0 backup quiescence')
+    return seconds
+
+
+def systemctl(*args, **kwargs):
+    return subprocess.run(['systemctl', '--user', *args], check=True, **kwargs)
+
+
+def boot_id():
+    return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+
+
+def unit_state(unit, deadline, *extra, allow_failed=False):
+    properties = ('LoadState', 'ActiveState', 'Job', *extra)
+    # Request all selected properties. An empty Job means no pending job.
+    output = systemctl('show', '--all', '--property=' + ','.join(properties), unit,
+                       capture_output=True, text=True, timeout=min(3, remaining(deadline)))
+    remaining(deadline)
+    lines = output.stdout.splitlines()
+    values = dict(line.split('=', 1) for line in lines)
+    if len(lines) != len(properties) or values.keys() != set(properties):
+        raise RuntimeError(f'Incomplete systemd state for {unit}')
+    if values['LoadState'] != 'loaded':
+        raise RuntimeError(f'Cannot confirm {unit} is loaded')
+    if values['ActiveState'] == 'failed' and not allow_failed:
+        raise RuntimeError(f'{unit} failed during backup preparation')
+    if values['ActiveState'] not in {'inactive', 'active', 'failed'} | TRANSITIONING:
+        raise RuntimeError(f'Unknown systemd state for {unit}')
+    if values['Job'] and not values['Job'].isdecimal():
+        raise RuntimeError(f'Invalid systemd properties for {unit}')
+    return values
+
+
+def app_state(deadline, *extra, allow_failed=False):
+    status = unit_state(APP, deadline, 'InvocationID', *extra, allow_failed=allow_failed)
+    invocation = status['InvocationID']
+    if status['ActiveState'] == 'active' and (not re.fullmatch('[0-9a-f]{32}', invocation) or invocation == '0' * 32):
+        raise RuntimeError('Cannot confirm C0 application invocation')
+    return status
+
+
+def has_job(status):
+    return status['Job'] not in {'', '0'}
+
+
+def is_idle(status):
+    return status['ActiveState'] == 'inactive' and not has_job(status)
+
+
+def require_idle(unit, status):
+    if not is_idle(status):
+        raise RuntimeError(f'{unit} is still active or has a pending job')
+
+
+def was_active(unit, status):
+    if status['ActiveState'] not in {'active', 'inactive'} or has_job(status):
+        raise RuntimeError(f'Cannot save activation state while {unit} is transitioning')
+    return status['ActiveState'] == 'active'
+
+
+def app_enabled(status):
+    state = status['UnitFileState']
+    if state in {'enabled', 'enabled-runtime', 'alias', 'static', 'indirect', 'generated', 'transient'}:
+        return True
+    if state in {'disabled', 'linked', 'linked-runtime'}:
+        return False
+    raise RuntimeError('Cannot confirm C0 application enablement')
+
+
+def drain_workers(deadline):
+    observed_work = set()
+    first_idle = {}
+    while True:
+        drained = {}
+        for unit in WORKERS:
+            status = unit_state(unit, deadline, 'Result')
+            result = status['Result']
+            if result not in SUCCESS_RESULTS | FAILURE_RESULTS:
+                raise RuntimeError(f'Unknown systemd result for {unit}')
+            if not is_idle(status):
+                observed_work.add(unit)
+                continue
+            # Only the first idle sample can establish a historical failure.
+            previous = first_idle.setdefault(unit, result)
+            if result not in SUCCESS_RESULTS and (unit in observed_work or result != previous):
+                raise RuntimeError(f'{unit} did not complete successfully')
+            if result != previous:
+                observed_work.add(unit)
+            drained[unit] = result
+        if len(drained) == len(WORKERS):
+            return drained
+        time.sleep(min(1, remaining(deadline)))
+
+
+def confirm_timers_idle(deadline):
+    for unit in TIMERS:
+        require_idle(unit, unit_state(unit, deadline))
+
+
+def confirm_quiescence(deadline, drained):
+    confirm_timers_idle(deadline)
+    for unit, previous_result in drained.items():
+        status = unit_state(unit, deadline, 'Result')
+        require_idle(unit, status)
+        if status['Result'] != previous_result and status['Result'] not in SUCCESS_RESULTS:
+            raise RuntimeError(f'{unit} failed after draining')
+    require_idle(APP, unit_state(APP, deadline))
+
+
+def stop_temporary_database(marker, saved, *, recovery=False):
+    target = saved.get('temporary_unit')
+    if target is None:
+        return False
+    if target not in {DB, POD}:
+        raise RuntimeError('Unknown temporary C0 backup unit')
+
+    deadline = time.monotonic() + 80
+    app = unit_state(APP, deadline, allow_failed=recovery)
+    adopted = recovery and app['ActiveState'] == 'active' and not has_job(app)
+    units = (POD, DB) if target == POD else (DB,)
+    must_stop = saved.get('temporary_stop', [])
+    # A concurrent app activation takes over the database and pod lifecycle.
+    if adopted:
+        if must_stop and not all(was_active(unit, unit_state(unit, deadline)) for unit in units):
+            raise RuntimeError('Cannot confirm C0 took over the temporary backup units')
+    else:
+        active = []
+        untouched = []
+        for unit in units:
+            before = unit_state(unit, deadline, allow_failed=recovery and unit not in must_stop)
+            if before['ActiveState'] == 'failed' and not has_job(before):
+                untouched.append(unit)
+            elif was_active(unit, before):
+                active.append(unit)
+        if active:
+            if target not in active:
+                raise RuntimeError(f'{DB} is active without {POD}')
+            # Pod stop propagates through PartOf to the app and both one-shots.
+            # Check all of them and reject conflicting jobs at submission too.
+            for other in (*TIMERS, *WORKERS, APP):
+                require_idle(other, unit_state(other, deadline))
+            # A stop can succeed even if ExecStop fails. Persist which units
+            # need proof of inactivity before submitting the stop transaction.
+            saved['temporary_stop'] = [unit for unit in units if unit not in untouched]
+            save(marker, saved)
+            systemctl('stop', '--job-mode=fail', target, timeout=remaining(deadline))
+            for unit in units:
+                after = unit_state(unit, deadline, allow_failed=unit in untouched)
+                if after['ActiveState'] != 'failed' or has_job(after):
+                    require_idle(unit, after)
+    del saved['temporary_unit']
+    saved.pop('temporary_stop', None)
+    save(marker, saved)
+    return adopted
+
+
+def cleanup_database(state, host=None, *, abandoned=False):
+    marker = state / MARKER
+    journal = state / CUSTOM_RECOVERY
+    custom_recovery = os.path.lexists(journal)
+    recover_database = os.path.lexists(marker)
+    if not recover_database and not (host is not None and custom_recovery):
+        return
+    recovery = read_json(journal) if custom_recovery else None
+    if custom_recovery:
+        if not isinstance(recovery, dict) or recovery.get('kind') != 'backup':
+            raise RuntimeError('C0 custom app recovery belongs to another operation')
+        if host is None:
+            raise RuntimeError('Recover hosted backups through czero-custom-app recover')
+    if any(os.path.lexists(state / name) for name in RESTORE_STAGING):
+        raise RuntimeError('Cannot recover C0 backup while restore state is present')
+
+    if recover_database:
+        saved = read_json(marker)
+        phase = saved.get('phase', 'dump')  # Legacy markers own the complete operation.
+        hosted_pending = saved.get('hosted_pending') is True
+        if phase not in {'timers', 'app', 'dump'}:
+            raise RuntimeError('Unknown C0 backup recovery phase')
+        if phase == 'dump':
+            for name in DUMP_FILES:
+                (state / name).unlink(missing_ok=True)
+            if custom_recovery and saved.get('app_active') is False and 'phase' not in saved:
+                # The old dump could capture an inactive C0 after hosted apps
+                # had been stopped. Carry that origin through cleanup retries.
+                saved['legacy_hosted_cold'] = True
+            # Retire the staging once, before retryable service restoration.
+            saved['phase'] = phase = 'app'
+            save(marker, saved)
+        adopted = stop_temporary_database(marker, saved, recovery=True)
+        if saved.get('app_active') is True or not (adopted or hosted_pending or saved.get('legacy_hosted_cold')):
+            restore_activation(marker, saved, phase, abandoned=abandoned or hosted_pending)
+        if custom_recovery and not hosted_pending:
+            saved['hosted_pending'] = True
+            save(marker, saved)
+    if custom_recovery:
+        if abandoned:
+            host.regenerate()
+        resume_hosted_backup(marker, saved if recover_database else None,
+                             phase if recover_database else None, host, recovery)
+        host.finish_maintenance()
+    if recover_database:
+        # With no saved timers to start, rollback can reach this point even
+        # when the previously active app disappeared during the timer phase.
+        if not custom_recovery and saved.get('app_active') is True:
+            confirm_recovery_invocation(saved)
+        # Keep the last admission record until removal of the hosted journal is durable.
+        sync_directory(state)
+        marker.unlink()
+        sync_directory(state)
+
+
+def resume_hosted_backup(marker, saved, phase, host, recovery):
+    legacy_cold = saved is not None and saved.get('legacy_hosted_cold') is True
+    previous_invocation = saved.get('resume_invocation') if saved is not None else None
+    if saved is not None and saved.get('app_active') is not True:
+        running = any(host.record(app)['status'] == 'running' for app in recovery['running'])
+        if not running and not (legacy_cold and saved.get('resume_timers')):
+            return
+        if not legacy_cold:
+            raise RuntimeError('Cannot resume hosted applications from a backup with C0 inactive')
+        app = app_state(time.monotonic() + 3, allow_failed=True)
+        if app['ActiveState'] != 'active' or has_job(app):
+            if not running:
+                return
+            raise RuntimeError(f'Restore {APP} before resuming hosted applications from the legacy backup')
+        if previous_invocation != app['InvocationID']:
+            # The operator owns this activation. Only act on timer pauses
+            # observed in this invocation during hosted recovery.
+            saved.update(resume_invocation=app['InvocationID'], resume_timers=[])
+            saved.pop('hosted_resume', None)
+            save(marker, saved)
+        restore_activation(marker, saved, phase, abandoned=True)
+        if not running:
+            return
+        previous_invocation = saved['resume_invocation']
+    resumed = {}
+    recheck = set()
+    paused_timers = [
+        timer for key, timer in zip(TIMER_KEYS, TIMERS) if saved is not None and (legacy_cold or saved.get(key) is not True)
+    ]
+
+    def reconcile_hosted(*, terminal=False, before_start=False):
+        watch = saved.get('hosted_resume') if paused_timers else None
+        if not watch and not terminal:
+            return
+        if saved is not None:
+            confirm_recovery_invocation(saved)
+        deadline = time.monotonic() + 10
+        idle = [timer for timer in paused_timers if is_idle(unit_state(timer, deadline))] if watch else []
+        units = dict.fromkeys(watch['restarts'] if watch else ())
+        if terminal:
+            units.update(resumed)
+        statuses = {unit: hosted_status(unit, deadline) for unit in units}
+        if not watch:
+            return statuses
+        confirm_recovery_invocation(saved)
+        invocation = saved['resume_invocation']
+        restarts = {unit: int(statuses[unit]['NRestarts']) for unit in watch['restarts']}
+        restarted = {unit for unit, count in restarts.items() if count > watch['restarts'][unit]}
+        if watch['invocation'] == invocation and restarted:
+            if any(has_job(statuses[unit]) for unit in restarted):
+                # The restart transaction can still activate dependencies.
+                # Keep the saved counts and pauses until it settles. The
+                # existing readiness polls can observe its completion.
+                if terminal or before_start:
+                    raise HostingError('application_not_ready')
+                return statuses
+            recheck.update(restarted)
+            # A new automatic start can pull in the same dependencies as the
+            # explicit start. Keep its work pending until each timer settles.
+            saved['resume_timers'] = watch['timers'].copy()
+            idle = [timer for timer in paused_timers if timer in idle or timer in watch['timers']]
+        # If a timer was active or queued without an observed restart, leave
+        # that activation alone. Observe a new pause if it becomes idle again.
+        updated = {'invocation': invocation, 'timers': idle, 'restarts': restarts}
+        if updated != watch or saved.get('resume_timers'):
+            saved['hosted_resume'] = updated
+            save(marker, saved)
+        if saved.get('resume_timers'):
+            restore_activation(marker, saved, phase, abandoned=True)
+        return statuses
+
+    def start_hosted(record):
+        reconcile_hosted(before_start=True)
+        unit = host.unit(record['id'])
+        deadline = time.monotonic() + 10
+        status = hosted_status(unit, deadline)
+        running = hosted_running(unit, deadline, status=status)  # Reject a pending stop.
+        count = int(status['NRestarts'])
+        resumed[unit] = (record, count)
+        if paused_timers:
+            restarts = saved.get('hosted_resume', {}).get('restarts', {})
+            if not running or unit not in restarts:
+                # A hosted start can pull in C0's enabled timers even when
+                # C0 is active. Persist the pause before submitting the job.
+                paused = [timer for timer in paused_timers if is_idle(unit_state(timer, deadline))]
+                confirm_recovery_invocation(saved)
+                saved['hosted_resume'] = {
+                    'invocation': saved['resume_invocation'], 'timers': paused.copy(),
+                    'restarts': {unit: count, **restarts},
+                }
+                if not running:
+                    saved['resume_timers'] = paused
+                save(marker, saved)
+        if running:
+            return  # Keep the existing service or start job and verify its readiness.
+        if saved is not None and not paused_timers:
+            confirm_recovery_invocation(saved)
+        try:
+            # Type=simple reaches its start job boundary before HTTP readiness.
+            # Leave time to reconcile any timers even if systemctl stalls.
+            run('systemctl', '--user', 'start', '--job-mode=fail', unit,
+                timeout=30 if saved is not None else 600)
+        finally:
+            if saved is not None:
+                restore_activation(marker, saved, phase, abandoned=True)
+
+    completed = False
+    try:
+        host.resume(start=start_hosted, reconcile=reconcile_hosted if paused_timers else None, finish=False)
+        completed = True
+    finally:
+        # Reconcile a replacement that occurred during hosted readiness.
+        if saved is not None:
+            restore_activation(marker, saved, phase, abandoned=True)
+        statuses = reconcile_hosted(terminal=completed)
+    restarts = settled_hosted_restarts(resumed, statuses)
+    invocation = saved.get('resume_invocation') if saved is not None else None
+    recheck.update(unit for unit, (_, count) in resumed.items() if restarts[unit] != count)
+    if invocation != previous_invocation:
+        recheck.update(resumed)
+    if recheck.intersection(resumed):
+        try:
+            for unit, (record, _) in resumed.items():
+                if unit in recheck and not host.ready(record, seconds=0):
+                    raise HostingError('application_not_ready')
+        finally:
+            # A later HTTP probe can invalidate an earlier app's readiness.
+            statuses = reconcile_hosted(terminal=True)
+        if (restarts != settled_hosted_restarts(resumed, statuses)
+                or saved is not None and invocation != saved.get('resume_invocation')):
+            raise HostingError('application_not_ready')
+    if saved is not None:
+        confirm_recovery_invocation(saved)
+
+
+def hosted_status(unit, deadline):
+    # NRestarts tracks automatic restarts for this service's runtime state.
+    status = unit_state(unit, deadline, 'NRestarts', allow_failed=True)
+    if not status['NRestarts'].isdecimal():
+        raise RuntimeError(f'Cannot confirm automatic restarts for {unit}')
+    return status
+
+
+def settled_hosted_restarts(units, statuses):
+    restarts = {}
+    for unit in units:
+        status = statuses[unit]
+        if status['ActiveState'] != 'active' or has_job(status):
+            raise HostingError('application_not_ready')
+        restarts[unit] = int(status['NRestarts'])
+    return restarts
+
+
+def confirm_recovery_invocation(saved):
+    app = app_state(time.monotonic() + 3)
+    if app['ActiveState'] != 'active' or has_job(app) or app['InvocationID'] != saved.get('resume_invocation'):
+        raise RuntimeError(f'{APP} changed during backup recovery')
+
+
+def restore_activation(marker, saved, phase, *, abandoned):
+    pending = None
+    legacy_cold = saved.get('legacy_hosted_cold') is True
+    if legacy_cold:
+        confirm_recovery_invocation(saved)
+        pending = saved['resume_timers']
+    elif saved.get('app_active') is True:
+        deadline = time.monotonic() + 100
+        app = app_state(deadline, allow_failed=True)
+        # A timed-out systemctl client can leave its job in systemd. Retry
+        # after it settles, before deciding which timers our start may wake.
+        if has_job(app) or app['ActiveState'] in TRANSITIONING:
+            raise RuntimeError(f'{APP} is still transitioning during backup recovery')
+        paused = [unit for key, unit in zip(TIMER_KEYS, TIMERS) if saved.get(key) is not True]
+        # A reboot or user-manager replacement can stop a manually started app
+        # even if backup only reached the timer phase.
+        if app['ActiveState'] != 'active' and (phase != 'timers' or abandoned
+                or (saved.get('boot_id') and saved['boot_id'] != boot_id())):
+            # Leave independently active or queued timers alone. Keep this plan
+            # if the client loses the start reply and the job later completes.
+            saved.update(resume_invocation=None, resume_timers=[
+                unit for unit in TIMERS if unit not in paused or is_idle(unit_state(unit, deadline))
+            ])
+            save(marker, saved)
+            systemctl('start', '--job-mode=fail', APP, timeout=remaining(deadline))
+            app = app_state(deadline)
+            if app['ActiveState'] != 'active' or has_job(app):
+                raise RuntimeError(f'{APP} did not settle during backup recovery')
+        if app['ActiveState'] == 'active':
+            invocation = app['InvocationID']
+            previous = saved.get('resume_invocation')
+            pending = saved.get('resume_timers')
+            if pending is None:
+                legacy_pause = saved.get('pause_on_resume')
+                if legacy_pause is None:
+                    legacy_pause = paused if invocation != saved.get('app_invocation') else []
+                pending = [unit for unit in TIMERS if unit not in paused or unit in legacy_pause]
+            elif previous is not None and previous != invocation:
+                # The new invocation can activate timers again through Wants.
+                pending = list(TIMERS)
+            if previous != invocation:
+                saved.update(resume_invocation=invocation, resume_timers=pending)
+                save(marker, saved)
+    for key, unit in zip(TIMER_KEYS, TIMERS):
+        if pending is not None and unit not in pending:
+            continue
+        if saved.get(key) is True and not legacy_cold:
+            systemctl('start', '--job-mode=fail', unit, timeout=10)
+        elif pending is not None:
+            restore_paused_timer(unit)
+        if pending is not None:
+            # Subsequent attempts leave settled timers alone in this invocation.
+            pending.remove(unit)
+            save(marker, saved)
+
+
+def restore_paused_timer(unit):
+    status = unit_state(unit, time.monotonic() + 3)
+    if is_idle(status):
+        return
+    if has_job(status) or status['ActiveState'] in TRANSITIONING:
+        raise RuntimeError(f'{unit} is still transitioning during backup recovery')
+    try:
+        systemctl('stop', '--job-mode=fail', unit, timeout=10)
+    except subprocess.CalledProcessError:
+        # A new job on a previously settled timer takes precedence.
+        if has_job(unit_state(unit, time.monotonic() + 3)):
+            return
+        raise
+    require_idle(unit, unit_state(unit, time.monotonic() + 3))
+
+
+def hosted_running(unit, deadline, *, status=None):
+    if status is None:
+        status = unit_state(unit, deadline, allow_failed=True)
+    state = status['ActiveState']
+    if state in HOSTED_RUNNING | {'inactive', 'failed'}:
+        if not has_job(status):
+            return state in HOSTED_RUNNING
+        # The unit's Job property contains an ID only. A waiting stop can
+        # coexist with ActiveState=active, so confirm the type for that ID.
+        jobs = systemctl('list-jobs', '--no-legend', '--no-pager', '--plain', '--full', unit,
+                         capture_output=True, text=True, timeout=min(3, remaining(deadline)))
+        remaining(deadline)
+        rows = [line.split() for line in jobs.stdout.splitlines() if line.strip()]
+        if len(rows) == 1 and len(rows[0]) == 4:
+            job_id, name, job_type, job_state = rows[0]
+            if (job_id == status['Job'] and name == unit and job_state in {'running', 'waiting'}
+                    and (job_type in {'start', 'restart'} or job_type == 'reload' and state in HOSTED_RUNNING)):
+                return True
+    raise RuntimeError(f'Cannot save activation state while {unit} is stopping or has an ambiguous job')
+
+
+def capture_hosted_apps(host, applications, deadline):
+    running = []
+    for application in applications:
+        unit = host.unit(application)
+        intent = host.record(application)['status']
+        if intent == 'stopping':
+            raise RuntimeError(f'Cannot save activation state while {unit} has a pending stop')
+        if hosted_running(unit, deadline):
+            if intent != 'running':
+                raise RuntimeError(f'Cannot save activation state for {unit} with {intent} intent')
+            running.append(application)
+    return running
+
+
+def confirm_hosted_stopped(units, deadline):
+    for unit in units:
+        try:
+            require_idle(unit, unit_state(unit, deadline))
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
+            raise HostedStopUnconfirmed(f'Cannot confirm {unit} stopped for backup: {error}') from error
+
+
+def confirm_backup_invocation(app, deadline):
+    if app_state(deadline, 'UnitFileState') != app:
+        raise RuntimeError(f'{APP} changed during backup preparation')
+
+
+def dump_database(state, host=None):
+    marker = state / MARKER
+    stopped = []
+
+    deadline = time.monotonic() + QUIESCE_SECONDS
+    pod_active = was_active(POD, unit_state(POD, deadline))
+    db_active = was_active(DB, unit_state(DB, deadline))
+    app = app_state(deadline, 'UnitFileState')
+    metadata = {
+        'format': 1,
+        'app_active': was_active(APP, app),
+        'app_enabled': app_enabled(app),
+        'scheduler_active': was_active(TIMERS[0], unit_state(TIMERS[0], deadline)),
+        'extraction_active': was_active(TIMERS[1], unit_state(TIMERS[1], deadline)),
+    }
+    if (state / 'pdf-unlock.key').is_file():
+        metadata['pdf_unlock_key'] = True
+
+    saved = {key: metadata[key] for key in ('app_active', *TIMER_KEYS)}
+    if metadata['app_active']:
+        saved['app_invocation'] = app['InvocationID']
+        saved['boot_id'] = boot_id()
+    saved['phase'] = 'timers'
+    if host is None:
+        save(marker, saved)
+    else:
+        running = []
+
+        def prepare_hosted(applications):
+            running.extend(capture_hosted_apps(host, applications, deadline))
+            if running and not metadata['app_active']:
+                raise RuntimeError('Cannot back up running or pending hosted applications while C0 is inactive')
+            confirm_backup_invocation(app, deadline)
+            # Either record can outlive the process. The activation snapshot
+            # must be durable before quiescing any hosted application.
+            saved['hosted_pending'] = True
+            save(marker, saved)
+            return running
+
+        applications = host.quiesce('backup', prepare=prepare_hosted)
+        stopped = [host.unit(application) for application in running]
+        deadline = time.monotonic() + QUIESCE_SECONDS
+        confirm_hosted_stopped(stopped, deadline)
+        untouched = (application for application in applications if application not in running)
+        if capture_hosted_apps(host, untouched, deadline):
+            raise RuntimeError('Hosted application activation changed during backup preparation')
+        confirm_backup_invocation(app, deadline)
+    systemctl('stop', '--job-mode=fail', *TIMERS, timeout=min(10, remaining(deadline)))
+    confirm_timers_idle(deadline)
+    drained = drain_workers(deadline)
+    if metadata['app_active']:
+        confirm_timers_idle(deadline)
+        saved['phase'] = 'app'
+        save(marker, saved)
+        # PartOf propagates this stop to the workers. Reject conflicting jobs.
+        systemctl('stop', '--job-mode=fail', APP, timeout=remaining(deadline))
+
     if not db_active:
-        subprocess.run(['systemctl','--user','start','czero-postgres.service'],check=True)
-    with agent.safe_open(str(state / 'czero.pg_dump'), 'wb') as output:
-        subprocess.run(['podman','exec','czero-postgres','pg_dump','-U','czero',
-                        '--format=custom','czero'],stdout=output,check=True)
-    with agent.safe_open(str(state / 'backup-metadata.json')) as output:
-        json.dump(metadata,output)
-except Exception:
-    failed = True
-    (state / 'czero.pg_dump').unlink(missing_ok=True)
-    (state / 'backup-metadata.json').unlink(missing_ok=True)
-    raise
-finally:
-    os.umask(old_umask)
-    if not db_active:
-        subprocess.run(['systemctl','--user','stop','czero-postgres.service'],check=True)
-    if not pod_active:
-        subprocess.run(['systemctl','--user','stop','czero-pod.service'],check=True)
-    if failed:
-        if metadata['app_active']:
-            subprocess.run(['systemctl','--user','start','czero.service'],check=True)
-        subprocess.run(['systemctl','--user','start' if metadata['extraction_active'] else 'stop','czero-extraction.timer'],check=True)
-        subprocess.run(['systemctl','--user','start' if metadata['scheduler_active'] else 'stop','czero-worker.timer'],check=True)
-        (state / 'backup-worker-state.json').unlink(missing_ok=True)
+        confirm_quiescence(deadline, drained)
+        if (was_active(DB, unit_state(DB, deadline))
+                or was_active(POD, unit_state(POD, deadline)) != pod_active):
+            raise RuntimeError('C0 database or pod activation changed during backup preparation')
+        saved['temporary_unit'] = DB if pod_active else POD
+        save(marker, saved)
+        systemctl('start', '--job-mode=fail', DB, timeout=min(90, remaining(deadline)))
+
+    confirm_quiescence(deadline, drained)
+    confirm_hosted_stopped(stopped, deadline)
+    saved['phase'] = 'dump'
+    save(marker, saved)
+    with agent.safe_open(str(state / DUMP_FILES[0]), 'wb') as output:
+        subprocess.run(['podman', 'exec', 'czero-postgres', 'pg_dump', '-U', 'czero',
+                        '--format=custom', 'czero'], stdout=output, check=True)
+    stop_temporary_database(marker, saved)
+    with agent.safe_open(str(state / DUMP_FILES[1])) as output:
+        json.dump(metadata, output)
+    return stopped
+
+
+def prepare_backup(state, host=None):
+    # The caller holds the maintenance lock. Reject leftovers before taking
+    # either kind of recovery ownership or stopping any service.
+    for name in (MARKER, *DUMP_FILES, *RESTORE_STAGING, CUSTOM_RECOVERY):
+        if os.path.lexists(state / name):
+            raise RuntimeError(f'C0 backup staging is occupied: {name}')
+    try:
+        (host or Host(state)).retire_restore_exports()
+    except (HostingError, ValueError, OSError) as error:
+        raise RuntimeError('C0 backup staging is occupied: custom-app-backup') from error
+    old_umask = os.umask(0o077)
+    try:
+        stopped = dump_database(state, host)
+        if host is not None:
+            confirm_hosted_stopped(stopped, time.monotonic() + 10)
+            host.export()
+    except HostedStopUnconfirmed:
+        # Leave both records for recovery without restarting an uncertain stop.
+        raise
+    except BaseException:
+        cleanup_database(state, host)
+        raise
+    finally:
+        os.umask(old_umask)
+
+
+if __name__ == '__main__':
+    host = Host()
+    with host.locked():
+        prepare_backup(host.state)

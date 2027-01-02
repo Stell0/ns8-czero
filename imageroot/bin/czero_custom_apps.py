@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -24,6 +25,8 @@ KEY = re.compile(r'[A-Z_][A-Z0-9_]{0,127}\Z')
 DEFERRED_RESTORE_STATUSES = {'restored_stopped', 'image_unavailable'}
 RESUMABLE_UNIT_STATES = {b'active', b'activating', b'reloading'}
 DEPLOYMENT_VOLUME_LABEL = 'io.czero.deployment'
+RESTORE_VOLUME_CHECK_SECONDS = 10
+BACKUP_WORKER_STATE = 'backup-worker-state.json'
 
 
 class HostingError(Exception):
@@ -140,8 +143,15 @@ class Host:
 		self.root = self.state / 'custom-apps'
 		self.units = Path(units or Path.home() / '.config/systemd/user')
 		self.recovery = self.state / 'custom-app-recovery.json'
+		self.backup_worker_state = self.state / BACKUP_WORKER_STATE
 		self.exports = self.state / 'custom-app-backup'
 		self.module = os.environ.get('MODULE_ID', '')
+
+	def recovery_required(self):
+		return os.path.lexists(self.recovery) or os.path.lexists(self.backup_worker_state)
+
+	def hosted_backup_pending(self):
+		return os.path.lexists(self.backup_worker_state) and read_json(self.backup_worker_state).get('hosted_pending') is True
 
 	@contextmanager
 	def locked(self, recovery=False):
@@ -150,7 +160,7 @@ class Host:
 		with (self.state / 'custom-apps.lock').open('a') as lock:
 			os.chmod(lock.name, 0o600)
 			fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-			require(recovery or not self.recovery.exists(), 'maintenance_recovery_required')
+			require(recovery or not (os.path.lexists(self.recovery) or self.hosted_backup_pending()), 'maintenance_recovery_required')
 			yield
 
 	def records(self):
@@ -176,9 +186,9 @@ class Host:
 	def unit(self, app):
 		return self.name(app) + '.service'
 
-	def volume_status(self, app):
+	def volume_status(self, app, *, timeout=None):
 		return subprocess.run(['podman', 'volume', 'exists', self.name(app) + '-data'],
-			stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+			stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout).returncode
 
 	def port_pool(self):
 		path = self.state / 'custom-app-ports.json'
@@ -317,7 +327,7 @@ class Host:
 
 	def deploy(self, manifest, secrets_dir=None, update=False, start=False, *, unattended=False):
 		manifest = validate(manifest)
-		require(not self.recovery.exists(), 'maintenance_recovery_required')
+		require(not self.recovery_required(), 'maintenance_recovery_required')
 		owner = deployment_owner()
 		app = manifest['id']
 		directory = self.root / app
@@ -470,11 +480,13 @@ class Host:
 		self.write(record)
 		return True
 
-	def ready(self, record, seconds=60):
+	def ready(self, record, seconds=60, *, reconcile=None):
 		manifest = self.manifest(record)
 		deadline = time.monotonic() + seconds
 		opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 		while True:
+			if reconcile is not None:
+				reconcile()
 			try:
 				with opener.open('http://127.0.0.1:' + str(record['port']) + manifest['readiness_path'], timeout=2) as response:
 					if response.status == 200:
@@ -530,7 +542,7 @@ class Host:
 		record = self.record(app)
 		manifest = self.manifest(record)
 		running = active(self.unit(app))
-		return {'id': app, 'image': manifest['image'], 'status': record['status'], 'enabled': record['enabled'], 'running': running, 'ready': running and self.ready(record, seconds=0), 'port': record['port'], 'recovery_required': self.recovery.exists(),
+		return {'id': app, 'image': manifest['image'], 'status': record['status'], 'enabled': record['enabled'], 'running': running, 'ready': running and self.ready(record, seconds=0), 'port': record['port'], 'recovery_required': self.recovery_required(),
 			'pinned': record.get('pinned', False), 'update_failed_image': record.get('update_failed_image')}
 
 	def set_pin(self, app, pinned):
@@ -559,7 +571,7 @@ class Host:
 		helper = Path(__file__).with_name('czero-registry-digest')
 		results = []
 		for path in sorted(self.root.glob('*/record.json')):
-			if self.recovery.exists():
+			if self.recovery_required():
 				break
 			result = dict(id=path.parent.name, old_image=None, channel=None, candidate_image=None)
 			try:
@@ -598,7 +610,7 @@ class Host:
 			results.append(result)
 			if apply:
 				print(json.dumps(result, sort_keys=True), file=sys.stderr, flush=True)
-		if self.recovery.exists() or any(result['outcome'] == 'maintenance_deferred' for result in results):
+		if self.recovery_required() or any(result['outcome'] == 'maintenance_deferred' for result in results):
 			if apply:
 				print('maintenance_recovery_required', file=sys.stderr)
 			return {'outcome': 'deferred', 'reason': 'maintenance_recovery_required', 'applications': results}
@@ -606,11 +618,11 @@ class Host:
 
 	def apply_hosted_update(self, record, manifest, candidate, env):
 		# Pull without the hosting lock so operators can still pin or stop an app.
-		if self.recovery.exists():
+		if self.recovery_required():
 			return 'maintenance_deferred'
 		run('podman', 'pull', candidate, env=env)
 		with self.locked(recovery=True):
-			if self.recovery.exists():
+			if self.recovery_required():
 				return 'maintenance_deferred'
 			current = self.record(record['id'])
 			if current['generation'] != record['generation']:
@@ -620,17 +632,20 @@ class Host:
 				return skip
 			return 'updated' if self.deploy({**manifest, 'image': candidate}, update=True, unattended=True) else 'stopped'
 
-	def quiesce(self, kind):
-		require(not self.recovery.exists(), 'maintenance_recovery_required')
-		records = self.records()
+	def quiesce(self, kind, *, prepare=None):
+		require(not self.recovery_required(), 'maintenance_recovery_required')
+		applications = [r['id'] for r in self.records() if r['status'] != 'removed']
 		# An automatic restart is still pending work. Stopping the unit cancels it,
 		# so retain activating/reloading units as well as already active services.
-		running = [r['id'] for r in records if r['status'] != 'removed' and run('systemctl', '--user', 'show', '--property=ActiveState', '--value', self.unit(r['id'])).strip() in RESUMABLE_UNIT_STATES]
+		if prepare is None:
+			running = [app for app in applications if run('systemctl', '--user', 'show', '--property=ActiveState', '--value', self.unit(app)).strip() in RESUMABLE_UNIT_STATES]
+		else:
+			running = prepare(applications)
 		journal = {'kind': kind, 'owner': os.getppid(), 'identity': process_identity(os.getppid()), 'running': running}
 		save(self.recovery, journal)
-		for record in records:
-			if record['status'] != 'removed':
-				run('systemctl', '--user', 'stop', self.unit(record['id']))
+		for app in applications if prepare is None else running:
+			run('systemctl', '--user', 'stop', self.unit(app))
+		return applications
 
 	def export(self):
 		require(self.recovery.exists(), 'maintenance_required')
@@ -646,25 +661,46 @@ class Host:
 			inventory.append({'id': record['id'], 'generation': record['generation'], 'image': self.manifest(record)['image'], 'sha256': digest(archive)})
 		save(self.exports / 'inventory.json', {'version': 1, 'applications': inventory})
 
-	def resume(self):
+	def resume(self, *, start=None, reconcile=None, finish=True):
 		if not self.recovery.exists():
 			return
 		journal = read_json(self.recovery)
 		if journal['kind'] == 'deployment':
 			self.recover_deployment(journal)
 			return
+		records = [self.record(app) for app in journal['running']]
+		if journal['kind'] == 'backup':
+			# Older journals could capture a service during an interrupted stop.
+			records = [record for record in records if record['status'] == 'running']
+			journal['running'] = [record['id'] for record in records]
 		# Launch is allowed only for the recorded recovery set while this lock is held.
 		journal['resuming'] = True
 		save(self.recovery, journal)
-		for app in journal['running']:
-			record = self.record(app)
+		for record in records:
 			if record['status'] == 'removed':
 				continue
-			run('systemctl', '--user', 'start', self.unit(app))
-			require(self.ready(record), 'application_not_ready')
-		if self.exports.exists():
+			if start is None:
+				run('systemctl', '--user', 'start', self.unit(record['id']))
+			else:
+				start(record)
+			ready = self.ready(record) if reconcile is None else self.ready(record, reconcile=reconcile)
+			require(ready, 'application_not_ready')
+		# Backup cleanup owns retirement while it still has C0 activation to reconcile.
+		if finish and (journal['kind'] != 'backup' or not os.path.lexists(self.backup_worker_state)):
+			self.finish_maintenance()
+
+	def finish_maintenance(self):
+		if read_json(self.recovery)['kind'] == 'backup' and self.exports.exists():
 			shutil.rmtree(self.exports)
 		self.recovery.unlink()
+
+	def recover_backup(self):
+		# Share the native cleanup sequence under the hosting lock already held by recover.
+		backup = runpy.run_path(str(Path(__file__).with_name('czero-dump-database')))
+		try:
+			backup['cleanup_database'](self.state, self, abandoned=True)
+		except (RuntimeError, subprocess.CalledProcessError) as error:
+			raise HostingError('command_failed_czero-cleanup-database') from error
 
 	def regenerate(self):
 		for record in self.records():
@@ -672,12 +708,27 @@ class Host:
 				self.generate(record)
 		run('systemctl', '--user', 'daemon-reload')
 
-	def restore_volume_imported(self, item, receipt):
+	def restore_volume_status(self, app, deadline, unavailable='registered_volume_unavailable'):
+		remaining = deadline - time.monotonic()
+		require(remaining > 0, unavailable)
+		try:
+			status = self.volume_status(app, timeout=remaining)
+		except (OSError, subprocess.TimeoutExpired):
+			raise HostingError(unavailable) from None
+		require(time.monotonic() < deadline, unavailable)
+		return status
+
+	def require_restored_volume(self, app, deadline):
+		status = self.restore_volume_status(app, deadline)
+		require(status != 1, 'restore_volume_recovery_required')
+		require(status == 0, 'registered_volume_unavailable')
+
+	def restore_volume_imported(self, item, receipt, deadline):
 		if receipt.exists():
 			require(read_json(receipt) == item, 'restore_receipt_mismatch')
-			require(self.volume_status(item['id']) == 0, 'registered_volume_unavailable')
+			self.require_restored_volume(item['id'], deadline)
 			return True
-		status = self.volume_status(item['id'])
+		status = self.restore_volume_status(item['id'], deadline, 'restore_volume_unavailable')
 		require(status != 0, 'restore_volume_exists')
 		require(status == 1, 'restore_volume_unavailable')
 		return False
@@ -699,13 +750,15 @@ class Host:
 		targets = [(item, self.state / ('custom-app-restored-' + item['id'] + '.json'))
 			for item in inventory['applications']]
 		# Reject a known conflict anywhere in the inventory before allocating ports or importing.
+		deadline = time.monotonic() + RESTORE_VOLUME_CHECK_SECONDS
 		for item, receipt in targets:
-			self.restore_volume_imported(item, receipt)
+			self.restore_volume_imported(item, receipt, deadline)
 		ports = self.port_pool()
 		for index, (item, receipt) in enumerate(targets):
 			app = item['id']
 			record = records[app]
-			if not self.restore_volume_imported(item, receipt):
+			# Imports and image pulls can outlast the initial inventory deadline.
+			if not self.restore_volume_imported(item, receipt, time.monotonic() + RESTORE_VOLUME_CHECK_SECONDS):
 				run('podman', 'volume', 'create', self.name(app) + '-data')
 				run('podman', 'volume', 'import', self.name(app) + '-data', str(self.exports / (app + '.tar')))
 				save(receipt, item)
@@ -729,6 +782,72 @@ class Host:
 					raise
 		run('systemctl', '--user', 'daemon-reload')
 		self.sync_dashboards()
+
+	def retire_restore_exports(self, *, finishing_restore=False):
+		# Step 85 removes restore inputs only after the earlier actions succeed.
+		# Backup admission also handles old restores that left these exports behind.
+		plan = self.state / 'custom-app-restore-cleanup.json'
+		inventory_path = self.exports / 'inventory.json'
+		pending = os.path.lexists(plan)
+		staged = os.path.lexists(self.exports)
+		if pending or staged:
+			files = self.verified_restore_exports(plan if pending else inventory_path, pending=pending,
+				finishing_restore=finishing_restore)
+		if finishing_restore:
+			require(not os.path.lexists(self.state / 'restore-database-attempt.json'), 'restore_database_pending')
+			for name in ('czero.pg_dump', 'backup-metadata.json', 'restore-previous-host'):
+				(self.state / name).unlink(missing_ok=True)
+			sync_directory(self.state)
+		if not (pending or staged):
+			return
+		if not pending:
+			# Retire the verified inventory before unlinking any archive, so a
+			# retry can account for files already removed by this cleanup.
+			inventory_path.rename(plan)
+			sync_directory(self.state)
+			sync_directory(self.exports)
+		for path in files:
+			path.unlink()
+		if staged:
+			self.exports.rmdir()
+			sync_directory(self.state)
+		plan.unlink()
+		sync_directory(self.state)
+
+	def verified_restore_exports(self, inventory_path, *, pending, finishing_restore):
+		proof = read_json(self.state / 'restore-receipt.json')
+		require(isinstance(proof, dict) and type(proof.get('format')) is int and proof['format'] == 1
+			and self.module and proof.get('module_id') == self.module and isinstance(proof.get('host'), str)
+			and isinstance(proof.get('dump_sha256'), str) and re.fullmatch(r'[a-f0-9]{64}', proof['dump_sha256'])
+			and ('nonce' not in proof or isinstance(proof['nonce'], str) and re.fullmatch(r'[a-f0-9]{32}', proof['nonce'])),
+			'restore_completion_unproven')
+		inventory = read_json(inventory_path)
+		require(isinstance(inventory, dict) and type(inventory.get('version')) is int and inventory['version'] == 1
+			and isinstance(inventory.get('applications'), list), 'unsupported_backup')
+		expected = {}
+		for item in inventory['applications']:
+			require(isinstance(item, dict), 'backup_inventory_mismatch')
+			app = identifier(item.get('id'))
+			archive = self.exports / (app + '.tar')
+			require(archive not in expected and read_json(self.state / ('custom-app-restored-' + app + '.json')) == item,
+				'restore_receipt_mismatch')
+			expected[archive] = item.get('sha256')
+		require(not self.exports.is_symlink(), 'symlink_rejected')
+		inventory_file = self.exports / 'inventory.json'
+		files = set(self.exports.iterdir()) if self.exports.exists() else set()
+		if pending and inventory_file in files:
+			require(read_json(inventory_file) == inventory, 'backup_inventory_mismatch')
+		archives = files - {inventory_file}
+		require(archives <= expected.keys() if pending else archives == expected.keys(), 'backup_inventory_mismatch')
+		for archive in archives:
+			require(archive.is_file() and digest(archive) == expected[archive], 'backup_checksum_mismatch')
+		deadline = time.monotonic() + RESTORE_VOLUME_CHECK_SECONDS
+		for item in inventory['applications']:
+			if finishing_restore:
+				self.require_restored_volume(item['id'], deadline)
+			else:
+				require(self.restore_volume_status(item['id'], deadline) == 0, 'registered_volume_unavailable')
+		return sorted(files if pending else archives)
 
 	def launch(self, app):
 		record = self.record(app)
@@ -802,7 +921,9 @@ def main():
 	if args.command in {'check-updates', 'apply-updates'}:
 		print(json.dumps(host.hosted_updates(apply=args.command == 'apply-updates'), sort_keys=True))
 		return
-	with host.locked(recovery=args.command in {'recover', 'maintenance-end', 'inspect', 'list'}):
+	with host.locked(recovery=True):
+		require(args.command in {'recover', 'maintenance-end', 'inspect', 'list'} or not host.recovery_required(),
+			'maintenance_recovery_required')
 		result = None
 		if args.command in {'install', 'update'}:
 			result = host.deploy(read_json(args.manifest), args.secrets_dir, update=args.command == 'update', start=getattr(args, 'start', False))
@@ -817,24 +938,36 @@ def main():
 			host.set_pin(args.id, args.command == 'pin')
 			result = host.inspect(args.id)
 		elif args.command == 'recover':
-			recovering = host.recovery.exists()
-			if recovering:
-				journal = read_json(host.recovery)
+			journal = read_json(host.recovery) if os.path.lexists(host.recovery) else None
+			worker_pending = os.path.lexists(host.backup_worker_state)
+			if journal is not None:
 				identity = journal['identity']
-				verify_owner = journal['kind'] != 'deployment' or identity is not None
+				kind = journal['kind']
+				verify_owner = kind != 'deployment' or identity is not None
 				if verify_owner and process_identity(journal['owner']) == identity:
 					if args.automatic:
 						return
 					raise HostingError('maintenance_owner_still_running')
-				if journal['kind'] != 'deployment':
-					# C0 writers recover before applications; cleanup retains its own journal.
-					run('czero-cleanup-database')
-					host.regenerate()
-				host.resume()
-			host.sync_dashboards(pending_only=not recovering)
+				if kind == 'backup':
+					host.recover_backup()
+				else:
+					# V8 could admit newer maintenance after retiring the backup journal.
+					require(not worker_pending or host.hosted_backup_pending(), 'maintenance_recovery_required')
+					if kind != 'deployment':
+						host.regenerate()
+					host.resume()
+					if worker_pending:
+						host.recover_backup()
+			elif worker_pending:
+				# An older standalone dump has no owner record for an automatic takeover.
+				if args.automatic and not host.hosted_backup_pending():
+					return
+				host.recover_backup()
+			host.sync_dashboards(pending_only=journal is None)
 		elif args.command == 'maintenance-begin':
 			host.quiesce('update')
 		elif args.command == 'maintenance-end':
+			require(not os.path.lexists(host.backup_worker_state), 'maintenance_recovery_required')
 			require(host.recovery.exists() and read_json(host.recovery).get('kind') == 'update', 'update_recovery_record_required')
 			host.regenerate()
 			host.resume()
